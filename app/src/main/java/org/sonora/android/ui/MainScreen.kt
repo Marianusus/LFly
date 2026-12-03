@@ -231,6 +231,7 @@ fun MainScreen(
     val searchYtArtists by viewModel.searchYtArtists.collectAsState()
     val searchYtAlbums by viewModel.searchYtAlbums.collectAsState()
     val searchYtPlaylists by viewModel.searchYtPlaylists.collectAsState()
+    val searchTop by viewModel.searchTop.collectAsState()
     val followedArtists by viewModel.followedArtists.collectAsState()
     val selectedYtArtist by viewModel.selectedYtArtist.collectAsState()
     val selectedYtAlbum by viewModel.selectedYtAlbum.collectAsState()
@@ -809,6 +810,7 @@ fun MainScreen(
                                     ytArtistResults = searchYtArtists,
                                     ytAlbumResults = searchYtAlbums,
                                     ytPlaylistResults = searchYtPlaylists,
+                                    searchTop = searchTop,
                                     isSearching = isSearching,
                                     isTyping = isSearchTyping,
                                     suggestions = searchSuggestions,

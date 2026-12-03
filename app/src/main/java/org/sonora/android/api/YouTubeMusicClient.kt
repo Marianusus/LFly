@@ -217,6 +217,84 @@ open class YouTubeMusicClient(
     }
 
     /**
+     * YouTube Music's own top result for [query] (the card above the results), as the desktop app
+     * shows it. Null when the search has no card or fails.
+     */
+    open suspend fun searchTopResult(query: String): SearchTop? = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return@withContext null
+        runCatching { fetchSearchRoot(trimmed, params = null)?.let { parseSearchTopResult(it) } }
+            .onFailure { Log.w(TAG, "top result failed for '$trimmed': ${it.message}") }
+            .getOrNull()
+    }
+
+    internal fun parseSearchTopResult(root: JsonElement): SearchTop? {
+        val card = collectRenderers(root, "musicCardShelfRenderer").firstOrNull() ?: return null
+        val titleObj = card.optObject("title")
+        val title = extractRunsText(titleObj).trim()
+        if (title.isBlank()) return null
+        val subtitle = extractRunsText(card.optObject("subtitle")).trim()
+        val segments = subtitle.split('•').map { it.trim() }.filter { it.isNotBlank() }
+        val thumb = extractThumbnail(card)
+        val browse = firstBrowseEndpoint(titleObj) ?: card.optObject("navigationEndpoint")?.optObject("browseEndpoint")
+        if (browse != null) {
+            val browseId = browse.optString("browseId")
+            when (classifyEntity(pageType(browse), browseId, subtitle)) {
+                YouTubeDiscoveryKind.ARTIST -> return SearchTop.ArtistTop(
+                    YouTubeArtist(
+                        browseId = browseId,
+                        channelId = extractChannelId(titleObj) ?: browseId?.takeIf { it.startsWith("UC") },
+                        name = title,
+                        thumbnailUrl = thumb,
+                        subtitle = subtitle.ifBlank { null }
+                    )
+                )
+                YouTubeDiscoveryKind.ALBUM -> return SearchTop.AlbumTop(
+                    YouTubeAlbum(
+                        browseId = browseId,
+                        playlistId = null,
+                        title = title,
+                        artist = firstMeaningfulSegment(segments),
+                        year = firstYear(subtitle),
+                        thumbnailUrl = thumb
+                    )
+                )
+                YouTubeDiscoveryKind.PLAYLIST -> return SearchTop.PlaylistTop(
+                    YouTubePlaylist(
+                        playlistId = browseId?.removePrefix("VL")?.takeIf { it.isNotBlank() },
+                        browseId = browseId,
+                        title = title,
+                        author = firstMeaningfulSegment(segments),
+                        trackCount = parseTrackCount(subtitle),
+                        thumbnailUrl = thumb
+                    )
+                )
+                YouTubeDiscoveryKind.UNKNOWN -> Unit
+            }
+        }
+        val videoId = extractVideoId(titleObj)
+            ?: card.optObject("onTap")?.optObject("watchEndpoint")?.optString("videoId")
+            ?: return null
+        if (videoId.isBlank()) return null
+        val artist = firstMeaningfulSegment(segments.filterNot { durationRegex.matches(it) }).orEmpty()
+        val duration = segments.firstOrNull { durationRegex.matches(it) }
+            ?.split(':')?.mapNotNull { it.toLongOrNull() }
+            ?.fold(0L) { acc, part -> acc * 60 + part }?.times(1000) ?: 0L
+        return SearchTop.Song(
+            Track(
+                id = "yt_$videoId",
+                title = title,
+                artist = artist,
+                album = null,
+                durationMs = duration,
+                coverUrl = thumb,
+                provider = "YouTube",
+                isVideo = segments.firstOrNull()?.equals("video", ignoreCase = true) == true
+            )
+        )
+    }
+
+    /**
      * YouTube Music typeahead completions for the search field.
      *
      * This is the same lightweight endpoint the YouTube Music search box uses:

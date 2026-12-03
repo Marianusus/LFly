@@ -54,4 +54,7 @@
     <string name="search_play_desc">Riproduci</string>
 
     <string name="search_playlist_track_count">%1$d brani</string>
+    <string name="search_top_kind_artist">Artista</string>
+    <string name="search_top_kind_album">Album</string>
+    <string name="search_top_kind_playlist">Playlist</string>
 </resources>

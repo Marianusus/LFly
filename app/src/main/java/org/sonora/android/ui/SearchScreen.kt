@@ -76,6 +76,7 @@ import coil.compose.AsyncImage
 import org.sonora.android.R
 import org.sonora.android.api.Album
 import org.sonora.android.api.Artist
+import org.sonora.android.api.SearchTop
 import org.sonora.android.api.Track
 import org.sonora.android.api.YouTubeAlbum
 import org.sonora.android.api.YouTubeArtist
@@ -124,6 +125,7 @@ fun SearchScreen(
     ytArtistResults: List<YouTubeArtist> = emptyList(),
     ytAlbumResults: List<YouTubeAlbum> = emptyList(),
     ytPlaylistResults: List<YouTubePlaylist> = emptyList(),
+    searchTop: SearchTop? = null,
     isSearching: Boolean,
     isTyping: Boolean = false,
     suggestions: List<String> = emptyList(),
@@ -334,7 +336,7 @@ fun SearchScreen(
                         val songResults = remember(validTracks) { validTracks.filter { !it.isVideo } }
                         val videoResults = remember(validTracks) { validTracks.filter { it.isVideo } }
                         val isAllEmpty = validTracks.isEmpty() && ytArtistResults.isEmpty() &&
-                            ytAlbumResults.isEmpty() && ytPlaylistResults.isEmpty()
+                            ytAlbumResults.isEmpty() && ytPlaylistResults.isEmpty() && searchTop == null
 
                         if (isAllEmpty) {
                             SearchEmptyPlaceholder(
@@ -350,6 +352,7 @@ fun SearchScreen(
                                         ytArtists = ytArtistResults,
                                         ytAlbums = ytAlbumResults,
                                         ytPlaylists = ytPlaylistResults,
+                                        top = searchTop,
                                         playbackState = playbackState,
                                         isFavorite = isFavorite,
                                         isDisliked = isDisliked,
@@ -1024,6 +1027,7 @@ private fun SearchAllContent(
     ytArtists: List<YouTubeArtist>,
     ytAlbums: List<YouTubeAlbum>,
     ytPlaylists: List<YouTubePlaylist>,
+    top: SearchTop?,
     playbackState: PlaybackState,
     isFavorite: (String) -> Boolean,
     isDisliked: (String) -> Boolean,
@@ -1044,8 +1048,27 @@ private fun SearchAllContent(
         contentPadding = PaddingValues(top = 8.dp, bottom = LocalBottomChromeInset.current + 8.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // 1. Top Result
-        val topTrack = tracks.firstOrNull()
+        // 1. Top Result: YouTube Music's own card, an artist/album/playlist or the first song.
+        if (top != null) {
+            item {
+                Column {
+                    SectionHeader(title = stringResource(R.string.search_top_result_header))
+                    TopEntityCard(
+                        top = top,
+                        onClick = {
+                            when (top) {
+                                is SearchTop.ArtistTop -> onYouTubeArtistClick(top.artist)
+                                is SearchTop.AlbumTop -> onYouTubeAlbumClick(top.album)
+                                is SearchTop.PlaylistTop -> onYouTubePlaylistClick(top.playlist)
+                                is SearchTop.Song -> onTrackClick(top.track)
+                            }
+                        },
+                        modifier = Modifier.padding(horizontal = Spacing.gutter)
+                    )
+                }
+            }
+        }
+        val topTrack = if (top == null) tracks.firstOrNull() else null
         if (topTrack != null) {
             item {
                 Column {
@@ -1429,6 +1452,101 @@ private fun YouTubePlaylistRow(
             }
             YouTubeBadge()
             Spacer(modifier = Modifier.width(Spacing.sm))
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = SonoraTextTertiary
+            )
+        }
+    }
+}
+
+/** The top result when YouTube Music puts an artist, an album or a playlist there. */
+@Composable
+private fun TopEntityCard(top: SearchTop, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val (title, image, kind) = when (top) {
+        is SearchTop.ArtistTop -> Triple(top.artist.name, top.artist.thumbnailUrl, stringResource(R.string.search_top_kind_artist))
+        is SearchTop.AlbumTop -> Triple(
+            top.album.title,
+            top.album.thumbnailUrl,
+            listOfNotNull(stringResource(R.string.search_top_kind_album), top.album.artist).joinToString(" • ")
+        )
+        is SearchTop.PlaylistTop -> Triple(
+            top.playlist.title,
+            top.playlist.thumbnailUrl,
+            listOfNotNull(stringResource(R.string.search_top_kind_playlist), top.playlist.author).joinToString(" • ")
+        )
+        is SearchTop.Song -> Triple(top.track.title, top.track.artworkUrl, top.track.artist)
+    }
+    val round = top is SearchTop.ArtistTop
+    val scheme = LocalBackgroundScheme.current
+    GlassCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .pressScale()
+            .clip(RoundedCornerShape(Radius.Medium))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(Radius.Medium)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(Spacing.md),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(76.dp)
+                    .clip(if (round) CircleShape else RoundedCornerShape(Radius.Small))
+                    .background(SonoraSurfaceHighlight),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!image.isNullOrBlank()) {
+                    AsyncImage(
+                        model = image,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (round) Icons.Default.Person else Icons.Default.Album,
+                        contentDescription = null,
+                        tint = SonoraTextTertiary,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(Spacing.md))
+            Column(modifier = Modifier.weight(1f)) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(scheme.accent.copy(alpha = 0.15f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.search_top_result_badge),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
+                        color = scheme.accent
+                    )
+                }
+                Spacer(modifier = Modifier.height(Spacing.xs))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = SonoraTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = kind,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SonoraTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Icon(
                 imageVector = Icons.Default.ChevronRight,
                 contentDescription = null,

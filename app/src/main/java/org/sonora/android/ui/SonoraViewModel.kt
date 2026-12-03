@@ -51,6 +51,7 @@ import org.sonora.android.api.CountryTopTrack
 import org.sonora.android.api.EuropeChartsClient
 import org.sonora.android.api.EuropeanCountry
 import org.sonora.android.api.ProviderHealth
+import org.sonora.android.api.SearchTop
 import org.sonora.android.api.Track
 import org.sonora.android.api.TrackMetadata
 import org.sonora.android.api.TrackSourcePreferences
@@ -77,7 +78,6 @@ import org.sonora.android.data.RankedTrack
 import org.sonora.android.data.SearchHistoryEntry
 import org.sonora.android.data.SearchHistoryStore
 import org.sonora.android.data.SearchHistoryType
-import org.sonora.android.data.normalizedMatchKey
 import org.sonora.android.data.rankPlaylists
 import org.sonora.android.data.rankTopTracks
 import org.sonora.android.playback.AudioCacheManager
@@ -141,33 +141,11 @@ enum class NavigationTab {
     DIAGNOSTICS
 }
 
-/**
- * Builds the single search list: all YouTube results first (in received order), then
- * Deezer results only as enrichment. A Deezer entry is dropped when it shares the
- * normalized title+artist of an already-present track, so a yt_ result is never removed.
- */
-internal fun mergeYouTubeFirst(ytTracks: List<Track>, deezerTracks: List<Track>): List<Track> {
-    val result = ArrayList<Track>(ytTracks.size + deezerTracks.size)
-    val seen = HashSet<String>(ytTracks.size + deezerTracks.size)
-    for (track in ytTracks) {
-        result.add(track)
-        seen.add(normalizedMatchKey(track.title, track.artist))
-    }
-    for (track in deezerTracks) {
-        val key = normalizedMatchKey(track.title, track.artist)
-        if (key != "|" && !seen.add(key)) continue
-        result.add(track)
-    }
-    return result
+/** Puts YouTube Music's top song first: the list's own row when it has one, else the card's. */
+internal fun songFirst(top: Track, tracks: List<Track>): List<Track> {
+    val own = tracks.firstOrNull { it.id == top.id } ?: top
+    return listOf(own) + tracks.filter { it.id != top.id }
 }
-
-/**
- * Orders search hits by popularity ("3.6B plays" / "20M views"), most streamed first. The sort is
- * stable, so ties keep the source order (YouTube's own ranking) and entries without a metric
- * (Deezer enrichment) fall to the bottom.
- */
-internal fun sortByStreams(tracks: List<Track>): List<Track> =
-    tracks.sortedByDescending { it.streams ?: -1L }
 
 /** Maps a YouTube discovery artist to the locally persisted follow entity. */
 internal fun YouTubeArtist.toFollowedArtist(nowMs: Long = 0L): FollowedArtist = FollowedArtist(
@@ -363,6 +341,9 @@ class SonoraViewModel @JvmOverloads constructor(
     val searchYtAlbums: StateFlow<List<YouTubeAlbum>> = _searchYtAlbums.asStateFlow()
 
     private val _searchYtPlaylists = MutableStateFlow<List<YouTubePlaylist>>(emptyList())
+    private val _searchTop = MutableStateFlow<SearchTop?>(null)
+    /** YouTube Music's top result when it is an artist, album or playlist (a song leads the list). */
+    val searchTop: StateFlow<SearchTop?> = _searchTop.asStateFlow()
     val searchYtPlaylists: StateFlow<List<YouTubePlaylist>> = _searchYtPlaylists.asStateFlow()
 
     private val _searchSuggestions = MutableStateFlow<List<String>>(emptyList())
@@ -1998,6 +1979,7 @@ class SonoraViewModel @JvmOverloads constructor(
     }
 
     private fun clearDiscoveryResults() {
+        _searchTop.value = null
         _searchArtistResults.value = emptyList()
         _searchAlbumResults.value = emptyList()
         _searchYtArtists.value = emptyList()
@@ -2009,18 +1991,18 @@ class SonoraViewModel @JvmOverloads constructor(
         _isSearching.value = true
         when (_searchCategory.value) {
             SearchCategory.ALL -> {
-                // Tracks: YouTube Music primary, Deezer only as enrichment (never overrides yt_).
-                val ytTracksDeferred = viewModelScope.async { youTubeMusicClient.searchTracks(query, limit = 20) }
-                val dzTracksDeferred = viewModelScope.async { deezerClient.searchTracks(query, limit = 20) }
-                // Artists / albums / playlists: YouTube Music only (no Deezer).
+                // As on the desktop: YouTube Music only, in its own relevance order, with its top
+                // result card on top (not re-sorted by plays, which put the most streamed song first).
+                val topDeferred = viewModelScope.async { youTubeMusicClient.searchTopResult(query) }
+                val ytTracksDeferred = viewModelScope.async { youTubeMusicClient.searchTracks(query, limit = 25) }
                 val ytArtistsDeferred = viewModelScope.async { youTubeMusicClient.searchArtists(query, limit = 25) }
                 val ytAlbumsDeferred = viewModelScope.async { youTubeMusicClient.searchAlbums(query, limit = 10) }
                 val ytPlaylistsDeferred = viewModelScope.async { youTubeMusicClient.searchPlaylists(query, limit = 20) }
 
-                val ytRes = ytTracksDeferred.await().getOrElse { emptyList() }
-                val dzRes = dzTracksDeferred.await().getOrElse { emptyList() }.filter { it.durationMs > 0 }
-
-                _searchResults.value = sortByStreams(mergeYouTubeFirst(ytRes, dzRes))
+                val top = topDeferred.await()
+                val tracks = ytTracksDeferred.await().getOrElse { emptyList() }
+                _searchTop.value = top?.takeIf { it !is SearchTop.Song }
+                _searchResults.value = if (top is SearchTop.Song) songFirst(top.track, tracks) else tracks
                 _searchArtistResults.value = emptyList()
                 _searchAlbumResults.value = emptyList()
                 _searchYtArtists.value = ytArtistsDeferred.await().getOrElse { emptyList() }
@@ -2028,15 +2010,8 @@ class SonoraViewModel @JvmOverloads constructor(
                 _searchYtPlaylists.value = ytPlaylistsDeferred.await().getOrElse { emptyList() }
             }
             SearchCategory.TRACKS -> {
-                // YouTube Music is the primary catalog source and is queried first. A high limit
-                // (paginated in the client) keeps the "Brani" tab at 50+ songs.
-                val ytDeferred = viewModelScope.async { youTubeMusicClient.searchTracks(query, limit = 60) }
-                val deezerDeferred = viewModelScope.async { deezerClient.searchTracks(query, limit = 30) }
-
-                val ytTracks = ytDeferred.await().getOrElse { emptyList() }
-                val deezerTracks = deezerDeferred.await().getOrElse { emptyList() }.filter { it.durationMs > 0 }
-
-                _searchResults.value = sortByStreams(mergeYouTubeFirst(ytTracks, deezerTracks))
+                // YouTube Music's ranking, paginated in the client to keep the tab at 50+ songs.
+                _searchResults.value = youTubeMusicClient.searchTracks(query, limit = 60).getOrElse { emptyList() }
                 clearDiscoveryResults()
             }
             SearchCategory.VIDEOS -> {
@@ -2044,7 +2019,7 @@ class SonoraViewModel @JvmOverloads constructor(
                 val ytDeferred = viewModelScope.async { youTubeMusicClient.searchVideos(query, limit = 30) }
                 val ytTracks = ytDeferred.await().getOrElse { emptyList() }
 
-                _searchResults.value = sortByStreams(ytTracks)
+                _searchResults.value = ytTracks
                 clearDiscoveryResults()
             }
             SearchCategory.ARTISTS -> {

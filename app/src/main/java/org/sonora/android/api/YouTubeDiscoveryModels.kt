@@ -41,6 +41,14 @@ internal fun normalizeArtistNameForKey(name: String): String =
         .trim('_')
         .ifBlank { "unknown" }
 
+/** YouTube Music's own "top result" card of a search: a song, an artist, an album or a playlist. */
+sealed interface SearchTop {
+    data class Song(val track: Track) : SearchTop
+    data class ArtistTop(val artist: YouTubeArtist) : SearchTop
+    data class AlbumTop(val album: YouTubeAlbum) : SearchTop
+    data class PlaylistTop(val playlist: YouTubePlaylist) : SearchTop
+}
+
 /** A YouTube Music artist result/entity. */
 data class YouTubeArtist(
     val browseId: String?,
