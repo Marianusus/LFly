@@ -49,6 +49,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import org.sonora.android.api.LyricsTiming
 import org.sonora.android.api.WordTiming
 import kotlin.math.PI
 import kotlin.math.cos
@@ -170,6 +171,23 @@ internal object Spicy {
 
 private fun easeSinOut(x: Float) = sin(x.coerceIn(0f, 1f) * PI.toFloat() / 2f)
 
+/**
+ * A line without word timings, cut into its words so it wraps like any other: each word gets a
+ * share of the line's time by its length, so the fill still runs across the line as one sweep.
+ * As one piece it could not wrap and ran off the screen.
+ */
+internal fun spreadLine(text: String, startMs: Long, endMs: Long): List<WordTiming> {
+    val parts = LyricsTiming.splitWords(text).ifEmpty { listOf(text) }
+    val span = (endMs - startMs).coerceAtLeast(parts.size.toLong())
+    val total = parts.sumOf { it.length + 1 }.toDouble()
+    var at = 0
+    return parts.map { part ->
+        val from = startMs + (span * at / total).toLong()
+        at += part.length + 1
+        WordTiming(part, from, startMs + (span * at / total).toLong())
+    }
+}
+
 /** Where a line stands against the clock. */
 internal enum class SpicyState { NotSung, Active, Sung }
 
@@ -211,8 +229,8 @@ internal fun SpicyLine(
     reduceMotion: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = remember(text, words) {
-        if (words.isNotEmpty()) words else listOf(WordTiming(text, lineStartMs, lineEndMs.coerceAtLeast(lineStartMs + 1)))
+    val tokens = remember(text, words, lineStartMs, lineEndMs) {
+        words.ifEmpty { spreadLine(text, lineStartMs, lineEndMs) }
     }
     val letterCapable = remember(tokens) {
         tokens.map { it.endMs - it.startMs >= Spicy.LETTER_MIN_MS && it.text.length in 2..12 && words.isNotEmpty() }
