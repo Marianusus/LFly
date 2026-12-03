@@ -92,6 +92,7 @@ import coil.compose.AsyncImage
 import org.sonora.android.R
 import org.sonora.android.api.HighlightMode
 import org.sonora.android.api.LyricLine
+import org.sonora.android.api.WordTiming
 import org.sonora.android.api.Lyrics
 import org.sonora.android.api.LyricsTiming
 import org.sonora.android.api.Track
@@ -369,7 +370,7 @@ fun LyricsView(
  * karaoke highlight lands up to 250ms late and visibly steps.
  */
 @Composable
-private fun rememberLivePositionMs(authoritativeMs: Long, isPlaying: Boolean): Long {
+internal fun rememberLivePositionMs(authoritativeMs: Long, isPlaying: Boolean): Long {
     var anchorPos by remember { mutableLongStateOf(authoritativeMs) }
     var anchorAt by remember { mutableLongStateOf(System.nanoTime()) }
     var live by remember { mutableLongStateOf(authoritativeMs) }
@@ -387,6 +388,19 @@ private fun rememberLivePositionMs(authoritativeMs: Long, isPlaying: Boolean): L
         }
     }
     return live
+}
+
+/**
+ * The words [SpicyLine] fills one by one: only when the source really has word timings, otherwise
+ * the line sweeps as a whole. HighlightMode.WORD still estimates the words.
+ */
+internal fun spicyWords(line: LyricLine, timed: List<WordTiming>, highlightMode: HighlightMode): List<WordTiming> {
+    val useWords = when (highlightMode) {
+        HighlightMode.WORD -> true
+        HighlightMode.AUTO -> !line.wordTimings.isNullOrEmpty()
+        HighlightMode.LINE -> false
+    }
+    return if (useWords && timed.size == LyricsTiming.splitWords(line.text).size) timed else emptyList()
 }
 
 @Composable
@@ -525,17 +539,8 @@ private fun SyncedLyricsList(
                         fontSize = 30.sp,
                         lineHeight = 40.sp
                     )
-                    // Word by word only when the source really has word timings; otherwise the
-                    // line sweeps as a whole. HighlightMode.WORD still estimates the words.
-                    val hasRealWords = !line.wordTimings.isNullOrEmpty()
-                    val useWords = when (highlightMode) {
-                        HighlightMode.WORD -> true
-                        HighlightMode.AUTO -> hasRealWords
-                        HighlightMode.LINE -> false
-                    }
                     val timed = remember(line, nextLineStartMs) { LyricsTiming.wordTimingsForLine(line, nextLineStartMs) }
-                    val tokens = remember(line.text) { LyricsTiming.splitWords(line.text) }
-                    val words = if (useWords && timed.size == tokens.size) timed else emptyList()
+                    val words = remember(timed, highlightMode) { spicyWords(line, timed, highlightMode) }
                     SpicyLine(
                         text = line.text,
                         words = words,
