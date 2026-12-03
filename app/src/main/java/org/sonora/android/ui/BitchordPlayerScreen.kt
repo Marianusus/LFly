@@ -783,6 +783,7 @@ private fun BitCurrentLyric(
     val text = when {
         isLoading -> stringResource(R.string.lyrics_loading)
         active != null -> active
+        lines.isNotEmpty() -> "♪"
         else -> stringResource(R.string.lyrics_not_found)
     }
     Box(
