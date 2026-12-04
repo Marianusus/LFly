@@ -146,6 +146,8 @@ pub struct VideoSettings {
 
 #[derive(Clone)]
 struct ScreenSource {
+    // File descriptors are Unix only; the portal share exists on Linux alone.
+    #[cfg(unix)]
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     fd: Arc<std::os::fd::OwnedFd>,
     node: u32,

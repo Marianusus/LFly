@@ -46,7 +46,11 @@ jobs:
         # macOS: ONNX Runtime's prebuilt library targets macOS 13.4, so the app does too.
         env:
           MACOSX_DEPLOYMENT_TARGET: "13.4"
+        # bash everywhere: on Windows PowerShell went on after a failed build and the job passed
+        # with lfly.exe missing.
+        shell: bash
         run: |
+          set -e
           cargo build --release --locked
           cargo build --release --locked -p lfly-web
       - name: LFly.app and the .dmg
@@ -58,3 +62,4 @@ jobs:
         with:
           name: lfly-native-${{ matrix.os }}
           path: ${{ matrix.bin }}
+          if-no-files-found: error
