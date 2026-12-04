@@ -2259,7 +2259,8 @@ class PlaybackManager private constructor(private val context: Context) {
                         .map { it to musicRepository.playCountOf(it.id) },
                     topPlayedArtists = musicRepository.topPlayedArtists(10),
                     dislikedTrackIds = musicRepository.dislikedTrackIds.value,
-                    dislikedArtists = musicRepository.dislikedArtists.value
+                    dislikedArtists = musicRepository.dislikedArtists.value,
+                    playStats = musicRepository.playStats.value
                 )
 
                 // The DJ keeps its own rules on what may come back (a favourite, on purpose): only what is queued is off.

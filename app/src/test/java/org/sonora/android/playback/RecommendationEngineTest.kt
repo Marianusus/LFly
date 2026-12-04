@@ -325,6 +325,51 @@ class RecommendationEngineTest {
     // Fakes
     // ==========================================
 
+    @Test
+    fun testConsensusAcrossListsRanksAboveASingleList() {
+        val pool = RecommendationEngine.CandidatePool()
+        val shared = ytTrack("shared00001", "Shared", "Artist A")
+        val lone = ytTrack("lone0000001", "Lone", "Artist B")
+        pool.addList(listOf(lone, shared), RecommendationEngine.CandidateSource.SEED_RADIO)
+        pool.addList(listOf(shared), RecommendationEngine.CandidateSource.TASTE_TRACK_RADIO)
+        val byId = pool.all.associateBy { it.track.id }
+        assertEquals(2, byId.getValue(shared.id).hits)
+        assertTrue(byId.getValue(shared.id).evidence > byId.getValue(lone.id).evidence)
+    }
+
+    @Test
+    fun testSkippedTracksAndArtistsAreKeptOut() = runBlocking {
+        val skippedTrack = ytTrack("skipped0001", "Skipped Song", "Kept Artist")
+        val skippedArtist = ytTrack("skipart0001", "Any Song", "Skipped Artist")
+        val good = ytTrack("good0000001", "Good Song", "Liked Artist")
+        val other = ytTrack("other000001", "Other Song", "Kept Artist")
+        fakeClient.radioTracks = listOf(skippedTrack, skippedArtist, good, other)
+        val profile = TasteProfile(
+            seedTracks = emptyList(),
+            seedArtists = emptyList(),
+            skippedArtists = setOf(TasteProfile.artistKey("Skipped Artist")),
+            skippedTrackIds = setOf(skippedTrack.id)
+        )
+        val recommendations = engine.getRecommendedTracks(currentTrack = seedTrack, count = 4, tasteProfile = profile)
+        assertFalse(recommendations.any { it.id == skippedTrack.id })
+        assertEquals(good.id, recommendations.first().id)
+        assertTrue(recommendations.indexOfFirst { it.id == skippedArtist.id }.let { it == -1 || it == recommendations.lastIndex })
+    }
+
+    @Test
+    fun testArtistAffinityLiftsLikedArtists() = runBlocking {
+        val first = ytTrack("first000001", "First", "Unknown Band")
+        val liked = ytTrack("liked000001", "Liked", "Favourite Band")
+        fakeClient.radioTracks = listOf(first, liked)
+        val profile = TasteProfile(
+            seedTracks = emptyList(),
+            seedArtists = emptyList(),
+            artistAffinity = mapOf(TasteProfile.artistKey("Favourite Band") to 1.0)
+        )
+        val recommendations = engine.getRecommendedTracks(currentTrack = seedTrack, count = 2, tasteProfile = profile)
+        assertEquals(liked.id, recommendations.first().id)
+    }
+
     class FakeYouTubeMusicClient : YouTubeMusicClient() {
         var radioTracks: List<Track> = emptyList()
         var artistTopTracks: List<Track> = emptyList()
