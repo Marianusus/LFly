@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_chat">Chat</string>
+    <string name="chat_title">Chat</string>
+    <string name="chat_add_friend">Adaugă prieten</string>
+    <string name="chat_empty_title">Nicio conversație</string>
+    <string name="chat_empty_body">Adaugă un prieten cu codul lui LFly și trimite-i melodii și mesaje.</string>
+    <string name="chat_my_code">Codul tău de prieten</string>
+    <string name="chat_copy_code">Copiază codul</string>
+    <string name="chat_offline_note">Chatul nu este încă conectat la un server: mesajele rămân pe acest telefon și vor pleca atunci când va fi.</string>
+    <string name="chat_say_hi">Salută!</string>
+    <string name="chat_back">Înapoi</string>
+    <string name="chat_waiting_banner">Chat neconectat încă: mesajele așteaptă pe acest telefon.</string>
+    <string name="chat_remove_song">Elimină</string>
+    <string name="chat_share_playing">Distribuie melodia redată</string>
+    <string name="chat_message_hint">Mesaj</string>
+    <string name="chat_send">Trimite</string>
+    <string name="chat_waiting">În așteptare</string>
+    <string name="chat_add_friend_hint">Cere-i prietenului codul din fila lui Chat.</string>
+    <string name="chat_friend_name">Nume</string>
+    <string name="chat_friend_code">Cod de prieten</string>
+    <string name="chat_add">Adaugă</string>
+    <string name="chat_unknown_code">Niciun cont LFly nu are acest cod.</string>
+    <string name="chat_sign_in_title">Conectează-te ca să vorbești cu adevărat</string>
+    <string name="chat_sign_in_body">Cu contul Google, mesajele ajung la prieteni în timp real. Prietenii și mesajele deja scrise trec pe server.</string>
+    <string name="account_sign_in_google">Conectează-te cu Google</string>
+    <string name="account_lfly_title">Cont LFly</string>
+    <string name="account_lfly_body">Conectează-te cu Google ca să vorbești cu prietenii. Este separat de contul YouTube Music.</string>
+    <string name="account_sign_out">Deconectează-te</string>
+</resources>

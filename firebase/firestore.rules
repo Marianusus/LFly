@@ -1,0 +1,37 @@
+rules_version = '2';
+// LFly chat. A profile and its friend code are written only by their owner; a conversation and
+// its messages are read and written only by its two members, and a message only as its sender.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow write: if signedIn() && request.auth.uid == uid;
+    }
+
+    // Friend code -> user, so a friend can be added by the code they read out.
+    match /codes/{code} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    match /chats/{chatId} {
+      function members() { return get(/databases/$(db)/documents/chats/$(chatId)).data.members; }
+      allow read: if signedIn() && request.auth.uid in resource.data.members;
+      allow create: if signedIn()
+        && request.resource.data.members.size() == 2
+        && request.auth.uid in request.resource.data.members;
+      allow update: if signedIn() && request.auth.uid in resource.data.members
+        && request.resource.data.members == resource.data.members;
+
+      match /messages/{messageId} {
+        allow read: if signedIn() && request.auth.uid in members();
+        allow create: if signedIn() && request.auth.uid in members()
+          && request.resource.data.from == request.auth.uid
+          && request.resource.data.text is string && request.resource.data.text.size() <= 4000;
+      }
+    }
+  }
+}

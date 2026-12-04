@@ -62,6 +62,12 @@ class MainActivity : ComponentActivity() {
         // Request notification permission for Android 13+ media notifications
         checkAndRequestNotificationPermission()
 
+        if (savedInstanceState == null) handleShare(intent)
+        // The LFly account (Firebase): chat with friends, Google Drive backup.
+        org.sonora.android.account.LFlyAccount.start()
+        // A newer LFly on GitHub? Looked at most twice a day, silent when there is none.
+        org.sonora.android.update.AppUpdates.checkOnLaunch(this)
+
         // Once per launch of the app: not when it comes back from the background or the screen is
         // reopened while the app still runs (from the music notification, say).
         val freshStart = savedInstanceState == null && !splashShown
@@ -92,6 +98,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        handleShare(intent)
+    }
+
+    /** A TikTok link shared to LFly opens the audio import. */
+    private fun handleShare(intent: android.content.Intent?) {
+        if (intent?.action != android.content.Intent.ACTION_SEND) return
+        val text = intent.getStringExtra(android.content.Intent.EXTRA_TEXT) ?: return
+        val link = org.sonora.android.api.TikTokAudioImporter.extractTikTokUrl(text) ?: return
+        viewModel.offerTikTokImport(link)
     }
 
     /** While the music plays on another LFly, the volume keys turn that device up or down (Connect). */

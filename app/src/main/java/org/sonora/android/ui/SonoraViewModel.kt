@@ -5,6 +5,15 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import java.io.File
+import org.sonora.android.api.HomeFeed
+import org.sonora.android.api.HomeMood
+import org.sonora.android.auth.GoogleAccountStore
+import org.sonora.android.auth.YouTubeAuth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -51,7 +60,7 @@ import org.sonora.android.api.CountryTopTrack
 import org.sonora.android.api.EuropeChartsClient
 import org.sonora.android.api.EuropeanCountry
 import org.sonora.android.api.ProviderHealth
-import org.sonora.android.api.SearchTop
+import org.sonora.android.api.YouTubeItem
 import org.sonora.android.api.Track
 import org.sonora.android.api.TrackMetadata
 import org.sonora.android.api.TrackSourcePreferences
@@ -135,10 +144,29 @@ enum class NavigationTab {
     HOME,
     SEARCH,
     LIBRARY,
+    CHAT,
+    /** Opened from the account button (Home, Library); no longer a tab of the bar. */
     SETTINGS,
 
     /** @deprecated retained for backward compatibility; Health is now a pushed screen under Settings. */
     DIAGNOSTICS
+}
+
+private const val HOME_CACHE_FILE = "home_feed.json"
+private val HOME_CACHE_DROP = setOf(
+    "trackingParams", "clickTrackingParams", "loggingContext", "accessibilityData", "accessibility",
+    "frameworkUpdates", "responseContext", "menu", "overlay", "loggingDirectives", "serviceEndpoint"
+)
+
+/** A home page without what the parser never reads (tracking, menus), so the cache stays small. */
+internal fun compactHomePage(element: JsonElement): JsonElement = when {
+    element.isJsonObject -> JsonObject().also { out ->
+        for ((key, value) in element.asJsonObject.entrySet()) {
+            if (key !in HOME_CACHE_DROP) out.add(key, compactHomePage(value))
+        }
+    }
+    element.isJsonArray -> JsonArray().also { out -> element.asJsonArray.forEach { out.add(compactHomePage(it)) } }
+    else -> element
 }
 
 /** Puts YouTube Music's top song first: the list's own row when it has one, else the card's. */
@@ -341,9 +369,33 @@ class SonoraViewModel @JvmOverloads constructor(
     val searchYtAlbums: StateFlow<List<YouTubeAlbum>> = _searchYtAlbums.asStateFlow()
 
     private val _searchYtPlaylists = MutableStateFlow<List<YouTubePlaylist>>(emptyList())
-    private val _searchTop = MutableStateFlow<SearchTop?>(null)
+    private val _homeFeed = MutableStateFlow<HomeFeed?>(null)
+    /** YouTube Music's home shelves (the listener's own when an account is linked). */
+    val homeFeed: StateFlow<HomeFeed?> = _homeFeed.asStateFlow()
+    private val _homeMoods = MutableStateFlow<List<HomeMood>>(emptyList())
+    /** The mood chips of the unfiltered home; they stay while one is selected. */
+    val homeMoods: StateFlow<List<HomeMood>> = _homeMoods.asStateFlow()
+    private val _homeMood = MutableStateFlow<HomeMood?>(null)
+    val homeMood: StateFlow<HomeMood?> = _homeMood.asStateFlow()
+    private val _isRefreshingHome = MutableStateFlow(false)
+    val isRefreshingHome: StateFlow<Boolean> = _isRefreshingHome.asStateFlow()
+    private var homeFeedJob: Job? = null
+
+    private val _tikTokLink = MutableStateFlow<String?>(null)
+    /** A TikTok link shared to LFly, waiting for the import dialog. */
+    val tikTokLink: StateFlow<String?> = _tikTokLink.asStateFlow()
+
+    fun offerTikTokImport(link: String) {
+        _tikTokLink.value = link
+    }
+
+    fun dismissTikTokImport() {
+        _tikTokLink.value = null
+    }
+
+    private val _searchTop = MutableStateFlow<YouTubeItem?>(null)
     /** YouTube Music's top result when it is an artist, album or playlist (a song leads the list). */
-    val searchTop: StateFlow<SearchTop?> = _searchTop.asStateFlow()
+    val searchTop: StateFlow<YouTubeItem?> = _searchTop.asStateFlow()
     val searchYtPlaylists: StateFlow<List<YouTubePlaylist>> = _searchYtPlaylists.asStateFlow()
 
     private val _searchSuggestions = MutableStateFlow<List<String>>(emptyList())
@@ -571,6 +623,14 @@ class SonoraViewModel @JvmOverloads constructor(
         // Current trending songs for the country selected in Settings.
         loadCountryTrending()
 
+        // YouTube Music's home: the last one at once from disk, then fresh; again on an account change.
+        viewModelScope.launch {
+            GoogleAccountStore.getInstance(getApplication()).state
+                .map { it.activeId }
+                .distinctUntilChanged()
+                .collect { loadHomeFeed(mood = null) }
+        }
+
         // Reactively (re)build home recommendations from the user's taste signals:
         // play history, followed artists, dislikes and play statistics.
         viewModelScope.launch {
@@ -742,6 +802,19 @@ class SonoraViewModel @JvmOverloads constructor(
         navStack.add(ScreenDestination.TabContent)
         _currentDestination.value = ScreenDestination.TabContent
         if (tab == NavigationTab.SETTINGS) refreshCacheSize()
+    }
+
+    private var settingsReturnTab = NavigationTab.HOME
+
+    /** Settings from the account button: Back returns to the tab it was opened from. */
+    fun openSettings() {
+        val from = _currentTab.value
+        if (from != NavigationTab.SETTINGS && from != NavigationTab.DIAGNOSTICS) settingsReturnTab = from
+        selectTab(NavigationTab.SETTINGS)
+    }
+
+    fun closeSettings() {
+        selectTab(settingsReturnTab)
     }
 
     /** Asks the Search field to take focus and open the keyboard. */
@@ -1321,6 +1394,77 @@ class SonoraViewModel @JvmOverloads constructor(
                 // If Deezer charts fails, fallback to empty or cached
             }
             _isLoadingCharts.value = false
+        }
+    }
+
+    /** Loads YouTube Music's home, filtered by [mood] when one is given. */
+    fun loadHomeFeed(mood: HomeMood? = _homeMood.value): Job {
+        homeFeedJob?.cancel()
+        _homeMood.value = mood
+        val job = viewModelScope.launch {
+            val accountId = YouTubeAuth.active?.id
+            if (mood == null && _homeFeed.value == null) {
+                readCachedHome(accountId)?.let { cached ->
+                    _homeFeed.value = cached
+                    _homeMoods.value = cached.moods
+                }
+            }
+            val locale = getApplication<Application>().resources.configuration.locales[0]
+            val country = locale.country.ifBlank { "US" }
+            val pages = youTubeMusicClient.getHomePages(mood?.params, locale.language.ifBlank { "en" }, country)
+                .getOrNull() ?: return@launch
+            val feed = withContext(Dispatchers.Default) { youTubeMusicClient.parseHomeFeed(pages) }
+            if (feed.shelves.isEmpty()) return@launch
+            _homeFeed.value = feed
+            if (mood == null) {
+                _homeMoods.value = feed.moods
+                writeCachedHome(accountId, pages)
+            }
+        }
+        homeFeedJob = job
+        return job
+    }
+
+    /** A mood chip: tapping the selected one again goes back to the whole home. */
+    fun selectHomeMood(mood: HomeMood?) {
+        loadHomeFeed(if (mood == _homeMood.value) null else mood)
+    }
+
+    /** Pull to refresh: the YouTube home, the charts and the picks. */
+    fun refreshHome() {
+        if (_isRefreshingHome.value) return
+        _isRefreshingHome.value = true
+        loadCountryTrending()
+        loadHomeRecommendations()
+        val job = loadHomeFeed()
+        viewModelScope.launch {
+            job.join()
+            _isRefreshingHome.value = false
+        }
+    }
+
+    private val homeCacheFile: File get() = File(getApplication<Application>().filesDir, HOME_CACHE_FILE)
+
+    private suspend fun readCachedHome(accountId: String?): HomeFeed? = withContext(Dispatchers.IO) {
+        runCatching {
+            val file = homeCacheFile
+            if (!file.exists()) return@runCatching null
+            val root = JsonParser.parseString(file.readText()).asJsonObject
+            val owner = root.get("account")?.takeIf { !it.isJsonNull }?.asString
+            if (owner != accountId) return@runCatching null
+            youTubeMusicClient.parseHomeFeed(root.getAsJsonArray("pages").toList())
+        }.getOrNull()
+    }
+
+    private suspend fun writeCachedHome(accountId: String?, pages: List<JsonObject>) = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = JsonObject().apply {
+                addProperty("account", accountId)
+                add("pages", JsonArray().apply { pages.forEach { add(compactHomePage(it)) } })
+            }
+            val tmp = File(homeCacheFile.path + ".tmp")
+            tmp.writeText(root.toString())
+            tmp.renameTo(homeCacheFile)
         }
     }
 
@@ -2001,8 +2145,8 @@ class SonoraViewModel @JvmOverloads constructor(
 
                 val top = topDeferred.await()
                 val tracks = ytTracksDeferred.await().getOrElse { emptyList() }
-                _searchTop.value = top?.takeIf { it !is SearchTop.Song }
-                _searchResults.value = if (top is SearchTop.Song) songFirst(top.track, tracks) else tracks
+                _searchTop.value = top?.takeIf { it !is YouTubeItem.Song }
+                _searchResults.value = if (top is YouTubeItem.Song) songFirst(top.track, tracks) else tracks
                 _searchArtistResults.value = emptyList()
                 _searchAlbumResults.value = emptyList()
                 _searchYtArtists.value = ytArtistsDeferred.await().getOrElse { emptyList() }
@@ -2059,7 +2203,8 @@ class SonoraViewModel @JvmOverloads constructor(
                     .map { it to musicRepository.playCountOf(it.id) },
                 topPlayedArtists = musicRepository.topPlayedArtists(10),
                 dislikedTrackIds = musicRepository.dislikedTrackIds.value,
-                dislikedArtists = musicRepository.dislikedArtists.value
+                dislikedArtists = musicRepository.dislikedArtists.value,
+                playStats = musicRepository.playStats.value
             )
             val recs = if (tasteProfile.isEmpty) {
                 emptyList()

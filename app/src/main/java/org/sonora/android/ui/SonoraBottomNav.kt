@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
@@ -69,7 +70,7 @@ sealed class NavItem(val tab: NavigationTab, @StringRes val titleRes: Int, val i
     object Home : NavItem(NavigationTab.HOME, R.string.nav_home, Icons.Default.Home)
     object Search : NavItem(NavigationTab.SEARCH, R.string.nav_search, Icons.Default.Search)
     object Library : NavItem(NavigationTab.LIBRARY, R.string.nav_library, Icons.Default.LibraryMusic)
-    object Settings : NavItem(NavigationTab.SETTINGS, R.string.nav_settings, Icons.Default.Settings)
+    object Chat : NavItem(NavigationTab.CHAT, R.string.nav_chat, Icons.Default.Forum)
 }
 
 /**

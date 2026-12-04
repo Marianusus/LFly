@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_chat">Chat</string>
+    <string name="chat_title">Chat</string>
+    <string name="chat_add_friend">Aggiungi amico</string>
+    <string name="chat_empty_title">Nessuna conversazione</string>
+    <string name="chat_empty_body">Aggiungi un amico con il suo codice LFly e mandagli brani e messaggi.</string>
+    <string name="chat_my_code">Il tuo codice amico</string>
+    <string name="chat_copy_code">Copia codice</string>
+    <string name="chat_offline_note">La chat non è ancora collegata a un server: i messaggi restano su questo telefono e partiranno quando sarà attiva.</string>
+    <string name="chat_say_hi">Saluta!</string>
+    <string name="chat_back">Indietro</string>
+    <string name="chat_waiting_banner">Chat non ancora collegata: i messaggi restano in attesa su questo telefono.</string>
+    <string name="chat_remove_song">Togli</string>
+    <string name="chat_share_playing">Condividi il brano in riproduzione</string>
+    <string name="chat_message_hint">Messaggio</string>
+    <string name="chat_send">Invia</string>
+    <string name="chat_waiting">In attesa</string>
+    <string name="chat_add_friend_hint">Chiedi al tuo amico il codice che vede nella sua scheda Chat.</string>
+    <string name="chat_friend_name">Nome</string>
+    <string name="chat_friend_code">Codice amico</string>
+    <string name="chat_add">Aggiungi</string>
+    <string name="chat_unknown_code">Nessun account LFly con questo codice.</string>
+    <string name="chat_sign_in_title">Accedi per chattare davvero</string>
+    <string name="chat_sign_in_body">Con il tuo account Google i messaggi arrivano agli amici in tempo reale. Gli amici e i messaggi già scritti passano al server.</string>
+    <string name="account_sign_in_google">Accedi con Google</string>
+    <string name="account_lfly_title">Account LFly</string>
+    <string name="account_lfly_body">Accedi con Google per chattare con gli amici. È separato dall\'account YouTube Music.</string>
+    <string name="account_sign_out">Esci</string>
+</resources>

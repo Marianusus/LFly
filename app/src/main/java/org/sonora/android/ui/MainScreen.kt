@@ -232,6 +232,11 @@ fun MainScreen(
     val searchYtAlbums by viewModel.searchYtAlbums.collectAsState()
     val searchYtPlaylists by viewModel.searchYtPlaylists.collectAsState()
     val searchTop by viewModel.searchTop.collectAsState()
+    val homeFeed by viewModel.homeFeed.collectAsState()
+    val homeMoods by viewModel.homeMoods.collectAsState()
+    val homeMood by viewModel.homeMood.collectAsState()
+    val isRefreshingHome by viewModel.isRefreshingHome.collectAsState()
+    val tikTokLink by viewModel.tikTokLink.collectAsState()
     val followedArtists by viewModel.followedArtists.collectAsState()
     val selectedYtArtist by viewModel.selectedYtArtist.collectAsState()
     val selectedYtAlbum by viewModel.selectedYtAlbum.collectAsState()
@@ -438,7 +443,7 @@ fun MainScreen(
         NavItem.Home,
         NavItem.Search,
         NavItem.Library,
-        NavItem.Settings
+        NavItem.Chat
     )
 
     val favoriteIds = remember(favorites) { favorites.map { it.id }.toSet() }
@@ -556,6 +561,11 @@ fun MainScreen(
     } else if (currentDestination !is ScreenDestination.TabContent) {
         BackHandler {
             viewModel.navigateBack()
+        }
+    } else if (currentTab == NavigationTab.SETTINGS || currentTab == NavigationTab.DIAGNOSTICS) {
+        // Settings are opened from the account button: back returns where they came from.
+        BackHandler {
+            viewModel.closeSettings()
         }
     } else if (currentTab != NavigationTab.HOME) {
         // On any non-Home tab, back returns to Home first (a further back exits the app).
@@ -797,7 +807,29 @@ fun MainScreen(
                                     onShareTrack = { track -> trackToShare = track },
                                     onDislikeTrack = { track -> viewModel.toggleDislike(track) },
                                     onAddToPlaylist = { track -> viewModel.showAddToPlaylistDialog(track) },
-                                    sourceActions = trackSourceActions
+                                    sourceActions = trackSourceActions,
+                                    homeFeed = homeFeed,
+                                    homeMoods = homeMoods,
+                                    homeMood = homeMood,
+                                    onSelectMood = viewModel::selectHomeMood,
+                                    onOpenAccount = viewModel::openSettings,
+                                    isRefreshing = isRefreshingHome,
+                                    onRefresh = viewModel::refreshHome,
+                                    onYouTubeArtistClick = { artist ->
+                                        val id = artist.discoveryDetailId()
+                                        if (id != null) viewModel.navigateToYouTubeArtist(id, artist.name)
+                                        else uiScope.launch { snackbarHostState.showSnackbar(mainDetailNotAvailable) }
+                                    },
+                                    onYouTubeAlbumClick = { album ->
+                                        val id = album.discoveryDetailId()
+                                        if (id != null) viewModel.navigateToYouTubeAlbum(id, album.title)
+                                        else uiScope.launch { snackbarHostState.showSnackbar(mainDetailNotAvailable) }
+                                    },
+                                    onYouTubePlaylistClick = { playlist ->
+                                        val id = playlist.discoveryDetailId()
+                                        if (id != null) viewModel.navigateToYouTubePlaylist(id, playlist.title)
+                                        else uiScope.launch { snackbarHostState.showSnackbar(mainDetailNotAvailable) }
+                                    }
                                 )
                             }
 
@@ -871,6 +903,7 @@ fun MainScreen(
 
                             NavigationTab.LIBRARY -> {
                                 LibraryScreen(
+                                    onOpenAccount = viewModel::openSettings,
                                     favorites = favorites,
                                     playlists = playlists,
                                     history = history,
@@ -934,6 +967,13 @@ fun MainScreen(
                                 )
                             }
 
+                            NavigationTab.CHAT -> {
+                                org.sonora.android.ui.chat.ChatScreen(
+                                    currentTrack = playbackState.currentTrack,
+                                    onPlayTrack = { track -> viewModel.playTrack(track, mainContextSearch) }
+                                )
+                            }
+
                             NavigationTab.SETTINGS, NavigationTab.DIAGNOSTICS -> {
                                 SettingsScreen(
                                     currentThemeStyle = currentThemeStyle,
@@ -980,8 +1020,8 @@ fun MainScreen(
                                     isRefreshingApis = isRefreshingHealth,
                                     onRefreshApisClick = { viewModel.refreshHealth() },
                                     onViewDiagnosticsClick = { viewModel.navigateToDiagnostics() },
-                                    onBackClick = { viewModel.navigateBack() },
-                                    showBack = false,
+                                    onBackClick = { viewModel.closeSettings() },
+                                    showBack = true,
                                     onOpenEqualizerClick = { viewModel.openEqualizerDialog() },
                                     equalizerState = equalizerState,
                                     translateLyrics = translateLyrics,
@@ -1832,6 +1872,14 @@ fun MainScreen(
         } else {
             // Above everything, like the system's own island: the DJ talking.
             DjIsland(state = djState, backdrop = if (glassActive) appBackdrop else null)
+        }
+
+        // A newer LFly on GitHub, found at launch.
+        org.sonora.android.ui.components.UpdatePrompt()
+
+        // A TikTok video shared to LFly: import its audio.
+        tikTokLink?.let { link ->
+            org.sonora.android.ui.components.TikTokImportDialog(link = link, onDismiss = viewModel::dismissTikTokImport)
         }
     }
 }

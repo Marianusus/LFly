@@ -133,11 +133,10 @@ internal fun HomeCharts(
                     if (countryTracks.isEmpty() && isLoadingCountry) {
                         HomeChartsSkeleton()
                     } else {
-                        Column(
-                            modifier = Modifier.padding(horizontal = HomeDimens.Gutter),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            countryTracks.take(5).forEachIndexed { index, track ->
+                        // Plain rows with hairlines, like "Brani per te": no card per row.
+                        Column(modifier = Modifier.padding(horizontal = HomeDimens.Gutter)) {
+                            val top = countryTracks.take(5)
+                            top.forEachIndexed { index, track ->
                                 HomeRankRow(
                                     rank = index + 1,
                                     track = track,
@@ -145,6 +144,13 @@ internal fun HomeCharts(
                                     isPlaying = isPlaying,
                                     onClick = { onTrackClick(track) }
                                 )
+                                if (index < top.lastIndex) {
+                                    androidx.compose.material3.HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = LocalBackgroundScheme.current.onBackground.copy(alpha = 0.12f),
+                                        modifier = Modifier.padding(start = 28.dp + HomeDimens.ChartArt + 12.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -198,7 +204,6 @@ private fun HomeRankRow(
         modifier = Modifier
             .fillMaxWidth()
             .pressScale(interaction)
-            .homeLiquidGlass(RoundedCornerShape(16.dp), scheme.glassTint)
             .onGloballyPositioned { coordinates ->
                 if (coordinates.isAttached) anchor.rect = coordinates.boundsInWindow()
             }
@@ -211,11 +216,11 @@ private fun HomeRankRow(
                     if (contextMenu != null && anchor.rect != Rect.Zero) contextMenu.open(track, anchor.rect)
                 }
             )
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = rank.toString().padStart(2, '0'),
+            text = rank.toString(),
             style = MaterialTheme.typography.labelLarge.copy(
                 fontWeight = FontWeight.Black,
                 fontSize = 14.sp,

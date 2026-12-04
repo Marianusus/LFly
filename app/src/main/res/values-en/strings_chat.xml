@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_chat">Chat</string>
+    <string name="chat_title">Chat</string>
+    <string name="chat_add_friend">Add friend</string>
+    <string name="chat_empty_title">No conversations</string>
+    <string name="chat_empty_body">Add a friend with their LFly code and send them songs and messages.</string>
+    <string name="chat_my_code">Your friend code</string>
+    <string name="chat_copy_code">Copy code</string>
+    <string name="chat_offline_note">Chat is not connected to a server yet: messages stay on this phone and will go out once it is.</string>
+    <string name="chat_say_hi">Say hi!</string>
+    <string name="chat_back">Back</string>
+    <string name="chat_waiting_banner">Chat not connected yet: messages wait on this phone.</string>
+    <string name="chat_remove_song">Remove</string>
+    <string name="chat_share_playing">Share the song playing</string>
+    <string name="chat_message_hint">Message</string>
+    <string name="chat_send">Send</string>
+    <string name="chat_waiting">Waiting</string>
+    <string name="chat_add_friend_hint">Ask your friend for the code shown in their Chat tab.</string>
+    <string name="chat_friend_name">Name</string>
+    <string name="chat_friend_code">Friend code</string>
+    <string name="chat_add">Add</string>
+    <string name="chat_unknown_code">No LFly account has this code.</string>
+    <string name="chat_sign_in_title">Sign in to really chat</string>
+    <string name="chat_sign_in_body">With your Google account, messages reach your friends in real time. Friends and messages already written move to the server.</string>
+    <string name="account_sign_in_google">Sign in with Google</string>
+    <string name="account_lfly_title">LFly account</string>
+    <string name="account_lfly_body">Sign in with Google to chat with friends. It is separate from the YouTube Music account.</string>
+    <string name="account_sign_out">Sign out</string>
+</resources>

@@ -76,7 +76,7 @@ import coil.compose.AsyncImage
 import org.sonora.android.R
 import org.sonora.android.api.Album
 import org.sonora.android.api.Artist
-import org.sonora.android.api.SearchTop
+import org.sonora.android.api.YouTubeItem
 import org.sonora.android.api.Track
 import org.sonora.android.api.YouTubeAlbum
 import org.sonora.android.api.YouTubeArtist
@@ -125,7 +125,7 @@ fun SearchScreen(
     ytArtistResults: List<YouTubeArtist> = emptyList(),
     ytAlbumResults: List<YouTubeAlbum> = emptyList(),
     ytPlaylistResults: List<YouTubePlaylist> = emptyList(),
-    searchTop: SearchTop? = null,
+    searchTop: YouTubeItem? = null,
     isSearching: Boolean,
     isTyping: Boolean = false,
     suggestions: List<String> = emptyList(),
@@ -1027,7 +1027,7 @@ private fun SearchAllContent(
     ytArtists: List<YouTubeArtist>,
     ytAlbums: List<YouTubeAlbum>,
     ytPlaylists: List<YouTubePlaylist>,
-    top: SearchTop?,
+    top: YouTubeItem?,
     playbackState: PlaybackState,
     isFavorite: (String) -> Boolean,
     isDisliked: (String) -> Boolean,
@@ -1057,10 +1057,10 @@ private fun SearchAllContent(
                         top = top,
                         onClick = {
                             when (top) {
-                                is SearchTop.ArtistTop -> onYouTubeArtistClick(top.artist)
-                                is SearchTop.AlbumTop -> onYouTubeAlbumClick(top.album)
-                                is SearchTop.PlaylistTop -> onYouTubePlaylistClick(top.playlist)
-                                is SearchTop.Song -> onTrackClick(top.track)
+                                is YouTubeItem.ArtistItem -> onYouTubeArtistClick(top.artist)
+                                is YouTubeItem.AlbumItem -> onYouTubeAlbumClick(top.album)
+                                is YouTubeItem.PlaylistItem -> onYouTubePlaylistClick(top.playlist)
+                                is YouTubeItem.Song -> onTrackClick(top.track)
                             }
                         },
                         modifier = Modifier.padding(horizontal = Spacing.gutter)
@@ -1463,22 +1463,22 @@ private fun YouTubePlaylistRow(
 
 /** The top result when YouTube Music puts an artist, an album or a playlist there. */
 @Composable
-private fun TopEntityCard(top: SearchTop, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun TopEntityCard(top: YouTubeItem, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val (title, image, kind) = when (top) {
-        is SearchTop.ArtistTop -> Triple(top.artist.name, top.artist.thumbnailUrl, stringResource(R.string.search_top_kind_artist))
-        is SearchTop.AlbumTop -> Triple(
+        is YouTubeItem.ArtistItem -> Triple(top.artist.name, top.artist.thumbnailUrl, stringResource(R.string.search_top_kind_artist))
+        is YouTubeItem.AlbumItem -> Triple(
             top.album.title,
             top.album.thumbnailUrl,
             listOfNotNull(stringResource(R.string.search_top_kind_album), top.album.artist).joinToString(" • ")
         )
-        is SearchTop.PlaylistTop -> Triple(
+        is YouTubeItem.PlaylistItem -> Triple(
             top.playlist.title,
             top.playlist.thumbnailUrl,
             listOfNotNull(stringResource(R.string.search_top_kind_playlist), top.playlist.author).joinToString(" • ")
         )
-        is SearchTop.Song -> Triple(top.track.title, top.track.artworkUrl, top.track.artist)
+        is YouTubeItem.Song -> Triple(top.track.title, top.track.artworkUrl, top.track.artist)
     }
-    val round = top is SearchTop.ArtistTop
+    val round = top is YouTubeItem.ArtistItem
     val scheme = LocalBackgroundScheme.current
     GlassCard(
         modifier = modifier
