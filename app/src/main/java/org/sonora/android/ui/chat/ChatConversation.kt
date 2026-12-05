@@ -260,7 +260,7 @@ internal fun ChatConversation(
                         color = scheme.onBackgroundSecondary,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
-                            .animateItem()
+                            .animateItem(fadeInSpec = null, fadeOutSpec = null)
                             .fillMaxWidth()
                             .padding(top = 14.dp, bottom = 8.dp)
                     )
@@ -272,7 +272,7 @@ internal fun ChatConversation(
                         isNew = row.message.id !in initialIds && !reduceMotion,
                         highlight = highlight == row.message.id,
                         reduceMotion = reduceMotion,
-                        modifier = Modifier.animateItem(),
+                        modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                         onHeart = { backend.toggleHeart(friendId, row.message.id) },
                         onReply = {
                             replyTo = ChatReply(
@@ -294,7 +294,7 @@ internal fun ChatConversation(
                 }
             }
             if (typing) {
-                item(key = "typing") { TypingRow(thread, Modifier.animateItem()) }
+                item(key = "typing") { TypingRow(thread, Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) }
             }
         }
         // The strips above the composer slide up from it, and back down.
