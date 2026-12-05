@@ -1,6 +1,7 @@
 package org.sonora.android.ui.chat
 
 import android.content.Context
+import androidx.compose.material.icons.filled.MusicNote
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -279,5 +280,76 @@ fun ChatTabBadge(tab: NavigationTab, modifier: Modifier = Modifier) {
             lineHeight = 12.sp,
             fontWeight = FontWeight.Bold
         )
+    }
+}
+
+
+private val OnlineGreen = Color(0xFF34C759)
+
+/** "Online", "Listening to music", "Active 5 min ago": what a friend's presence says, or null. */
+@Composable
+internal fun presenceText(p: org.sonora.android.chat.Presence?, now: Long): String? = when {
+    p == null -> null
+    p.online(now) -> stringResource(R.string.chat_presence_online)
+    p.listening(now) -> stringResource(R.string.chat_presence_music)
+    now - p.at > 7 * 86_400_000L -> null
+    now - p.at < 60_000L -> stringResource(R.string.chat_presence_away_now)
+    else -> stringResource(R.string.chat_presence_away, ago(p.at, now))
+}
+
+/** The green dot on a friend's photo while they are online; with a note while they listen in the background. */
+@Composable
+internal fun PresenceBadge(p: org.sonora.android.chat.Presence?, now: Long, size: Dp, modifier: Modifier = Modifier) {
+    val online = p?.online(now) == true
+    val music = p?.listening(now) == true
+    if (!online && !music) return
+    val scheme = LocalBackgroundScheme.current
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(scheme.gradient.last())
+            .padding(size / 7)
+            .clip(CircleShape)
+            .background(OnlineGreen),
+        contentAlignment = Alignment.Center
+    ) {
+        if (music) {
+            androidx.compose.material3.Icon(
+                androidx.compose.material.icons.Icons.Default.MusicNote,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(size * 0.55f)
+            )
+        }
+    }
+}
+
+
+/**
+ * Call first inside a full-screen Dialog: its window covers the whole screen, under the bars, so
+ * statusBarsPadding / navigationBarsPadding place the content. Android 15+ otherwise lays the
+ * window out between the bars while Compose sizes it to the screen, and its bottom is cut off.
+ */
+@Composable
+internal fun FullScreenDialogWindow() {
+    val window = (androidx.compose.ui.platform.LocalView.current.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window ?: return
+    androidx.compose.runtime.SideEffect {
+        window.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        val attrs = window.attributes
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            attrs.fitInsetsTypes = 0
+            attrs.fitInsetsSides = 0
+            attrs.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
+        // Before Android 15 the window stops at the bars: what shows around it is black.
+        attrs.dimAmount = 1f
+        window.attributes = attrs
+        @Suppress("DEPRECATION")
+        run {
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        }
     }
 }

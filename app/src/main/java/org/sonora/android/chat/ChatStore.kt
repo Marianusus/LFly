@@ -41,6 +41,43 @@ data class NowListening(
     val at: Long,
 )
 
+/**
+ * A note a listener leaves for their friends, as on Instagram: a few words, maybe the song they
+ * are playing. It lasts [LIFE_MS] after [at], then it is gone.
+ */
+data class FriendNote(
+    val text: String,
+    val track: Track?,
+    val at: Long,
+) {
+    fun fresh(now: Long): Boolean = now - at in -LIFE_MS..LIFE_MS
+
+    companion object {
+        const val LIFE_MS = 24 * 60 * 60_000L
+        const val MAX_CHARS = 60
+    }
+}
+
+/**
+ * Whether a friend is around: LFly open on their phone ([APP]), playing music in the background
+ * ([MUSIC]), or closed ([AWAY]) since [at]. A phone that stopped answering for [STALE_MS] counts
+ * as away since its last word.
+ */
+data class Presence(val state: String, val at: Long) {
+    fun online(now: Long): Boolean = state == APP && now - at < STALE_MS
+    fun listening(now: Long): Boolean = state == MUSIC && now - at < STALE_MS
+
+    companion object {
+        const val APP = "app"
+        const val MUSIC = "music"
+        const val AWAY = "away"
+        /** Two heartbeats missed. */
+        const val STALE_MS = 5 * 60_000L
+        /** How often an open LFly says it is still there. */
+        const val BEAT_MS = 2 * 60_000L
+    }
+}
+
 /** Where a message stands. Without a server every message waits on this phone. */
 enum class ChatDelivery { WAITING, SENT, DELIVERED }
 
@@ -57,6 +94,8 @@ data class ChatMessage(
     // Plain booleans: Gson leaves a missing field at its JVM default, never at a Kotlin one.
     val heartByMe: Boolean = false,
     val heartByFriend: Boolean = false,
+    /** A photo sent in the chat: a small JPEG as a data URI. */
+    val image: String? = null,
 )
 
 /**
@@ -70,7 +109,12 @@ data class ChatThread(
     val friendReadAt: Long = 0L,
     val friendTypingAt: Long = 0L,
     val listening: NowListening? = null,
+    val note: FriendNote? = null,
+    val presence: Presence? = null,
 ) {
+    /** The friend's note, while it lasts. */
+    fun noteNow(now: Long): FriendNote? = note?.takeIf { it.fresh(now) }
+
     val lastActivity: Long get() = messages.lastOrNull()?.sentAt ?: friend.addedAt
 
     /** A message from the friend arrived after this listener last opened the conversation. */
@@ -102,7 +146,7 @@ interface ChatBackend {
     /** Adds the friend with [code]; online it fails when no LFly account has that code. */
     suspend fun addFriend(name: String, code: String): Result<ChatFriend>
     fun removeFriend(friendId: String)
-    fun send(friendId: String, text: String, track: Track? = null, replyTo: ChatReply? = null)
+    fun send(friendId: String, text: String, track: Track? = null, replyTo: ChatReply? = null, image: String? = null)
 
     /** This listener has seen the conversation up to now. */
     fun markRead(friendId: String) {}
@@ -172,9 +216,9 @@ class LocalChatStore private constructor(private val file: File) : ChatBackend {
     }
 
     @Synchronized
-    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?) {
+    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?, image: String?) {
         val words = text.trim()
-        if (words.isEmpty() && track == null) return
+        if (words.isEmpty() && track == null && image == null) return
         if (saved.friends.none { it.id == friendId }) return
         val message = ChatMessage(
             id = UUID.randomUUID().toString(),
@@ -185,6 +229,7 @@ class LocalChatStore private constructor(private val file: File) : ChatBackend {
             track = track?.copy(streamUrl = null),
             sentAt = System.currentTimeMillis(),
             replyTo = replyTo,
+            image = image,
         )
         commit(saved.copy(messages = saved.messages + message))
     }

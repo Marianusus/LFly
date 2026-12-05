@@ -31,11 +31,16 @@ service cloud.firestore {
       allow create, update: if signedIn() && request.auth.uid == uid && profileOk();
       allow delete: if signedIn() && request.auth.uid == uid;
 
-      // What the listener is playing, their most played songs and their friends list, only
-      // when they choose to show them, and only to their friends.
+      // What the listener is playing, their most played songs, their friends list, their note and
+      // whether they are online, only when they choose to show them, and only to their friends.
       match /shared/{doc} {
         allow get: if signedIn() && (request.auth.uid == uid || isFriendOf(uid));
-        allow write: if signedIn() && request.auth.uid == uid && doc in ['now', 'card', 'friends'];
+        allow delete: if signedIn() && request.auth.uid == uid && doc in ['now', 'card', 'friends', 'note', 'presence'];
+        allow create, update: if signedIn() && request.auth.uid == uid
+          && (doc in ['now', 'card', 'friends']
+            || (doc == 'presence' && request.resource.data.state in ['app', 'music', 'away'])
+            || (doc == 'note' && request.resource.data.get('text', '') is string
+              && request.resource.data.get('text', '').size() <= 60));
       }
 
       // Moments: a photo taken while listening, with the song. Seen only by friends; posted and
@@ -89,6 +94,8 @@ service cloud.firestore {
         allow create: if signedIn() && request.auth.uid in members()
           && request.resource.data.from == request.auth.uid
           && request.resource.data.text is string && request.resource.data.text.size() <= 4000
+          // A photo: a small JPEG kept in the message itself.
+          && (!('image' in request.resource.data) || (request.resource.data.image is string && request.resource.data.image.size() <= 400000))
           && !('hearts' in request.resource.data);
         allow update: if signedIn() && request.auth.uid in members()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hearts'])

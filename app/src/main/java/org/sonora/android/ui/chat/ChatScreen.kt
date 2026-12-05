@@ -102,6 +102,20 @@ private object ChatNavMemory {
     val stack = mutableStateOf("")
 }
 
+/**
+ * An open conversation fills the screen, as on Instagram and WhatsApp: no mini player or tab bar
+ * over its composer, whether the keyboard is up or not.
+ */
+object ChatChrome {
+    val conversationOpen: Boolean
+        get() = ChatNavMemory.stack.value.substringAfterLast('\n').startsWith("c:")
+
+    /** Opens the conversation [friendId] (from its notification): the inbox below it. */
+    fun open(friendId: String) {
+        ChatNavMemory.stack.value = ChatPlace.Conversation(friendId).key()
+    }
+}
+
 /** Where the Chat tab is: the inbox, a conversation and its details, a profile, a friends list. */
 private sealed interface ChatPlace {
     data object Inbox : ChatPlace
@@ -361,7 +375,9 @@ private fun Inbox(
     var adding by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var note by remember { mutableStateOf<ChatThread?>(null) }
+    var writingNote by remember { mutableStateOf(false) }
     val sharing by ProfileStore.sharing.collectAsState()
+    val myNote by remember(myUid) { ProfileStore.myNote() }.collectAsState(initial = null)
     val now = rememberNow()
     val shown = remember(threads, query) {
         val q = query.trim().removePrefix("@")
@@ -370,8 +386,9 @@ private fun Inbox(
             t.friend.name.contains(q, ignoreCase = true) || t.friend.username?.contains(q, ignoreCase = true) == true
         }
     }
+    // Friends with a note (24 hours) or a song they play right now, newest first.
     val notes = remember(threads, now) {
-        threads.filter { it.listening.fresh(now) != null }.sortedByDescending { it.listening!!.at }
+        threads.filter { noteLine(it, now) != null }.sortedByDescending { noteAt(it, now) }
     }
 
     LazyColumn(
@@ -415,10 +432,11 @@ private fun Inbox(
                     myName = myName,
                     myPhoto = myPhoto,
                     myUid = myUid,
+                    myNote = myNote?.takeIf { it.fresh(now) },
                     myTrack = currentTrack.takeIf { sharing },
                     notes = notes,
                     now = now,
-                    onMine = { onOpenProfile(null) },
+                    onMine = { writingNote = true },
                     onNote = { note = it }
                 )
             }
@@ -468,17 +486,31 @@ private fun Inbox(
         )
     }
     note?.let { open ->
-        NoteSheet(
-            thread = open,
+        // The friend's note as it is now (it may change, or end, while the sheet is open).
+        val live = threads.firstOrNull { it.friend.id == open.friend.id } ?: open
+        FriendNoteSheet(
+            thread = live,
+            now = now,
             onDismiss = { note = null },
             onPlay = { track ->
                 note = null
                 onPlayTrack(track)
             },
-            onMessage = {
+            onReply = { text, quote ->
+                val at = live.noteNow(now)?.at ?: live.listening?.at ?: 0L
+                backend.send(live.friend.id, text, null, org.sonora.android.chat.ChatReply("note-$at", quote, fromMe = false))
+            },
+            onOpenChat = {
                 note = null
                 onOpen(open.friend.id)
             }
+        )
+    }
+    if (writingNote) {
+        MyNoteSheet(
+            current = myNote?.takeIf { it.fresh(System.currentTimeMillis()) },
+            playing = currentTrack,
+            onDismiss = { writingNote = false }
         )
     }
 }
@@ -516,180 +548,6 @@ private fun SearchField(query: String, onChange: (String) -> Unit) {
     }
 }
 
-/** The friends' notes: the song each one is listening to, above their photo. Ours comes first. */
-@Composable
-private fun NotesRow(
-    myName: String,
-    myPhoto: String?,
-    myUid: String,
-    myTrack: Track?,
-    notes: List<ChatThread>,
-    now: Long,
-    onMine: () -> Unit,
-    onNote: (ChatThread) -> Unit,
-) {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.padding(top = 6.dp)
-    ) {
-        item(key = "me") {
-            NoteItem(
-                note = myTrack?.let { "♪ " + it.title } ?: stringResource(R.string.chat_note_share),
-                faint = myTrack == null,
-                label = stringResource(R.string.chat_note_yours),
-                avatar = { ProfileAvatar(myName, myPhoto, myUid, 64.dp) },
-                badge = myTrack == null,
-                onClick = onMine
-            )
-        }
-        items(notes, key = { it.friend.id }) { thread ->
-            val listening = thread.listening!!
-            NoteItem(
-                note = "♪ " + listening.track.title,
-                faint = false,
-                label = thread.friend.name,
-                sub = if (listening.live(now)) stringResource(R.string.chat_time_now) else ago(listening.at, now),
-                avatar = { ProfileAvatar(thread.friend.name, thread.friend.photoUrl, thread.friend.id, 64.dp, ring = true) },
-                onClick = { onNote(thread) }
-            )
-        }
-    }
-}
-
-@Composable
-private fun NoteItem(
-    note: String,
-    faint: Boolean,
-    label: String,
-    avatar: @Composable () -> Unit,
-    onClick: () -> Unit,
-    sub: String? = null,
-    badge: Boolean = false,
-) {
-    val scheme = LocalBackgroundScheme.current
-    val interaction = remember { MutableInteractionSource() }
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .width(84.dp)
-            .pressScale(interaction)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(vertical = 4.dp)
-    ) {
-        // The note: a small bubble above the photo, as on Instagram.
-        Box(
-            modifier = Modifier
-                .widthIn(max = 84.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(scheme.onBackground.copy(alpha = if (faint) 0.06f else 0.12f))
-                .padding(horizontal = 8.dp, vertical = 5.dp)
-        ) {
-            Text(
-                text = note,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
-                color = if (faint) scheme.onBackgroundSecondary else scheme.onBackground,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        Box {
-            avatar()
-            if (badge) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(scheme.gradient.last())
-                        .padding(2.dp)
-                        .clip(CircleShape)
-                        .background(scheme.onBackground),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, tint = scheme.gradient.last(), modifier = Modifier.size(14.dp))
-                }
-            }
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = scheme.onBackgroundSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        if (sub != null) {
-            Text(
-                text = sub,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = scheme.onBackgroundTertiary,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun NoteSheet(
-    thread: ChatThread,
-    onDismiss: () -> Unit,
-    onPlay: (Track) -> Unit,
-    onMessage: () -> Unit,
-) {
-    val scheme = LocalBackgroundScheme.current
-    val listening: NowListening = thread.listening ?: return
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF151517),
-        contentColor = Color.White,
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 36.dp)
-        ) {
-            ProfileAvatar(thread.friend.name, thread.friend.photoUrl, thread.friend.id, 44.dp)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = stringResource(if (listening.live(System.currentTimeMillis())) R.string.chat_note_listening_now else R.string.chat_note_listened, thread.friend.name),
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.75f)
-            )
-            Spacer(Modifier.height(16.dp))
-            AsyncImage(
-                model = listening.track.artworkUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(200.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.White.copy(alpha = 0.08f))
-            )
-            Spacer(Modifier.height(14.dp))
-            Text(listening.track.title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), maxLines = 2, textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis)
-            Text(listening.track.artist, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
-            Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = { onPlay(listening.track) },
-                    colors = ButtonDefaults.buttonColors(containerColor = ChatPink, contentColor = Color.White),
-                    modifier = Modifier.weight(1f)
-                ) { Text(stringResource(R.string.chat_note_play), fontWeight = FontWeight.SemiBold) }
-                OutlinedButton(onClick = onMessage, modifier = Modifier.weight(1f)) {
-                    Text(stringResource(R.string.chat_note_reply), color = Color.White, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
-}
-
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun ThreadRow(thread: ChatThread, now: Long, onClick: () -> Unit, onLongClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -718,7 +576,10 @@ private fun ThreadRow(thread: ChatThread, now: Long, onClick: () -> Unit, onLong
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ProfileAvatar(thread.friend.name, thread.friend.photoUrl, thread.friend.id, 58.dp, ring = noteOn)
+        Box {
+            ProfileAvatar(thread.friend.name, thread.friend.photoUrl, thread.friend.id, 58.dp, ring = noteOn)
+            PresenceBadge(thread.presence, now, 18.dp, Modifier.align(Alignment.BottomEnd))
+        }
         Spacer(Modifier.size(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -736,9 +597,11 @@ private fun ThreadRow(thread: ChatThread, now: Long, onClick: () -> Unit, onLong
                 last == null -> stringResource(R.string.chat_say_hi)
                 thread.lastSeen != null -> stringResource(R.string.chat_seen_ago, ago(thread.friendReadAt, now))
                 else -> {
-                    val body = if (last.track != null && last.text.isBlank()) {
-                        stringResource(R.string.chat_sent_song, last.track.title)
-                    } else last.text
+                    val body = when {
+                        last.image != null && last.text.isBlank() -> stringResource(R.string.chat_photo)
+                        last.track != null && last.text.isBlank() -> stringResource(R.string.chat_sent_song, last.track.title)
+                        else -> last.text
+                    }
                     val who = if (last.fromMe) stringResource(R.string.chat_you_prefix, body) else body
                     "$who · ${ago(last.sentAt, now)}"
                 }

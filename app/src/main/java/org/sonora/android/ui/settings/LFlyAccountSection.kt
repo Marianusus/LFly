@@ -109,6 +109,7 @@ internal fun LFlyPrivacySection() {
     if (user == null && demo == null) return
     val sharing by org.sonora.android.chat.ProfileStore.sharing.collectAsState()
     val showFriends by org.sonora.android.chat.ProfileStore.showFriends.collectAsState()
+    val showPresence by org.sonora.android.chat.ProfileStore.showPresence.collectAsState()
     SettingsGroups {
         SettingsGroup(
             header = stringResource(R.string.account_lfly_privacy),
@@ -126,6 +127,13 @@ internal fun LFlyPrivacySection() {
                 subtitle = stringResource(R.string.profile_show_friends_body),
                 checked = showFriends,
                 onCheckedChange = { org.sonora.android.chat.ProfileStore.setShowFriends(context, it) }
+            )
+            SettingsRowDivider()
+            SettingsToggleRow(
+                title = stringResource(R.string.profile_presence_title),
+                subtitle = stringResource(R.string.profile_presence_body),
+                checked = showPresence,
+                onCheckedChange = { org.sonora.android.chat.ProfileStore.setShowPresence(context, it) }
             )
         }
     }

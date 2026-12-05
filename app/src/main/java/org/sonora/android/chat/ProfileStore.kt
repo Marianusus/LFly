@@ -18,9 +18,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -101,6 +103,7 @@ object ProfileStore {
     private const val PREFS = "lfly_chat"
     private const val KEY_SHARING = "share_listening"
     private const val KEY_FRIENDS = "share_friends"
+    private const val KEY_PRESENCE = "share_presence"
 
     /** The card is rewritten at most this often, so a long session does not write on every song. */
     private const val CARD_EVERY_MS = 10 * 60_000L
@@ -125,6 +128,17 @@ object ProfileStore {
     private val _showFriends = MutableStateFlow(false)
     val showFriends: StateFlow<Boolean> = _showFriends.asStateFlow()
 
+    /** Friends see when this listener is online or listening in the background (on unless turned off). */
+    private val _showPresence = MutableStateFlow(true)
+    val showPresence: StateFlow<Boolean> = _showPresence.asStateFlow()
+
+    /** LFly is on screen (MainActivity started). */
+    private val foreground = MutableStateFlow(false)
+
+    fun setForeground(on: Boolean) {
+        foreground.value = on
+    }
+
     fun start(context: Context, uid: String, backend: FirestoreChatBackend) {
         stop()
         this.uid = uid
@@ -132,6 +146,7 @@ object ProfileStore {
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         _sharing.value = prefs.getBoolean(KEY_SHARING, false)
         _showFriends.value = prefs.getBoolean(KEY_FRIENDS, false)
+        _showPresence.value = prefs.getBoolean(KEY_PRESENCE, true)
         val s = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         scope = s
         meListener = db.collection("users").document(uid).addSnapshotListener { doc, _ ->
@@ -139,6 +154,7 @@ object ProfileStore {
         }
         s.launch { shareWhileOn(app, uid, backend) }
         s.launch { shareFriendsWhileOn(uid, backend) }
+        s.launch { sharePresence(app, uid) }
     }
 
     fun stop() {
@@ -162,6 +178,12 @@ object ProfileStore {
             shared.document("now").delete()
             shared.document("card").delete()
         }
+    }
+
+    /** Shows friends when this listener is online, or stops; off deletes it. */
+    fun setShowPresence(context: Context, on: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_PRESENCE, on).apply()
+        _showPresence.value = on
     }
 
     /** Shows the friends list to friends, or stops; off deletes it. */
@@ -286,6 +308,47 @@ object ProfileStore {
         db.collection("users").document(id).collection("moments").add(fields).await()
     }
 
+    /**
+     * This listener's note, while it lasts. A note past its 24 hours is deleted from the server
+     * here, the first time it is seen expired.
+     */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun myNote(): Flow<FriendNote?> = DemoChat.active.flatMapLatest { demo ->
+        if (demo != null) return@flatMapLatest demo.myNote
+        val id = uid ?: return@flatMapLatest flowOf(null)
+        callbackFlow {
+            val ref = db.collection("users").document(id).collection("shared").document("note")
+            val reg = ref.addSnapshotListener { doc, _ ->
+                val note = doc?.let { FirestoreChatBackend.toNote(it) }
+                if (note != null && !note.fresh(System.currentTimeMillis()) && doc.metadata.hasPendingWrites().not()) {
+                    ref.delete()
+                    trySend(null)
+                } else trySend(note)
+            }
+            awaitClose { reg.remove() }
+        }
+    }
+
+    /** Leaves a note for the friends: a few words, and the song playing if chosen. */
+    suspend fun postNote(text: String, track: Track?): Result<Unit> = runCatching {
+        val words = text.trim().take(FriendNote.MAX_CHARS)
+        require(words.isNotEmpty() || track != null) { "empty" }
+        DemoChat.active.value?.let { demo ->
+            demo.setMyNote(FriendNote(words, track, System.currentTimeMillis()))
+            return@runCatching
+        }
+        val id = uid ?: error("signed out")
+        val fields = mutableMapOf<String, Any>("text" to words, "at" to FieldValue.serverTimestamp())
+        track?.let { fields["track"] = FirestoreChatBackend.trackToMap(it) }
+        db.collection("users").document(id).collection("shared").document("note").set(fields).await()
+    }
+
+    fun deleteNote() {
+        DemoChat.active.value?.let { it.setMyNote(null); return }
+        val id = uid ?: return
+        db.collection("users").document(id).collection("shared").document("note").delete()
+    }
+
     fun deleteMoment(momentId: String) {
         DemoChat.active.value?.let { it.deleteMoment(momentId); return }
         val id = uid ?: return
@@ -371,6 +434,39 @@ object ProfileStore {
                             "at" to FieldValue.serverTimestamp(),
                         )
                     ).addOnFailureListener { Log.w(TAG, "card: ${it.message}") }
+                }
+            }
+    }
+
+    /**
+     * users/{uid}/shared/presence: "app" while LFly is on screen, "music" while it plays in the
+     * background, "away" otherwise, with a heartbeat every [Presence.BEAT_MS] so a phone that died
+     * reads as away. Turned off, the document is deleted.
+     */
+    @OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private suspend fun sharePresence(context: Context, uid: String) {
+        val playing = PlaybackManager.getInstance(context).playbackState.map { it.isPlaying }.distinctUntilChanged()
+        combine(showPresence, foreground, playing) { on, front, play ->
+            when {
+                !on -> null
+                front -> Presence.APP
+                play -> Presence.MUSIC
+                else -> Presence.AWAY
+            }
+        }
+            .debounce(1_500)
+            .distinctUntilChanged()
+            .collectLatest { state ->
+                val ref = db.collection("users").document(uid).collection("shared").document("presence")
+                if (state == null) {
+                    ref.delete()
+                    return@collectLatest
+                }
+                while (true) {
+                    ref.set(mapOf("state" to state, "at" to FieldValue.serverTimestamp()))
+                        .addOnFailureListener { Log.w(TAG, "presence: ${it.message}") }
+                    if (state == Presence.AWAY) break
+                    kotlinx.coroutines.delay(Presence.BEAT_MS)
                 }
             }
     }

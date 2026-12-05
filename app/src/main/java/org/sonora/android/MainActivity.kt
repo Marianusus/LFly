@@ -62,7 +62,10 @@ class MainActivity : ComponentActivity() {
         // Request notification permission for Android 13+ media notifications
         checkAndRequestNotificationPermission()
 
-        if (savedInstanceState == null) handleShare(intent)
+        if (savedInstanceState == null) {
+            handleShare(intent)
+            handleOpenChat(intent)
+        }
         // The LFly account (Firebase): chat with friends, Google Drive backup.
         org.sonora.android.account.LFlyAccount.start()
         org.sonora.android.chat.DemoChat.register(this)
@@ -104,13 +107,30 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Friends see "Online" while LFly is on screen.
+        org.sonora.android.chat.ProfileStore.setForeground(true)
         // A newer LFly on GitHub? Looked for every time the app is opened or brought back.
         org.sonora.android.update.AppUpdates.checkOnLaunch(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        org.sonora.android.chat.ProfileStore.setForeground(false)
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         handleShare(intent)
+        handleOpenChat(intent)
+    }
+
+    /** A chat notification was tapped: that conversation, in the Chat tab. */
+    private fun handleOpenChat(intent: android.content.Intent?) {
+        val friendId = intent?.getStringExtra(org.sonora.android.chat.ChatNotifier.EXTRA_OPEN_CHAT) ?: return
+        intent.removeExtra(org.sonora.android.chat.ChatNotifier.EXTRA_OPEN_CHAT)
+        viewModel.setPlayerExpanded(false)
+        viewModel.selectTab(org.sonora.android.ui.NavigationTab.CHAT)
+        org.sonora.android.ui.chat.ChatChrome.open(friendId)
     }
 
     /** A TikTok link shared to LFly opens the audio import. */

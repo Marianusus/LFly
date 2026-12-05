@@ -66,6 +66,8 @@ class FirestoreChatBackend(
     private val chats = mutableMapOf<String, ChatDoc>()
     private val profiles = mutableMapOf<String, DocumentSnapshot>()
     private val listening = mutableMapOf<String, NowListening?>()
+    private val notes = mutableMapOf<String, FriendNote?>()
+    private val presences = mutableMapOf<String, Presence?>()
     private val messages = mutableMapOf<String, List<ChatMessage>>()
 
     /** When this listener last said they are typing, per conversation (for throttling). */
@@ -172,9 +174,9 @@ class FirestoreChatBackend(
         publish()
     }
 
-    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?) {
+    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?, image: String?) {
         val words = text.trim()
-        if (words.isEmpty() && track == null) return
+        if (words.isEmpty() && track == null && image == null) return
         val chat = db.collection("chats").document(friendId)
         val message = mutableMapOf<String, Any?>(
             "from" to me.uid,
@@ -182,13 +184,14 @@ class FirestoreChatBackend(
             "sentAt" to FieldValue.serverTimestamp(),
         )
         track?.let { message["track"] = trackToMap(it) }
+        image?.takeIf { it.startsWith("data:image/") }?.let { message["image"] = it }
         replyTo?.let { r ->
             val other = chats[friendId]?.other.orEmpty()
             message["replyTo"] = mapOf("id" to r.id, "text" to r.text.take(200), "from" to if (r.fromMe) me.uid else other)
         }
         chat.collection("messages").add(message)
         val updates = mutableMapOf<FieldPath, Any>(
-            FieldPath.of("last") to mapOf("text" to (words.ifBlank { "♪ " + (track?.title ?: "") }), "at" to FieldValue.serverTimestamp()),
+            FieldPath.of("last") to mapOf("text" to (words.ifBlank { if (image != null) "📷" else "♪ " + (track?.title ?: "") }), "at" to FieldValue.serverTimestamp()),
         )
         // Sending is reading too, and ends the typing.
         updates[FieldPath.of("read", me.uid)] = FieldValue.serverTimestamp()
@@ -267,6 +270,20 @@ class FirestoreChatBackend(
                 listening[other] = if (error != null) null else now?.let { toListening(it) }
                 publish()
             }
+        // Whether they are online, or listening in the background (when they show it).
+        listeners += db.collection("users").document(other).collection("shared").document("presence")
+            .addSnapshotListener { p, error ->
+                presences[other] = if (error != null) null else p?.takeIf { it.exists() }?.let {
+                    Presence(it.getString("state") ?: Presence.AWAY, it.millis(FieldPath.of("at")))
+                }
+                publish()
+            }
+        // Their note, while it lasts (refused, or absent, otherwise).
+        listeners += db.collection("users").document(other).collection("shared").document("note")
+            .addSnapshotListener { note, error ->
+                notes[other] = if (error != null) null else note?.let { toNote(it) }
+                publish()
+            }
         listeners += doc.reference.collection("messages")
             .orderBy("sentAt", Query.Direction.ASCENDING)
             .limitToLast(300)
@@ -300,6 +317,7 @@ class FirestoreChatBackend(
             replyTo = reply,
             heartByMe = me.uid in hearts,
             heartByFriend = other in hearts,
+            image = doc.getString("image")?.takeIf { it.startsWith("data:image/") },
         )
     }
 
@@ -326,6 +344,8 @@ class FirestoreChatBackend(
                     friendReadAt = chat.friendReadAt,
                     friendTypingAt = chat.friendTypingAt,
                     listening = listening[chat.other],
+                    note = notes[chat.other],
+                    presence = presences[chat.other],
                 )
             }
             .sortedByDescending { it.lastActivity }
@@ -360,6 +380,15 @@ class FirestoreChatBackend(
             @Suppress("UNCHECKED_CAST")
             val track = (doc.get("track") as? Map<String, Any?>)?.let { mapToTrack(it) } ?: return null
             return NowListening(track, doc.getBoolean("playing") ?: false, doc.millis(FieldPath.of("at")))
+        }
+
+        internal fun toNote(doc: DocumentSnapshot): FriendNote? {
+            if (!doc.exists()) return null
+            val text = doc.getString("text").orEmpty().take(FriendNote.MAX_CHARS)
+            @Suppress("UNCHECKED_CAST")
+            val track = (doc.get("track") as? Map<String, Any?>)?.let { mapToTrack(it) }
+            if (text.isBlank() && track == null) return null
+            return FriendNote(text, track, doc.millis(FieldPath.of("at")))
         }
 
         /** Only what a friend needs to find the song: never a local file path. */
@@ -400,6 +429,11 @@ object ChatHub {
     private var online: FirestoreChatBackend? = null
     private var onlineUid: String? = null
 
+    /** Notifications follow the account's conversations again (the demo was left). */
+    fun watchOnline(context: Context) {
+        online?.let { ChatNotifier.watch(context, it.threads) } ?: ChatNotifier.stop(context.applicationContext)
+    }
+
     fun backend(context: Context, user: LFlyUser?): ChatBackend {
         val app = context.applicationContext
         if (user == null) {
@@ -410,6 +444,7 @@ object ChatHub {
                 onlineUid = null
                 ProfileStore.stop()
                 unread.value = 0
+                ChatNotifier.stop(app)
             }
             return LocalChatStore.getInstance(app)
         }
@@ -419,6 +454,7 @@ object ChatHub {
             online = backend
             onlineUid = user.uid
             ProfileStore.start(app, user.uid, backend)
+            if (DemoChat.active.value == null) ChatNotifier.watch(app, backend.threads)
         }
         return online!!
     }

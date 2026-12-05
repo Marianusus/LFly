@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
@@ -50,7 +51,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
@@ -156,6 +160,14 @@ internal fun ChatConversation(
     var draft by rememberSaveable(friendId) { mutableStateOf("") }
     var attach by remember(friendId) { mutableStateOf<Track?>(null) }
     var replyTo by remember(friendId) { mutableStateOf<ChatReply?>(null) }
+    var photo by remember(friendId) { mutableStateOf<String?>(null) }
+    val photoLabel = stringResource(R.string.chat_photo)
+    val photoFailed = stringResource(R.string.profile_photo_failed)
+    val toastContext = androidx.compose.ui.platform.LocalContext.current
+    val picker = rememberPhotoPicker(
+        onPhoto = { photo = it },
+        onFailed = { android.widget.Toast.makeText(toastContext, photoFailed, android.widget.Toast.LENGTH_SHORT).show() }
+    )
     val listState = rememberLazyListState()
     val rows = remember(thread.messages) { rowsOf(thread.messages) }
     val typingAt = thread.friendTypingAt
@@ -166,6 +178,22 @@ internal fun ChatConversation(
     // Seen: the conversation is read while it is open, and every message arriving in it.
     LaunchedEffect(friendId, thread.messages.lastOrNull()?.id, thread.myReadAt) { backend.markRead(friendId) }
     DisposableEffect(friendId) { onDispose { currentBackend.setTyping(friendId, false) } }
+    // While this conversation is on screen its messages need no notification.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(friendId, lifecycle) {
+        val watcher = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> org.sonora.android.chat.ChatNotifier.onScreen = friendId
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> if (org.sonora.android.chat.ChatNotifier.onScreen == friendId) org.sonora.android.chat.ChatNotifier.onScreen = null
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(watcher)
+        onDispose {
+            lifecycle.removeObserver(watcher)
+            if (org.sonora.android.chat.ChatNotifier.onScreen == friendId) org.sonora.android.chat.ChatNotifier.onScreen = null
+        }
+    }
     // A message found by searching: brought into view and lit for a moment.
     LaunchedEffect(friendId, focus) {
         if (focus == null) return@LaunchedEffect
@@ -241,7 +269,9 @@ internal fun ChatConversation(
                         onReply = {
                             replyTo = ChatReply(
                                 id = row.message.id,
-                                text = row.message.text.ifBlank { row.message.track?.let { "♪ " + it.title }.orEmpty() },
+                                text = row.message.text.ifBlank {
+                                    if (row.message.image != null) photoLabel else row.message.track?.let { "♪ " + it.title }.orEmpty()
+                                },
                                 fromMe = row.message.fromMe
                             )
                         },
@@ -277,6 +307,18 @@ internal fun ChatConversation(
                 )
             }
         }
+        var lastPhoto by remember { mutableStateOf<String?>(null) }
+        if (photo != null) lastPhoto = photo
+        AnimatedVisibility(visible = photo != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            lastPhoto?.let { p ->
+                ComposerStrip(
+                    title = photoLabel,
+                    body = stringResource(R.string.chat_photo_ready),
+                    cover = remember(p) { photoModel(p) },
+                    onClose = { photo = null }
+                )
+            }
+        }
         Composer(
             draft = draft,
             onDraft = {
@@ -286,12 +328,15 @@ internal fun ChatConversation(
             canAttach = currentTrack != null,
             onAttach = { attach = currentTrack },
             onSend = { text ->
-                backend.send(friendId, text, attach, replyTo)
+                backend.send(friendId, text, attach, replyTo, photo)
                 draft = ""
                 attach = null
                 replyTo = null
+                photo = null
             },
-            hasAttachment = attach != null
+            hasAttachment = attach != null || photo != null,
+            onCamera = picker.takePhoto,
+            onGallery = picker.pickGallery,
         )
     }
 }
@@ -300,7 +345,9 @@ internal fun ChatConversation(
 private fun ConversationHeader(thread: ChatThread, typing: Boolean, onBack: () -> Unit, onOpenInfo: () -> Unit) {
     val scheme = LocalBackgroundScheme.current
     val friend = thread.friend
-    val listening = thread.listening.fresh(System.currentTimeMillis())
+    val now = rememberNow()
+    val listening = thread.listening.fresh(now)
+    val presence = presenceText(thread.presence, now)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -318,7 +365,10 @@ private fun ConversationHeader(thread: ChatThread, typing: Boolean, onBack: () -
                 .clickable(onClick = onOpenInfo)
                 .padding(vertical = 4.dp)
         ) {
-            ProfileAvatar(friend.name, friend.photoUrl, friend.id, 38.dp, ring = listening != null)
+            Box {
+                ProfileAvatar(friend.name, friend.photoUrl, friend.id, 38.dp, ring = listening != null)
+                PresenceBadge(thread.presence, now, 14.dp, Modifier.align(Alignment.BottomEnd))
+            }
             Spacer(Modifier.size(10.dp))
             Column {
                 Text(
@@ -328,9 +378,14 @@ private fun ConversationHeader(thread: ChatThread, typing: Boolean, onBack: () -
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val live = listening?.takeIf { it.live(now) }
                 val sub = when {
                     typing -> stringResource(R.string.chat_typing)
-                    listening != null && listening.live(System.currentTimeMillis()) -> "♪ " + listening.track.title + " · " + listening.track.artist
+                    thread.presence?.listening(now) == true && live != null ->
+                        stringResource(R.string.chat_presence_music_track, live.track.title + " · " + live.track.artist)
+                    live != null && presence != null -> presence + " · ♪ " + live.track.title
+                    live != null -> "♪ " + live.track.title + " · " + live.track.artist
+                    presence != null -> presence
                     friend.username != null -> "@" + friend.username
                     else -> friend.code
                 }
@@ -545,7 +600,10 @@ private fun MessageRow(
 @Composable
 private fun QuotedReply(reply: ChatReply, mine: Boolean, friendName: String) {
     val scheme = LocalBackgroundScheme.current
+    val note = reply.id.startsWith("note-")
     val label = when {
+        note && mine -> stringResource(R.string.chat_you_replied_note, friendName)
+        note -> stringResource(R.string.chat_replied_your_note, friendName)
         mine && reply.fromMe -> stringResource(R.string.chat_you_replied_yourself)
         mine -> stringResource(R.string.chat_you_replied, friendName)
         reply.fromMe -> stringResource(R.string.chat_replied_you, friendName)
@@ -596,10 +654,16 @@ private fun MessageBody(
     else SolidColor(scheme.onBackground.copy(alpha = 0.1f))
     val ink = if (mine) Color.White else scheme.onBackground
     val track = message.track
+    var viewing by remember { mutableStateOf(false) }
     Column(
         horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
         modifier = Modifier.widthIn(max = 280.dp)
     ) {
+        message.image?.let { image ->
+            PhotoBubble(image, onTap = { viewing = true }, onDoubleTap = onHeart)
+            if (track != null || message.text.isNotBlank()) Spacer(Modifier.height(3.dp))
+            if (viewing) PhotoViewer(image, onClose = { viewing = false })
+        }
         if (track != null) {
             SongCard(track, mine, onTap = { onPlayTrack(track) }, onDoubleTap = onHeart)
             if (message.text.isNotBlank()) Spacer(Modifier.height(3.dp))
@@ -625,6 +689,57 @@ private fun MessageBody(
                         .padding(horizontal = 14.dp, vertical = 9.dp)
                 )
             }
+        }
+    }
+}
+
+/** A photo in the conversation, in its own proportions: a tap opens it full screen. */
+@Composable
+private fun PhotoBubble(image: String, onTap: () -> Unit, onDoubleTap: () -> Unit) {
+    val model = remember(image) { photoModel(image) }
+    val ratio = remember(image) { photoRatio(image) }
+    AsyncImage(
+        model = model,
+        contentDescription = stringResource(R.string.chat_photo),
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .width(230.dp)
+            .aspectRatio(ratio)
+            .clip(RoundedCornerShape(20.dp))
+            .background(LocalBackgroundScheme.current.onBackground.copy(alpha = 0.08f))
+            .pointerInput(image.length) { detectTapGestures(onTap = { onTap() }, onDoubleTap = { onDoubleTap() }) }
+    )
+}
+
+/** Width over height of a data-URI photo, kept between tall and wide limits. */
+private fun photoRatio(image: String): Float = runCatching {
+    val bytes = android.util.Base64.decode(image.substringAfter(','), android.util.Base64.DEFAULT)
+    val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+    (o.outWidth.toFloat() / o.outHeight.coerceAtLeast(1)).coerceIn(0.6f, 1.6f)
+}.getOrDefault(0.8f)
+
+/** A chat photo, full screen on black; a tap or back closes it. */
+@Composable
+private fun PhotoViewer(image: String, onClose: () -> Unit) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        FullScreenDialogWindow()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .clickable(onClick = onClose),
+            contentAlignment = Alignment.Center
+        ) {
+            AsyncImage(
+                model = remember(image) { photoModel(image) },
+                contentDescription = stringResource(R.string.chat_photo),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
@@ -743,7 +858,7 @@ private fun TypingRow(thread: ChatThread, modifier: Modifier = Modifier) {
 
 /** Above the composer: what the next message replies to, or the song it carries. */
 @Composable
-private fun ComposerStrip(title: String, body: String, onClose: () -> Unit, cover: String? = null) {
+private fun ComposerStrip(title: String, body: String, onClose: () -> Unit, cover: Any? = null) {
     val scheme = LocalBackgroundScheme.current
     Row(
         modifier = Modifier
@@ -787,9 +902,12 @@ private fun Composer(
     onAttach: () -> Unit,
     onSend: (String) -> Unit,
     hasAttachment: Boolean,
+    onCamera: () -> Unit,
+    onGallery: () -> Unit,
 ) {
     val scheme = LocalBackgroundScheme.current
     val hint = stringResource(R.string.chat_message_hint)
+    var photoMenu by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -834,6 +952,31 @@ private fun Composer(
             )
         }
         val canSend = draft.isNotBlank() || hasAttachment
+        // A photo: taken now, or from the gallery.
+        Box {
+            Icon(
+                androidx.compose.material.icons.Icons.Default.Image,
+                contentDescription = stringResource(R.string.chat_photo_add),
+                tint = scheme.onBackground,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { photoMenu = true }
+                    .padding(8.dp)
+                    .size(24.dp)
+            )
+            androidx.compose.material3.DropdownMenu(expanded = photoMenu, onDismissRequest = { photoMenu = false }) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(stringResource(R.string.moment_take)) },
+                    leadingIcon = { Icon(androidx.compose.material.icons.Icons.Default.PhotoCamera, contentDescription = null) },
+                    onClick = { photoMenu = false; onCamera() }
+                )
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(stringResource(R.string.moment_pick)) },
+                    leadingIcon = { Icon(androidx.compose.material.icons.Icons.Default.PhotoLibrary, contentDescription = null) },
+                    onClick = { photoMenu = false; onGallery() }
+                )
+            }
+        }
         AnimatedVisibility(visible = canSend, enter = fadeIn(), exit = fadeOut()) {
             Text(
                 text = stringResource(R.string.chat_send),

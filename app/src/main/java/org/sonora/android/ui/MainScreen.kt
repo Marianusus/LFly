@@ -716,7 +716,13 @@ fun MainScreen(
         val navigationBarsInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val glassActive = isLiquidGlassEnabled && isLiquidGlassSupported()
         val chromeDensity = LocalDensity.current
-        val bottomChromeInset = if (glassActive) {
+        // In a chat conversation the composer takes the bottom of the screen: no chrome over it.
+        val chatFullScreen = currentTab == NavigationTab.CHAT &&
+            currentDestination is ScreenDestination.TabContent &&
+            org.sonora.android.ui.chat.ChatChrome.conversationOpen
+        val bottomChromeInset = if (chatFullScreen) {
+            navigationBarsInset
+        } else if (glassActive) {
             val glassHeight = if (playbackState.currentTrack != null) {
                 BottomChrome.GlassExpandedHeight
             } else {
@@ -1611,9 +1617,15 @@ fun MainScreen(
             Box(modifier = Modifier.fillMaxSize()) {
         // Floating Liquid Glass bottom chrome overlay (rendered outside the Scaffold so
         // content scrolls behind it; lists keep clear via LocalBottomChromeInset).
+        // It slides away while a chat conversation is open (its composer owns the bottom).
+        AnimatedVisibility(
+            visible = !chatFullScreen,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
         Column(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
         ) {
@@ -1681,6 +1693,7 @@ fun MainScreen(
                         .padding(bottom = 2.dp)
                 )
             }
+        }
         }
 
         // Full player. Tap-open keeps the existing slide/shared-element motion;

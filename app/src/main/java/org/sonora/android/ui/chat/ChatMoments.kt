@@ -259,7 +259,11 @@ private fun MomentComposer(image: String, track: Track?, onRetake: () -> Unit, o
     var withSong by remember { mutableStateOf(track != null) }
     var posting by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val stamp = remember { momentStamp(context) }
+    val filters = rememberPagerState { MomentFilter.entries.size }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        FullScreenDialogWindow()
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -280,12 +284,7 @@ private fun MomentComposer(image: String, track: Track?, onRetake: () -> Unit, o
                     .clip(RoundedCornerShape(22.dp))
                     .background(Color(0xFF111111))
             ) {
-                AsyncImage(
-                    model = remember(image) { photoModel(image) },
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                MomentFilterPager(image, stamp, filters, Modifier.fillMaxSize())
                 // The caption band, across the middle as on Snapchat.
                 Box(
                     modifier = Modifier
@@ -337,7 +336,11 @@ private fun MomentComposer(image: String, track: Track?, onRetake: () -> Unit, o
                             posting = true
                             error = false
                             scope.launch {
-                                ProfileStore.postMoment(image, track.takeIf { withSong }, caption)
+                                val filter = MomentFilter.entries[filters.currentPage]
+                                val photo = if (filter == MomentFilter.ORIGINAL) image else withContext(Dispatchers.Default) {
+                                    decodePhoto(image)?.let { encodeJpeg(applyMomentFilter(it, filter, stamp)) }
+                                } ?: image
+                                ProfileStore.postMoment(photo, track.takeIf { withSong }, caption)
                                     .onSuccess { onClose() }
                                     .onFailure { error = true }
                                 posting = false
@@ -418,6 +421,7 @@ internal fun MomentViewer(
     val scope = rememberCoroutineScope()
     val now = rememberNow()
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        FullScreenDialogWindow()
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
                 val m = moments[page]
@@ -502,14 +506,57 @@ internal fun MomentViewer(
     }
 }
 
-private fun newShotUri(context: Context): Uri {
+internal fun newShotUri(context: Context): Uri {
     val dir = File(context.cacheDir, "moments").apply { mkdirs() }
     val file = File(dir, "shot.jpg")
     return FileProvider.getUriForFile(context, context.packageName + ".moments", file)
 }
 
-private fun declaresCamera(context: Context): Boolean = runCatching {
+internal fun declaresCamera(context: Context): Boolean = runCatching {
     @Suppress("DEPRECATION")
     context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
         .requestedPermissions.orEmpty().contains(Manifest.permission.CAMERA)
 }.getOrDefault(false)
+
+
+/** Taking a photo or choosing one, for the chat: [onPhoto] gets it as a small JPEG data URI. */
+internal class PhotoPicker(val takePhoto: () -> Unit, val pickGallery: () -> Unit)
+
+@Composable
+internal fun rememberPhotoPicker(onPhoto: (String) -> Unit, onFailed: () -> Unit): PhotoPicker {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var shot by remember { mutableStateOf<Uri?>(null) }
+    val latest = androidx.compose.runtime.rememberUpdatedState(onPhoto)
+    val failed = androidx.compose.runtime.rememberUpdatedState(onFailed)
+    fun read(uri: Uri) {
+        scope.launch {
+            val encoded = withContext(Dispatchers.Default) { encodeMomentPhoto(context, uri) }
+            if (encoded != null) latest.value(encoded) else failed.value()
+        }
+    }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = shot
+        if (ok && uri != null) read(uri)
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) shot?.let { camera.launch(it) }
+    }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) read(uri)
+    }
+    return remember {
+        PhotoPicker(
+            takePhoto = {
+                val uri = newShotUri(context)
+                shot = uri
+                if (declaresCamera(context) && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    permission.launch(Manifest.permission.CAMERA)
+                } else {
+                    runCatching { camera.launch(uri) }.onFailure { failed.value() }
+                }
+            },
+            pickGallery = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+        )
+    }
+}

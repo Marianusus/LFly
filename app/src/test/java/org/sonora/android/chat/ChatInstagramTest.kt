@@ -128,4 +128,15 @@ class ChatInstagramTest {
         assertTrue(p.artists.isEmpty())
         assertFalse(p.ownPhoto)
     }
+
+    @Test
+    fun aNoteLastsADayAndThenIsGone() {
+        val now = 1_000_000_000_000L
+        val hour = 3_600_000L
+        assertTrue(FriendNote("ciao", null, now - 23 * hour).fresh(now))
+        assertFalse(FriendNote("ciao", null, now - 25 * hour).fresh(now))
+        val friend = ChatFriend("c", "Ana", "AAAA-BBBB", 0L)
+        assertEquals("ciao", ChatThread(friend, emptyList(), note = FriendNote("ciao", null, now - hour)).noteNow(now)?.text)
+        assertNull(ChatThread(friend, emptyList(), note = FriendNote("ciao", null, now - 30 * hour)).noteNow(now))
+    }
 }

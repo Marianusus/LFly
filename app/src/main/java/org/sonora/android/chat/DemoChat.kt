@@ -64,6 +64,13 @@ class DemoChat private constructor(private val songs: List<Track>) : ChatBackend
         ),
     )
 
+    private val _myNote = MutableStateFlow<FriendNote?>(null)
+    val myNote: StateFlow<FriendNote?> = _myNote.asStateFlow()
+
+    internal fun setMyNote(note: FriendNote?) {
+        _myNote.value = note
+    }
+
     private val _myMoments = MutableStateFlow<List<Moment>?>(emptyList())
     val myMoments: StateFlow<List<Moment>?> = _myMoments.asStateFlow()
 
@@ -134,12 +141,21 @@ class DemoChat private constructor(private val songs: List<Track>) : ChatBackend
         _threads.update { list -> list.filterNot { it.friend.id == friendId } }
     }
 
-    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?) {
+    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?, image: String?) {
         val words = text.trim()
-        if (words.isEmpty() && track == null) return
-        val m = ChatMessage(UUID.randomUUID().toString(), friendId, true, words, track, System.currentTimeMillis(), ChatDelivery.SENT, replyTo)
+        if (words.isEmpty() && track == null && image == null) return
+        val m = ChatMessage(UUID.randomUUID().toString(), friendId, true, words, track, System.currentTimeMillis(), ChatDelivery.SENT, replyTo, image = image)
         _threads.update { list ->
             list.map { if (it.friend.id == friendId) it.copy(messages = it.messages + m) else it }.sortedByDescending { it.lastActivity }
+        }
+        // The friend answers a moment later, so the notifications can be seen without a second phone.
+        scope.launch {
+            delay(5_000)
+            val answer = ChatMessage(UUID.randomUUID().toString(), friendId, false, if (replyTo?.id?.startsWith("note") == true) "ahah sì 😄" else "👀 dimmi tutto", null, System.currentTimeMillis(), ChatDelivery.SENT)
+            _threads.update { list ->
+                list.map { if (it.friend.id == friendId) it.copy(messages = it.messages + answer) else it }.sortedByDescending { it.lastActivity }
+            }
+            ChatHub.unread.value = _threads.value.count { it.unread }
         }
     }
 
@@ -172,8 +188,12 @@ class DemoChat private constructor(private val songs: List<Track>) : ChatBackend
                     _active.value?.stop()
                     _active.value = if (intent.getBooleanExtra("on", true)) {
                         val songs = MusicRepository.getInstance(app).topPlayedTracks(12)
-                        DemoChat(songs).also { demo -> ChatHub.unread.value = demo.threads.value.count { it.unread } }
+                        DemoChat(songs).also { demo ->
+                            ChatHub.unread.value = demo.threads.value.count { it.unread }
+                            ChatNotifier.watch(app, demo.threads)
+                        }
                     } else null
+                    if (_active.value == null) ChatHub.watchOnline(app)
                 }
             }
             val filter = IntentFilter("org.sonora.android.debug.CHAT_DEMO")
@@ -219,12 +239,17 @@ class DemoChat private constructor(private val songs: List<Track>) : ChatBackend
             )
             return listOf(
                 ChatThread(giulia, g, myReadAt = now - 30 * min, friendReadAt = now - 25 * min,
-                    listening = song(3)?.let { NowListening(it, true, now - min) }),
+                    listening = song(3)?.let { NowListening(it, true, now - min) },
+                    note = FriendNote("in loop da stamattina", song(6), now - 3 * hour),
+                    presence = Presence(Presence.APP, now)),
                 ChatThread(luca, l, myReadAt = now - 4 * hour, friendReadAt = now - 4 * hour, friendTypingAt = now,
                     listening = song(4)?.let { NowListening(it, false, now - 2 * hour) }),
-                ChatThread(sara, s, myReadAt = now, friendReadAt = now - 10 * min),
+                ChatThread(sara, s, myReadAt = now, friendReadAt = now - 10 * min,
+                    note = FriendNote("chi viene al concerto sabato? 🎸", null, now - 40 * min),
+                    presence = Presence(Presence.AWAY, now - 15 * min)),
                 ChatThread(marco, k, myReadAt = now, friendReadAt = now - 9 * 24 * hour,
-                    listening = song(5)?.let { NowListening(it, true, now - 3 * min) }),
+                    listening = song(5)?.let { NowListening(it, true, now - 3 * min) },
+                    presence = Presence(Presence.MUSIC, now)),
             ).sortedByDescending { it.lastActivity }
         }
     }
