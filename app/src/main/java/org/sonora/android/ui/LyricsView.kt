@@ -3,7 +3,6 @@ package org.sonora.android.ui
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -444,7 +443,7 @@ private fun SyncedLyricsList(
             val desiredTop = viewportStart + viewport * LYRICS_ANCHOR_FRACTION - item.size / 2f
             val delta = item.offset - desiredTop
             if (abs(delta) > 2f) {
-                listState.animateScrollBy(delta, animationSpec = spring(dampingRatio = 1f, stiffness = Spring.StiffnessLow))
+                listState.animateScrollBy(delta, animationSpec = tween(900, easing = Spicy.Smooth))
             }
         }
     }
@@ -469,9 +468,9 @@ private fun SyncedLyricsList(
                 val isActive = index == activeIndex
                 val isPast = index < activeIndex
                 val nextLineStartMs = lines.getOrNull(index + 1)?.timeMs
-                // Only the sung line, and the one before it while its springs settle, follow the
-                // clock; the rest stay still and are not redrawn each frame. The clock is read by
-                // the line itself, so this item is not composed again on every frame.
+                // Only the sung line, and the one before it while its last word settles, follow the
+                // clock; the rest stay still and are not redrawn each frame. The clock is read while
+                // drawing, so this item is not composed again on every frame.
                 val follows = isActive || index == activeIndex - 1
                 val positionOf: () -> Long = if (follows) ({ position.value }) else ({ Long.MAX_VALUE })
                 val state = when {
@@ -479,12 +478,12 @@ private fun SyncedLyricsList(
                     isPast -> SpicyState.Sung
                     else -> SpicyState.NotSung
                 }
-                // Bloom: the line itself stays opaque; its words carry the tones (Spicy.LIT, Spicy.DIM).
+                // The line stays opaque; its words carry the tones (Spicy.LIT, Spicy.PAST, Spicy.DIM).
                 val distance = if (activeIndex < 0) index + 1 else abs(index - activeIndex)
                 val blurTarget = if (Build.VERSION.SDK_INT >= 31) Spicy.blur(distance) else 0.dp
                 val blurRadius = androidx.compose.animation.core.animateDpAsState(
                     targetValue = blurTarget,
-                    animationSpec = tween(durationMillis = 300),
+                    animationSpec = tween(durationMillis = Spicy.LINE_MS, easing = Spicy.Smooth),
                     label = "lyricsBlur"
                 )
 

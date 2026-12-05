@@ -1484,13 +1484,21 @@ class SonoraViewModel @JvmOverloads constructor(
     fun loadCountryTrending() {
         countryTrendingJob?.cancel()
         val country = _homeCountry.value
+        val context = getApplication<Application>()
         countryTrendingJob = viewModelScope.launch {
-            _isLoadingCountryTrending.value = true
+            // The last chart first, so the section never waits on the network or goes blank.
+            if (_countryTrendingTracks.value.isEmpty()) {
+                val cached = withContext(Dispatchers.IO) { EuropeChartsCache.readCountry(context, country.code) }
+                if (cached.isNotEmpty() && _homeCountry.value.code == country.code) _countryTrendingTracks.value = cached
+            }
+            _isLoadingCountryTrending.value = _countryTrendingTracks.value.isEmpty()
             val tracks = runCatching {
                 EuropeChartsClient.fetchTopTracks(country, limit = 20)
             }.getOrDefault(emptyList())
-            if (_homeCountry.value.code == country.code) {
+            // A failed fetch keeps what is on screen.
+            if (tracks.isNotEmpty() && _homeCountry.value.code == country.code) {
                 _countryTrendingTracks.value = tracks
+                withContext(Dispatchers.IO) { EuropeChartsCache.writeCountry(context, country.code, tracks) }
             }
             _isLoadingCountryTrending.value = false
         }

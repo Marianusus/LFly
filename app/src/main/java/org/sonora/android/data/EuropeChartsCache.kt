@@ -58,4 +58,31 @@ object EuropeChartsCache {
             Log.w(TAG, "Failed to write EU charts cache: ${e.message}")
         }
     }
+
+    private data class CountryFile(val updatedAt: Long, val tracks: List<Track>)
+
+    private fun countryFile(context: Context, code: String) =
+        java.io.File(context.filesDir, "country_chart_${code.lowercase()}.json")
+
+    /** The last chart of one country, shown at once while the new one loads (or if it fails). */
+    fun readCountry(context: Context, code: String): List<Track> = try {
+        val file = countryFile(context, code)
+        if (!file.exists()) emptyList()
+        else gson.fromJson(file.readText(), CountryFile::class.java)?.tracks.orEmpty().map { it.copy(streamUrl = null) }
+    } catch (e: Exception) {
+        Log.w(TAG, "Failed to read the $code chart cache: ${e.message}")
+        emptyList()
+    }
+
+    fun writeCountry(context: Context, code: String, tracks: List<Track>) {
+        try {
+            val payload = CountryFile(System.currentTimeMillis(), tracks.map { it.copy(streamUrl = null) })
+            val file = countryFile(context, code)
+            val tmp = java.io.File(file.path + ".tmp")
+            tmp.writeText(gson.toJson(payload))
+            tmp.renameTo(file)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to write the $code chart cache: ${e.message}")
+        }
+    }
 }

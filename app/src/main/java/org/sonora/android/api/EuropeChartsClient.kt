@@ -122,19 +122,31 @@ object EuropeChartsClient {
         fetchEntries(country, safeLimit).map { entry -> buildTrack(country, entry) }
     }
 
+    /**
+     * The feed answers in under a second, but now and then a request hangs for twenty: give up on
+     * one after a few seconds and ask again, rather than waiting it out.
+     */
+    private val chartClient by lazy {
+        HttpClientProvider.fastClient.newBuilder()
+            .callTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
     private suspend fun fetchEntries(country: EuropeanCountry, limit: Int): List<AppleChartEntry> {
         val url = "$BASE_URL/${country.storefront}/music/most-played/$limit/songs.json"
-        repeat(2) { attempt ->
+        val pauses = longArrayOf(400L, 1_200L)
+        for (attempt in 0..pauses.size) {
             val result = HttpClientProvider.getJson(
                 url = url,
-                headers = mapOf("User-Agent" to USER_AGENT, "Accept" to "application/json")
+                headers = mapOf("User-Agent" to USER_AGENT, "Accept" to "application/json"),
+                client = chartClient
             )
             val body = result.getOrNull()
             if (body != null) {
                 val parsed = parseAppleChartEntries(body)
                 if (parsed.isNotEmpty()) return parsed
             }
-            if (attempt == 0) kotlinx.coroutines.delay(350)
+            if (attempt < pauses.size) kotlinx.coroutines.delay(pauses[attempt])
         }
         Log.w(TAG, "No chart entries for '${country.name}' (${country.storefront})")
         return emptyList()
