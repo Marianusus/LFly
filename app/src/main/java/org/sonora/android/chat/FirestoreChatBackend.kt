@@ -174,9 +174,9 @@ class FirestoreChatBackend(
         publish()
     }
 
-    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?, image: String?) {
+    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?, image: String?, playlist: SharedPlaylist?) {
         val words = text.trim()
-        if (words.isEmpty() && track == null && image == null) return
+        if (words.isEmpty() && track == null && image == null && playlist == null) return
         val chat = db.collection("chats").document(friendId)
         val message = mutableMapOf<String, Any?>(
             "from" to me.uid,
@@ -185,13 +185,20 @@ class FirestoreChatBackend(
         )
         track?.let { message["track"] = trackToMap(it) }
         image?.takeIf { it.startsWith("data:image/") }?.let { message["image"] = it }
+        playlist?.let { message["playlist"] = playlistToMap(it) }
         replyTo?.let { r ->
             val other = chats[friendId]?.other.orEmpty()
             message["replyTo"] = mapOf("id" to r.id, "text" to r.text.take(200), "from" to if (r.fromMe) me.uid else other)
         }
         chat.collection("messages").add(message)
         val updates = mutableMapOf<FieldPath, Any>(
-            FieldPath.of("last") to mapOf("text" to (words.ifBlank { if (image != null) "📷" else "♪ " + (track?.title ?: "") }), "at" to FieldValue.serverTimestamp()),
+            FieldPath.of("last") to mapOf("text" to (words.ifBlank {
+                when {
+                    image != null -> "📷"
+                    playlist != null -> "🎵 " + playlist.name
+                    else -> "♪ " + (track?.title ?: "")
+                }
+            }), "at" to FieldValue.serverTimestamp()),
         )
         // Sending is reading too, and ends the typing.
         updates[FieldPath.of("read", me.uid)] = FieldValue.serverTimestamp()
@@ -318,6 +325,7 @@ class FirestoreChatBackend(
             heartByMe = me.uid in hearts,
             heartByFriend = other in hearts,
             image = doc.getString("image")?.takeIf { it.startsWith("data:image/") },
+            playlist = (doc.get("playlist") as? Map<String, Any?>)?.let { mapToPlaylist(it) },
         )
     }
 
@@ -403,6 +411,19 @@ class FirestoreChatBackend(
             "artistId" to t.artistId,
             "isVideo" to t.isVideo,
         )
+
+        internal fun playlistToMap(p: SharedPlaylist): Map<String, Any?> = mapOf(
+            "name" to p.name,
+            "cover" to p.cover,
+            "tracks" to p.tracks.take(SharedPlaylist.MAX_TRACKS).map { trackToMap(it) },
+        )
+
+        @Suppress("UNCHECKED_CAST")
+        internal fun mapToPlaylist(m: Map<String, Any?>): SharedPlaylist? {
+            val name = m["name"] as? String ?: return null
+            val tracks = (m["tracks"] as? List<Any?>).orEmpty().mapNotNull { (it as? Map<String, Any?>)?.let(::mapToTrack) }
+            return SharedPlaylist(name, m["cover"] as? String, tracks)
+        }
 
         internal fun mapToTrack(m: Map<String, Any?>): Track? {
             val id = m["id"] as? String ?: return null

@@ -51,6 +51,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -102,6 +103,7 @@ import org.sonora.android.chat.ChatBackend
 import org.sonora.android.chat.ChatDelivery
 import org.sonora.android.chat.ChatMessage
 import org.sonora.android.chat.ChatReply
+import org.sonora.android.chat.SharedPlaylist
 import org.sonora.android.chat.ChatThread
 import org.sonora.android.ui.components.LocalBottomChromeInset
 import org.sonora.android.ui.theme.LocalBackgroundScheme
@@ -149,6 +151,9 @@ internal fun ChatConversation(
     onBack: () -> Unit,
     onOpenInfo: () -> Unit,
     onPlayTrack: (Track) -> Unit,
+    onPlayList: (List<Track>, Int) -> Unit = { list, i -> list.getOrNull(i)?.let(onPlayTrack) },
+    onSavePlaylist: (SharedPlaylist) -> Unit = {},
+    myPlaylists: List<org.sonora.android.data.Playlist> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalBackgroundScheme.current
@@ -161,6 +166,9 @@ internal fun ChatConversation(
     var attach by remember(friendId) { mutableStateOf<Track?>(null) }
     var replyTo by remember(friendId) { mutableStateOf<ChatReply?>(null) }
     var photo by remember(friendId) { mutableStateOf<String?>(null) }
+    var attachList by remember(friendId) { mutableStateOf<SharedPlaylist?>(null) }
+    var picking by remember { mutableStateOf(false) }
+    var opened by remember { mutableStateOf<Pair<SharedPlaylist, Boolean>?>(null) }
     val photoLabel = stringResource(R.string.chat_photo)
     val photoFailed = stringResource(R.string.profile_photo_failed)
     val toastContext = androidx.compose.ui.platform.LocalContext.current
@@ -270,12 +278,18 @@ internal fun ChatConversation(
                             replyTo = ChatReply(
                                 id = row.message.id,
                                 text = row.message.text.ifBlank {
-                                    if (row.message.image != null) photoLabel else row.message.track?.let { "♪ " + it.title }.orEmpty()
+                                    when {
+                                        row.message.image != null -> photoLabel
+                                        row.message.playlist != null -> "🎵 " + row.message.playlist.name
+                                        else -> row.message.track?.let { "♪ " + it.title }.orEmpty()
+                                    }
                                 },
                                 fromMe = row.message.fromMe
                             )
                         },
-                        onPlayTrack = onPlayTrack
+                        onPlayTrack = onPlayTrack,
+                        onOpenPlaylist = { opened = it to row.message.fromMe },
+                        onPlayPlaylist = { onPlayList(it.tracks, 0) },
                     )
                 }
             }
@@ -319,6 +333,18 @@ internal fun ChatConversation(
                 )
             }
         }
+        var lastList by remember { mutableStateOf<SharedPlaylist?>(null) }
+        if (attachList != null) lastList = attachList
+        AnimatedVisibility(visible = attachList != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            lastList?.let { p ->
+                ComposerStrip(
+                    title = "🎵 " + p.name,
+                    body = stringResource(R.string.chat_photo_ready),
+                    cover = p.shownCover,
+                    onClose = { attachList = null }
+                )
+            }
+        }
         Composer(
             draft = draft,
             onDraft = {
@@ -327,16 +353,33 @@ internal fun ChatConversation(
             },
             canAttach = currentTrack != null,
             onAttach = { attach = currentTrack },
+            onPickPlaylist = { picking = true },
             onSend = { text ->
-                backend.send(friendId, text, attach, replyTo, photo)
+                backend.send(friendId, text, attach, replyTo, photo, attachList)
                 draft = ""
                 attach = null
                 replyTo = null
                 photo = null
+                attachList = null
             },
-            hasAttachment = attach != null || photo != null,
+            hasAttachment = attach != null || photo != null || attachList != null,
             onCamera = picker.takePhoto,
             onGallery = picker.pickGallery,
+        )
+    }
+    if (picking) {
+        PlaylistPickerSheet(myPlaylists, onDismiss = { picking = false }) { p ->
+            attachList = SharedPlaylist.of(p.name, p.coverUrl, p.tracks)
+            picking = false
+        }
+    }
+    opened?.let { (p, mine) ->
+        SharedPlaylistSheet(
+            playlist = p,
+            from = if (mine) null else thread.friend.name,
+            onDismiss = { opened = null },
+            onPlay = { i -> onPlayList(p.tracks, i) },
+            onSave = { onSavePlaylist(p) },
         )
     }
 }
@@ -447,6 +490,8 @@ private fun MessageRow(
     onHeart: () -> Unit,
     onReply: () -> Unit,
     onPlayTrack: (Track) -> Unit,
+    onOpenPlaylist: (SharedPlaylist) -> Unit,
+    onPlayPlaylist: (SharedPlaylist) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scheme = LocalBackgroundScheme.current
@@ -542,7 +587,7 @@ private fun MessageRow(
                     Spacer(Modifier.width(8.dp))
                 }
                 Box(contentAlignment = Alignment.Center) {
-                    MessageBody(message, row.first, row.last, heart, onPlayTrack)
+                    MessageBody(message, row.first, row.last, heart, onPlayTrack, onOpenPlaylist, onPlayPlaylist)
                     HeartBurst(burst)
                 }
             }
@@ -639,6 +684,8 @@ private fun MessageBody(
     last: Boolean,
     onHeart: () -> Unit,
     onPlayTrack: (Track) -> Unit,
+    onOpenPlaylist: (SharedPlaylist) -> Unit,
+    onPlayPlaylist: (SharedPlaylist) -> Unit,
 ) {
     val scheme = LocalBackgroundScheme.current
     val mine = message.fromMe
@@ -663,6 +710,10 @@ private fun MessageBody(
             PhotoBubble(image, onTap = { viewing = true }, onDoubleTap = onHeart)
             if (track != null || message.text.isNotBlank()) Spacer(Modifier.height(3.dp))
             if (viewing) PhotoViewer(image, onClose = { viewing = false })
+        }
+        message.playlist?.let { p ->
+            PlaylistBubble(p, mine, onOpen = { onOpenPlaylist(p) }, onPlay = { onPlayPlaylist(p) }, onDoubleTap = onHeart)
+            if (track != null || message.text.isNotBlank()) Spacer(Modifier.height(3.dp))
         }
         if (track != null) {
             SongCard(track, mine, onTap = { onPlayTrack(track) }, onDoubleTap = onHeart)
@@ -900,6 +951,7 @@ private fun Composer(
     onDraft: (String) -> Unit,
     canAttach: Boolean,
     onAttach: () -> Unit,
+    onPickPlaylist: () -> Unit,
     onSend: (String) -> Unit,
     hasAttachment: Boolean,
     onCamera: () -> Unit,
@@ -908,6 +960,7 @@ private fun Composer(
     val scheme = LocalBackgroundScheme.current
     val hint = stringResource(R.string.chat_message_hint)
     var photoMenu by remember { mutableStateOf(false) }
+    var musicMenu by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -917,20 +970,36 @@ private fun Composer(
             .padding(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(if (canAttach) mineBrush() else SolidColor(scheme.onBackground.copy(alpha = 0.12f)))
-                .clickable(enabled = canAttach, onClick = onAttach),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.Default.MusicNote,
-                contentDescription = stringResource(R.string.chat_share_playing),
-                tint = if (canAttach) Color.White else scheme.onBackgroundTertiary,
-                modifier = Modifier.size(22.dp)
-            )
+        // Music: the song playing now, or one of this listener's playlists.
+        Box {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(mineBrush())
+                    .clickable { musicMenu = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.MusicNote,
+                    contentDescription = stringResource(R.string.chat_share_music),
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            androidx.compose.material3.DropdownMenu(expanded = musicMenu, onDismissRequest = { musicMenu = false }) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_share_menu_song)) },
+                    leadingIcon = { Icon(Icons.Default.MusicNote, contentDescription = null) },
+                    enabled = canAttach,
+                    onClick = { musicMenu = false; onAttach() }
+                )
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_share_menu_playlist)) },
+                    leadingIcon = { Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
+                    onClick = { musicMenu = false; onPickPlaylist() }
+                )
+            }
         }
         Spacer(Modifier.width(10.dp))
         Box(

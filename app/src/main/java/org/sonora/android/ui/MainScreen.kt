@@ -199,6 +199,9 @@ fun MainScreen(
     val favorites by viewModel.favorites.collectAsState()
     val history by viewModel.history.collectAsState()
     val playlists by viewModel.playlists.collectAsState()
+    // A playlist on its way to friends in the chat (its page's menu).
+    var sendToChat by remember { mutableStateOf<org.sonora.android.data.Playlist?>(null) }
+    sendToChat?.let { org.sonora.android.ui.chat.SendPlaylistToChatSheet(it) { sendToChat = null } }
     val homeTopTracks by viewModel.homeTopTracks.collectAsState()
     val homeTopPlaylists by viewModel.homeTopPlaylists.collectAsState()
     val mixes by viewModel.mixes.collectAsState()
@@ -992,6 +995,9 @@ fun MainScreen(
                                     currentTrack = playbackState.currentTrack,
                                     onPlayTrack = { track -> viewModel.playTrack(track, mainContextSearch) },
                                     onPlayAll = { tracks -> viewModel.playQueue(tracks, 0, mainContextSearch) },
+                                    onPlayList = { tracks, index -> viewModel.playQueue(tracks, index, mainContextSearch) },
+                                    onSavePlaylist = { shared -> viewModel.createPlaylistWithTracks(shared.name, shared.tracks, coverUrl = shared.cover) },
+                                    myPlaylists = playlists,
                                     onOpenArtist = { artist ->
                                         // A YouTube Music artist page id (UC + 22 characters); anything
                                         // else is found by name, as the artist credits do.
@@ -1249,6 +1255,7 @@ fun MainScreen(
                         }
                         PlaylistDetailScreen(
                             playlist = activePlaylist,
+                            onSendToChat = { activePlaylist?.let { sendToChat = it } },
                             currentTrackId = collectionCurrentTrackId,
                             isPlaying = playbackState.isPlaying,
                             isFavorite = favoriteLookup,
@@ -1364,6 +1371,7 @@ fun MainScreen(
                         }
                         PlaylistDetailScreen(
                             playlist = mixPlaylist,
+                            onSendToChat = { mixPlaylist?.let { sendToChat = it } },
                             currentTrackId = collectionCurrentTrackId,
                             isPlaying = playbackState.isPlaying,
                             isFavorite = favoriteLookup,

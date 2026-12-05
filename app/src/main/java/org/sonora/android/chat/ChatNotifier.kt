@@ -93,6 +93,7 @@ object ChatNotifier {
         fresh.takeLast(6).forEach { m ->
             val words = m.text.ifBlank {
                 if (m.image != null) context.getString(R.string.chat_photo)
+                else if (m.playlist != null) context.getString(R.string.chat_sent_playlist, m.playlist.name)
                 else m.track?.let { "♪ " + it.title + " · " + it.artist }.orEmpty()
             }
             style.addMessage(words, m.sentAt, friend)

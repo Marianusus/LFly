@@ -96,7 +96,26 @@ data class ChatMessage(
     val heartByFriend: Boolean = false,
     /** A photo sent in the chat: a small JPEG as a data URI. */
     val image: String? = null,
+    /** A playlist sent in the chat, with its songs. */
+    val playlist: SharedPlaylist? = null,
 )
+
+/** A playlist as it travels in a message: its name, cover and songs (at most [MAX_TRACKS]). */
+data class SharedPlaylist(val name: String, val cover: String?, val tracks: List<Track>) {
+    /** The cover, or the first song's. */
+    val shownCover: String? get() = cover?.takeIf { it.startsWith("http") } ?: tracks.firstNotNullOfOrNull { it.coverUrl?.takeIf { c -> c.startsWith("http") } }
+
+    companion object {
+        const val MAX_TRACKS = 200
+
+        fun of(name: String, cover: String?, tracks: List<Track>) = SharedPlaylist(
+            name = name.trim().take(100),
+            cover = cover?.takeIf { it.startsWith("http") },
+            // Only what a friend needs to find the songs again, not this phone's local files.
+            tracks = tracks.take(MAX_TRACKS).map { it.copy(streamUrl = null) },
+        )
+    }
+}
 
 /**
  * One conversation, newest message last. [myReadAt] and [friendReadAt] are when each side last
@@ -146,7 +165,7 @@ interface ChatBackend {
     /** Adds the friend with [code]; online it fails when no LFly account has that code. */
     suspend fun addFriend(name: String, code: String): Result<ChatFriend>
     fun removeFriend(friendId: String)
-    fun send(friendId: String, text: String, track: Track? = null, replyTo: ChatReply? = null, image: String? = null)
+    fun send(friendId: String, text: String, track: Track? = null, replyTo: ChatReply? = null, image: String? = null, playlist: SharedPlaylist? = null)
 
     /** This listener has seen the conversation up to now. */
     fun markRead(friendId: String) {}
@@ -216,9 +235,9 @@ class LocalChatStore private constructor(private val file: File) : ChatBackend {
     }
 
     @Synchronized
-    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?, image: String?) {
+    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?, image: String?, playlist: SharedPlaylist?) {
         val words = text.trim()
-        if (words.isEmpty() && track == null && image == null) return
+        if (words.isEmpty() && track == null && image == null && playlist == null) return
         if (saved.friends.none { it.id == friendId }) return
         val message = ChatMessage(
             id = UUID.randomUUID().toString(),
@@ -230,6 +249,7 @@ class LocalChatStore private constructor(private val file: File) : ChatBackend {
             sentAt = System.currentTimeMillis(),
             replyTo = replyTo,
             image = image,
+            playlist = playlist,
         )
         commit(saved.copy(messages = saved.messages + message))
     }

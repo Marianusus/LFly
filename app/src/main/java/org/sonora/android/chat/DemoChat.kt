@@ -141,10 +141,10 @@ class DemoChat private constructor(private val songs: List<Track>) : ChatBackend
         _threads.update { list -> list.filterNot { it.friend.id == friendId } }
     }
 
-    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?, image: String?) {
+    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?, image: String?, playlist: SharedPlaylist?) {
         val words = text.trim()
-        if (words.isEmpty() && track == null && image == null) return
-        val m = ChatMessage(UUID.randomUUID().toString(), friendId, true, words, track, System.currentTimeMillis(), ChatDelivery.SENT, replyTo, image = image)
+        if (words.isEmpty() && track == null && image == null && playlist == null) return
+        val m = ChatMessage(UUID.randomUUID().toString(), friendId, true, words, track, System.currentTimeMillis(), ChatDelivery.SENT, replyTo, image = image, playlist = playlist)
         _threads.update { list ->
             list.map { if (it.friend.id == friendId) it.copy(messages = it.messages + m) else it }.sortedByDescending { it.lastActivity }
         }

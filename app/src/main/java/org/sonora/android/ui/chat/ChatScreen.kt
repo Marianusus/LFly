@@ -165,6 +165,9 @@ fun ChatScreen(
     onPlayAll: (List<Track>) -> Unit,
     onOpenArtist: (TaggedArtist) -> Unit,
     modifier: Modifier = Modifier,
+    onPlayList: (List<Track>, Int) -> Unit = { list, _ -> onPlayAll(list) },
+    onSavePlaylist: (org.sonora.android.chat.SharedPlaylist) -> Unit = {},
+    myPlaylists: List<org.sonora.android.data.Playlist> = emptyList(),
 ) {
     val context = LocalContext.current
     val user by LFlyAccount.user.collectAsState()
@@ -255,6 +258,9 @@ fun ChatScreen(
                         onBack = ::back,
                         onOpenInfo = { go(ChatPlace.Info(open.friend.id)) },
                         onPlayTrack = onPlayTrack,
+                        onPlayList = onPlayList,
+                        onSavePlaylist = onSavePlaylist,
+                        myPlaylists = myPlaylists,
                     )
                 }
             }
@@ -599,6 +605,7 @@ private fun ThreadRow(thread: ChatThread, now: Long, onClick: () -> Unit, onLong
                 else -> {
                     val body = when {
                         last.image != null && last.text.isBlank() -> stringResource(R.string.chat_photo)
+                        last.playlist != null && last.text.isBlank() -> stringResource(R.string.chat_sent_playlist, last.playlist.name)
                         last.track != null && last.text.isBlank() -> stringResource(R.string.chat_sent_song, last.track.title)
                         else -> last.text
                     }

@@ -178,4 +178,24 @@
     <string name="moment_filter_time">Ora</string>
     <string name="moment_filter_date">Data</string>
     <string name="moment_filter_battery">Baterie</string>
+    <string name="chat_playlist_label">Playlist</string>
+    <string name="chat_playlist_play">Redă</string>
+    <string name="chat_playlist_save">Salvează</string>
+    <string name="chat_playlist_saved">Salvată în bibliotecă</string>
+    <string name="chat_playlist_from">De la %1$s</string>
+    <string name="chat_sent_playlist">🎵 %1$s</string>
+    <string name="chat_share_music">Distribuie muzică</string>
+    <string name="chat_share_menu_song">Melodia care se redă</string>
+    <string name="chat_share_menu_playlist">Un playlist</string>
+    <string name="chat_pick_playlist_title">Trimite un playlist</string>
+    <string name="chat_no_playlists">Nu ai încă playlisturi cu melodii</string>
+    <string name="chat_send_to_title">Trimite prietenilor</string>
+    <string name="chat_sent_done">Trimis</string>
+    <string name="chat_send_need_friend">Adaugă un prieten în Chat ca să-i trimiți playlistul</string>
+    <string name="playlist_send_chat">Trimite în chat</string>
+    <plurals name="chat_playlist_songs">
+        <item quantity="one">%d melodie</item>
+        <item quantity="few">%d melodii</item>
+        <item quantity="other">%d de melodii</item>
+    </plurals>
 </resources>

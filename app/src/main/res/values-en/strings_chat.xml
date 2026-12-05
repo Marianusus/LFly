@@ -178,4 +178,23 @@
     <string name="moment_filter_time">Time</string>
     <string name="moment_filter_date">Date</string>
     <string name="moment_filter_battery">Battery</string>
+    <string name="chat_playlist_label">Playlist</string>
+    <string name="chat_playlist_play">Play</string>
+    <string name="chat_playlist_save">Save</string>
+    <string name="chat_playlist_saved">Saved to your library</string>
+    <string name="chat_playlist_from">From %1$s</string>
+    <string name="chat_sent_playlist">🎵 %1$s</string>
+    <string name="chat_share_music">Share music</string>
+    <string name="chat_share_menu_song">Song playing now</string>
+    <string name="chat_share_menu_playlist">A playlist</string>
+    <string name="chat_pick_playlist_title">Send a playlist</string>
+    <string name="chat_no_playlists">You have no playlists with songs yet</string>
+    <string name="chat_send_to_title">Send to friends</string>
+    <string name="chat_sent_done">Sent</string>
+    <string name="chat_send_need_friend">Add a friend in Chat to send them the playlist</string>
+    <string name="playlist_send_chat">Send in chat</string>
+    <plurals name="chat_playlist_songs">
+        <item quantity="one">%d song</item>
+        <item quantity="other">%d songs</item>
+    </plurals>
 </resources>

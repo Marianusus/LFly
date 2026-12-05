@@ -178,4 +178,23 @@
     <string name="moment_filter_time">Ora</string>
     <string name="moment_filter_date">Data</string>
     <string name="moment_filter_battery">Batteria</string>
+    <string name="chat_playlist_label">Playlist</string>
+    <string name="chat_playlist_play">Riproduci</string>
+    <string name="chat_playlist_save">Salva</string>
+    <string name="chat_playlist_saved">Salvata nella libreria</string>
+    <string name="chat_playlist_from">Da %1$s</string>
+    <string name="chat_sent_playlist">🎵 %1$s</string>
+    <string name="chat_share_music">Condividi musica</string>
+    <string name="chat_share_menu_song">Brano in riproduzione</string>
+    <string name="chat_share_menu_playlist">Una playlist</string>
+    <string name="chat_pick_playlist_title">Invia una playlist</string>
+    <string name="chat_no_playlists">Non hai ancora playlist con dei brani</string>
+    <string name="chat_send_to_title">Invia agli amici</string>
+    <string name="chat_sent_done">Inviata</string>
+    <string name="chat_send_need_friend">Aggiungi un amico nella Chat per inviargli la playlist</string>
+    <string name="playlist_send_chat">Invia in chat</string>
+    <plurals name="chat_playlist_songs">
+        <item quantity="one">%d brano</item>
+        <item quantity="other">%d brani</item>
+    </plurals>
 </resources>

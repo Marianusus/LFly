@@ -139,4 +139,23 @@ class ChatInstagramTest {
         assertEquals("ciao", ChatThread(friend, emptyList(), note = FriendNote("ciao", null, now - hour)).noteNow(now)?.text)
         assertNull(ChatThread(friend, emptyList(), note = FriendNote("ciao", null, now - 30 * hour)).noteNow(now))
     }
+
+    @Test
+    fun aSharedPlaylistTravelsWithItsSongsButNoLocalFiles() {
+        val songs = (1..250).map { i ->
+            Track(id = "yt_$i", title = "Song $i", artist = "Artist", album = null, durationMs = 180_000L, coverUrl = "https://img/$i.jpg", streamUrl = "/storage/music/$i.flac", provider = "YouTube")
+        }
+        val shared = SharedPlaylist.of("  Estate  ", "content://local/cover", songs)
+        assertEquals("Estate", shared.name)
+        assertNull(shared.cover)
+        assertEquals(SharedPlaylist.MAX_TRACKS, shared.tracks.size)
+        assertTrue(shared.tracks.all { it.streamUrl == null })
+        assertEquals("https://img/1.jpg", shared.shownCover)
+
+        val back = FirestoreChatBackend.mapToPlaylist(FirestoreChatBackend.playlistToMap(shared))!!
+        assertEquals(shared.name, back.name)
+        assertEquals(shared.tracks.map { it.id }, back.tracks.map { it.id })
+        assertEquals("Song 3", back.tracks[2].title)
+        assertNull(FirestoreChatBackend.mapToPlaylist(mapOf("tracks" to emptyList<Any>())))
+    }
 }
