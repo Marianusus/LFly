@@ -11,16 +11,12 @@ Streams lossless / high‑fidelity audio from **Monochrome HiFi** and **YouTube 
   <img alt="License" src="https://img.shields.io/badge/License-GPL--3.0-blue">
 </p>
 
-> **Download:** grab the latest APK from the [**Releases**](https://github.com/Marianusus/LFly/releases/latest) page — or install directly:
+> **Download**
 >
-> ```bash
-> adb install -r "LFly-v1.5.apk"          # universal
-> adb install -r "LFly-v1.5-arm64.apk"    # smaller, arm64 phones
-> ```
+> - **Phone** (Android 8.0+): open the [**latest release**](https://github.com/Marianusus/LFly/releases/latest) and install **`LFly-v…-arm64.apk`** (the plain `LFly-v….apk` is universal, for older phones). Allow installs from your browser or file manager when Android asks. From 1.9 on, LFly offers its own updates.
+> - **Computer**: [**LFly per computer**](https://github.com/Marianusus/LFly/releases/tag/desktop-v0.2.0): Windows **`…-windows-x64-setup.exe`**, Linux **`….AppImage`**, Mac (Apple Silicon) **`….dmg`**.
 >
-> **Upgrading from a previous debug-signed build (v1.0–v1.3)?** Uninstall the old app once (`adb uninstall org.sonora.android`) before installing; release builds use a separate signing key. Uninstalling removes app data.
->
-> Android 8.0+ (API 26). Release-signed build (package `org.sonora.android`). Full release notes: [CHANGELOG.md](CHANGELOG.md).
+> Release-signed (package `org.sonora.android`). Full release notes: [CHANGELOG.md](CHANGELOG.md). Privacy: [PRIVACY.md](PRIVACY.md).
 
 ---
 
