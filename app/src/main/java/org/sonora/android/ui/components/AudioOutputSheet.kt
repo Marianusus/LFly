@@ -63,6 +63,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -215,6 +216,8 @@ private fun OutputsPage(
     val nearbyWatch by WearBridge.watch.collectAsStateWithLifecycle()
     val watchSpeaking by WatchSpeaker.watch.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val isPlaying by PlaybackManager.getInstance(context).playbackState
+        .collectAsStateWithLifecycle().let { state -> remember { derivedStateOf { state.value.isPlaying } } }
     DisposableEffect(Unit) {
         ConnectManager.startDiscovery()
         onDispose { ConnectManager.stopDiscovery() }
@@ -242,21 +245,20 @@ private fun OutputsPage(
         // ---- Current device ----
         SheetLabel(stringResource(R.string.connect_current_device))
         if (playingOn != null) {
-            DeviceRow(
+            CurrentDeviceCard(
                 icon = connectIconFor(playingOn.kind),
-                title = playingOn.name,
+                name = playingOn.name,
                 subtitle = stringResource(R.string.connect_lfly_connect),
-                active = true,
-                onClick = {}
+                playing = isPlaying,
+                volume = remoteVolume.takeIf { it >= 0 },
             )
-            if (remoteVolume >= 0) RemoteVolumeRow(remoteVolume)
         } else if (speakingOn != null) {
-            DeviceRow(
+            CurrentDeviceCard(
                 icon = Icons.Default.Watch,
-                title = speakingOn.name,
+                name = speakingOn.name,
                 subtitle = stringResource(R.string.watch_speaker_active),
-                active = true,
-                onClick = {}
+                playing = isPlaying,
+                volume = null,
             )
             Text(
                 text = stringResource(R.string.watch_speaker_volume_hint),
@@ -517,7 +519,7 @@ private fun VolumeRow(routeKey: Any) {
                 Icons.AutoMirrored.Filled.VolumeOff
             },
             contentDescription = null,
-            tint = SonoraTextSecondary,
+            tint = ConnectGreen,
             modifier = Modifier.size(21.dp),
         )
         Spacer(Modifier.width(12.dp))
@@ -531,8 +533,8 @@ private fun VolumeRow(routeKey: Any) {
             onValueChangeFinished = { dragging = false },
             valueRange = 0f..1f,
             colors = SliderDefaults.colors(
-                thumbColor = SonoraEmerald,
-                activeTrackColor = SonoraEmerald,
+                thumbColor = ConnectGreen,
+                activeTrackColor = ConnectGreen,
                 inactiveTrackColor = SonoraTextTertiary.copy(alpha = 0.22f),
             ),
             modifier = Modifier

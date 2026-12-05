@@ -496,13 +496,19 @@ private fun GlassNowPlaying(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = currentTrack.artist,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                        color = content.copy(alpha = 0.70f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    // Playing on another LFly or the watch: its name in green, as Spotify does.
+                    val elsewhere = rememberPlayingElsewhere()
+                    if (elsewhere != null) {
+                        PlayingOnLine(elsewhere, isPlaying)
+                    } else {
+                        Text(
+                            text = currentTrack.artist,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                            color = content.copy(alpha = 0.70f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 IconButton(onClick = onFavoriteToggle, modifier = Modifier.size(36.dp)) {
                     Icon(
@@ -600,14 +606,17 @@ private fun GlassInlineNowPlaying(
             }
         }
         Spacer(Modifier.width(8.dp))
-        Text(
-            text = track.title,
-            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-            color = content,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        val elsewhere = rememberPlayingElsewhere()
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                color = content,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (elsewhere != null) PlayingOnLine(elsewhere, isPlaying, fontSize = 11.sp)
+        }
         Spacer(Modifier.width(4.dp))
         Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
             if (isLoading) {

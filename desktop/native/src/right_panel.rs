@@ -39,6 +39,9 @@ pub struct RightPanel {
     pill_at: Instant,
     /// Floating over the page (a window 900 px wide or less): nearly opaque.
     pub floating: bool,
+    /// When the devices' bars started, and whether they dance this frame.
+    bars_at: Instant,
+    bars_moving: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -76,7 +79,7 @@ impl RightPanel {
             cx.observe(&look, |_, _, cx| cx.notify()),
         ];
         let at = index(ui.read(cx).panel);
-        Self { ui, model, covers, look, core, lyrics, pill_from: at, pill_to: at, pill_at: Instant::now(), floating: false, _subs: subs }
+        Self { ui, model, covers, look, core, lyrics, pill_from: at, pill_to: at, pill_at: Instant::now(), floating: false, bars_at: Instant::now(), bars_moving: false, _subs: subs }
     }
 
     fn pill_progress(&self) -> f32 {
@@ -226,18 +229,20 @@ impl RightPanel {
         out
     }
 
-    /// RightPanel.svelte's devices: this computer, then the others LFly Connect found.
-    fn devices(&self, s: &Scheme, cx: &mut Context<Self>) -> Div {
+    /// The devices, laid out as Spotify's picker: the device that plays on top in green with its
+    /// bars, then every other place the music can go (this computer included while it plays
+    /// elsewhere). Picking one moves the music there at the same point.
+    fn devices(&mut self, s: &Scheme, cx: &mut Context<Self>) -> Div {
         let playing = self.model.read(cx).playing();
-        let a = s.accent.hsla(1.);
+        let g = crate::connect::green();
         let connect = crate::connect::ConnectModel::entity(cx);
         let (following, connecting, devices, controllers, online) = {
             let c = connect.read(cx);
             (c.following.clone(), c.connecting.clone(), c.devices.clone(), c.controllers, c.online)
         };
-        let here_sub = if following.is_some() {
-            tr("La musica suona altrove").to_string()
-        } else if controllers > 0 {
+        self.bars_moving = playing;
+        let t = playing.then(|| self.bars_at.elapsed().as_secs_f32());
+        let here_sub = if controllers > 0 {
             if controllers == 1 { tr("In ascolto qui · 1 dispositivo ti controlla").to_string() } else { trf("In ascolto qui · {0} dispositivi ti controllano", &[&controllers]) }
         } else {
             tr("In ascolto qui").to_string()
@@ -249,52 +254,61 @@ impl RightPanel {
                 .flex()
                 .flex_col()
                 .gap(px(1.))
-                .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(s.text).truncate().child(name))
+                .child(div().text_size(px(14.)).text_color(s.text).truncate().child(name))
                 .child(div().text_size(px(12.)).text_color(s.text2).truncate().child(sub))
         };
-        let d_icon = |name: &'static str, on: bool| {
+        let d_icon = |name: &'static str| {
+            div().size(px(40.)).flex_none().rounded_full().flex().items_center().justify_center().bg(s.text.opacity(0.09)).child(icon(name, 20., s.text))
+        };
+        let row = |id: (&'static str, usize)| {
             div()
-                .size(px(40.))
-                .flex_none()
-                .rounded_full()
+                .id(id)
                 .flex()
                 .items_center()
-                .justify_center()
-                .bg(if on { a } else { s.text.opacity(0.09) })
-                .child(icon(name, 20., if on { s.on_accent.hsla(1.) } else { s.text }))
+                .gap(px(12.))
+                .p(px(10.))
+                .rounded(px(18.))
+                .cursor_pointer()
+                .hover(|d| d.bg(s.text.opacity(0.07)))
+                .active(|d| d.bg(s.text.opacity(0.13)))
         };
-        let here_on = following.is_none();
-        let here = if here_on {
-            lit_card(s, 18.)
-        } else {
-            div().flex().items_center().gap(px(12.)).p(px(10.)).rounded(px(18.)).bg(s.glass_tint).border_1().border_color(s.glass_border)
+
+        // ---- Current device ----
+        let (cur_icon, cur_name, cur_sub) = match &following {
+            Some(f) => (crate::connect::kind_icon(&f.kind), f.name.clone(), "LFly Connect".to_string()),
+            None => ("desktop", tr("Questo computer").to_string(), here_sub),
         };
-        let c1 = connect.clone();
-        let mut col = div().flex().flex_col().child(
-            here.mt(px(6.))
-                .child(d_icon("desktop", here_on))
-                .child(text_col(tr("Questo computer").into(), here_sub))
-                .when(following.is_some(), |d| {
-                    d.child(
+        let current = div()
+            .mt(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(14.))
+            .p(px(14.))
+            .rounded(px(20.))
+            .bg(color_mix(g, 0.16, s.glass_tint))
+            .border_1()
+            .border_color(g.opacity(0.3))
+            .child(
+                div().size(px(52.)).flex_none().rounded(px(14.)).flex().items_center().justify_center().bg(g.opacity(0.2)).child(icon(cur_icon, 26., g)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(div().text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(g).truncate().child(cur_name))
+                    .child(
                         div()
-                            .id("play-here")
-                            .flex_none()
-                            .h(px(30.))
-                            .px(px(12.))
                             .flex()
                             .items_center()
-                            .rounded_full()
-                            .bg(a)
-                            .text_color(s.on_accent.hsla(1.))
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .cursor_pointer()
-                            .on_click(move |_, _, cx| c1.update(cx, |c, cx| c.play_here(cx)))
-                            .child(tr("Ascolta qui")),
-                    )
-                })
-                .when(here_on && playing, |d| d.child(eq(s))),
-        );
+                            .gap(px(7.))
+                            .child(crate::connect::bars(g, 11., t))
+                            .child(div().min_w_0().text_size(px(12.)).text_color(s.text2).truncate().child(cur_sub)),
+                    ),
+            );
+        let mut col = div().flex().flex_col().child(heading(tr("Dispositivo attuale").to_uppercase(), s).mt(px(8.))).child(current);
         if let Some(f) = &following {
             let c2 = connect.clone();
             col = col.child(
@@ -311,36 +325,37 @@ impl RightPanel {
                     .child(trf("Smetti di controllare {0}", &[&f.name])),
             );
         }
-        col = col.child(heading(tr("Altri dispositivi").to_uppercase(), s));
-        if devices.is_empty() {
+
+        // ---- Everywhere else ----
+        col = col.child(heading(tr("Seleziona un dispositivo").to_uppercase(), s));
+        if following.is_some() {
+            let c1 = connect.clone();
+            col = col.child(
+                row(("device-here", 0))
+                    .on_click(move |_, _, cx| c1.update(cx, |c, cx| c.play_here(cx)))
+                    .child(d_icon("desktop"))
+                    .child(text_col(tr("Questo computer").into(), tr("Ascolta qui").into())),
+            );
+        }
+        let others: Vec<_> = devices.into_iter().filter(|d| following.as_ref().map_or(true, |f| f.id != d.id)).collect();
+        if others.is_empty() && following.is_none() {
             let hint = if online { tr("Cerco LFly nella rete…") } else { tr("LFly Connect è spento in questa prova.") };
             col = col
-                .child(div().mx(px(10.)).my(px(8.)).flex().items_center().gap(px(10.)).text_color(s.text2).child(div().size(px(8.)).flex_none().rounded_full().bg(a)).child(div().flex_1().min_w_0().line_height(px(19.)).child(hint)))
+                .child(div().mx(px(10.)).my(px(8.)).flex().items_center().gap(px(10.)).text_color(s.text2).child(div().size(px(8.)).flex_none().rounded_full().bg(g)).child(div().flex_1().min_w_0().line_height(px(19.)).child(hint)))
                 .child(div().mx(px(10.)).text_size(px(12.)).line_height(px(17.4)).text_color(s.text3).child(tr("Apri LFly su un telefono o un computer collegato allo stesso Wi-Fi.")));
-        } else {
-            for (k, d) in devices.into_iter().enumerate() {
-                let on = following.as_ref().is_some_and(|f| f.id == d.id);
-                let busy = connecting.as_deref() == Some(d.id.as_str());
-                let sub = format!("{}{}", tr(crate::connect::kind_label(&d.kind)), if d.same_account { format!(" · {}", tr("il tuo account")) } else { String::new() });
-                let c3 = connect.clone();
-                let dev = d.clone();
-                col = col.child(
-                    div()
-                        .id(("device", k))
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .p(px(10.))
-                        .rounded(px(18.))
-                        .cursor_pointer()
-                        .hover(|d| d.bg(s.text.opacity(0.07))).active(|d| d.bg(s.text.opacity(0.13)))
-                        .on_click(move |_, _, cx| c3.update(cx, |c, cx| if on { c.disconnect(cx) } else { c.follow(dev.clone(), cx) }))
-                        .child(d_icon(crate::connect::kind_icon(&d.kind), on))
-                        .child(text_col(d.name.clone(), sub))
-                        .when(busy, |r| r.child(div().text_size(px(12.)).text_color(s.text2).child(tr("Collego…"))))
-                        .when(on && !busy, |r| r.child(icon("check", 14., a))),
-                );
-            }
+        }
+        for (k, d) in others.into_iter().enumerate() {
+            let busy = connecting.as_deref() == Some(d.id.as_str());
+            let sub = format!("{}{}", tr(crate::connect::kind_label(&d.kind)), if d.same_account { format!(" · {}", tr("il tuo account")) } else { String::new() });
+            let c3 = connect.clone();
+            let dev = d.clone();
+            col = col.child(
+                row(("device", k))
+                    .on_click(move |_, _, cx| c3.update(cx, |c, cx| c.follow(dev.clone(), cx)))
+                    .child(d_icon(crate::connect::kind_icon(&d.kind)))
+                    .child(text_col(d.name.clone(), sub))
+                    .when(busy, |r| r.child(div().text_size(px(12.)).text_color(s.text2).child(tr("Collego…")))),
+            );
         }
         col
     }
@@ -357,6 +372,9 @@ impl Render for RightPanel {
             look.tint = s.surface.hsla(0.9);
         }
         let panel = self.ui.read(cx).panel;
+        if panel == Some(SidePanel::Devices) && self.bars_moving && crate::presented(window) {
+            window.request_animation_frame();
+        }
         if self.pill_progress() < 1. && crate::presented(window) {
             window.request_animation_frame();
         }

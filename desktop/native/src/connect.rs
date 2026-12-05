@@ -69,6 +69,24 @@ pub fn kind_label(kind: &str) -> &'static str {
     }
 }
 
+/// Spotify's Connect green: every sign that the music plays on another device uses it.
+pub fn green() -> Hsla {
+    rgb(0x1ED760).into()
+}
+
+/// Three bars like Spotify's: they dance at [t] seconds while the music plays, rest otherwise.
+pub fn bars(color: Hsla, height: f32, t: Option<f32>) -> Div {
+    let rest = [0.45f32, 0.8, 0.35];
+    let speed = [7.1f32, 9.7, 5.9];
+    div().h(px(height)).flex_none().flex().items_end().gap(px(2.)).children((0..3).map(|i| {
+        let h = match t {
+            Some(t) => 0.3 + 0.7 * (0.5 + 0.5 * (t * speed[i] + i as f32 * 1.3).sin()),
+            None => rest[i],
+        };
+        div().w(px(3.)).h(px(height * h)).rounded(px(1.5)).bg(color)
+    }))
+}
+
 /// The icon of a device kind (OutputMenu.svelte `icon`).
 pub fn kind_icon(kind: &str) -> &'static str {
     match kind {

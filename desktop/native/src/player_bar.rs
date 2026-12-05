@@ -43,7 +43,7 @@ impl PlayerBar {
         look: Entity<Look>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subs = vec![
+        let mut subs = vec![
             cx.observe(&library, |_, _, cx| cx.notify()),
             cx.observe(&ui, |_, _, cx| cx.notify()),
             cx.observe(&nav, |_, _, cx| cx.notify()),
@@ -51,6 +51,9 @@ impl PlayerBar {
             cx.observe(&covers, |_, _, cx| cx.notify()),
             cx.observe(&look, |_, _, cx| cx.notify()),
         ];
+        if let Some(connect) = crate::connect::ConnectModel::try_entity(cx) {
+            subs.push(cx.observe(&connect, |_, _, cx| cx.notify()));
+        }
         Self {
             model,
             nav,
@@ -386,7 +389,12 @@ impl Render for PlayerBar {
                 let ui = self.ui.clone();
                 move |_, _, cx| ui.update(cx, |u, cx| u.toggle_panel(SidePanel::Queue, cx))
             }))
-            .child(ctl("devices", "devices", 17., 34., panel == Some(SidePanel::Devices), false, None, &c).on_click({
+            .child({
+                // Green, as Spotify's, while the music plays on another device.
+                let elsewhere = crate::connect::ConnectModel::try_entity(cx).is_some_and(|e| e.read(cx).following.is_some());
+                let base = elsewhere.then(crate::connect::green);
+                ctl("devices", "devices", 17., 34., panel == Some(SidePanel::Devices) && !elsewhere, false, base, &c)
+            }.on_click({
                 let ui = self.ui.clone();
                 move |_, _, cx| ui.update(cx, |u, cx| u.toggle_panel(SidePanel::Devices, cx))
             }))

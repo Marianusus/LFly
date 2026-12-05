@@ -1031,8 +1031,8 @@ impl Lfly {
 
     fn where_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let following = crate::connect::ConnectModel::try_entity(cx)?.read(cx).following.clone()?;
-        let s = self.look.read(cx).scheme.clone();
-        let (accent, on) = (s.accent.hsla(1.), s.on_accent.hsla(1.));
+        // Spotify's green strip: where the music plays, in its colour.
+        let (accent, on) = (crate::connect::green(), black());
         let ui = self.ui.clone();
         Some(
             div()
@@ -1060,9 +1060,9 @@ impl Lfly {
                         .shadow(vec![BoxShadow { color: accent.opacity(0.4), offset: point(px(0.), px(6.)), blur_radius: px(20.), spread_radius: px(0.), inset: false }])
                         .cursor_pointer()
                         .on_click(move |_, _, cx| ui.update(cx, |u, cx| u.toggle_panel(crate::ui::SidePanel::Devices, cx)))
-                        .child(div().size(px(7.)).rounded_full().bg(on))
                         .child(crate::icons::icon(crate::connect::kind_icon(&following.kind), 13., on))
-                        .child(crate::i18n::trf("In riproduzione su {0}", &[&following.name])),
+                        .child(crate::i18n::trf("In riproduzione su {0}", &[&following.name]))
+                        .child(crate::connect::bars(on, 10., None)),
                 )
                 .into_any_element(),
         )
