@@ -50,4 +50,9 @@
     <string name="offline_lyrics_remove_cancel">Cancel</string>
     <string name="offline_lyrics_empty_title">No downloaded tracks</string>
     <string name="offline_lyrics_empty_body">Download tracks from your library to manage their offline lyrics.</string>
+    <string name="track_delete_from_phone">Delete from phone</string>
+    <string name="track_delete_confirm_title">Delete this song?</string>
+    <string name="track_delete_confirm_body">“%1$s” will be removed from this phone. A song imported from TikTok has to be imported again from its link.</string>
+    <string name="track_delete_confirm_action">Delete</string>
+    <string name="track_delete_confirm_cancel">Cancel</string>
 </resources>

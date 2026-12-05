@@ -52,6 +52,7 @@ import org.sonora.android.data.MusicRepository
 import org.sonora.android.data.NetworkMonitor
 import org.sonora.android.party.SyncEngine
 import org.sonora.android.playback.automix.AutomixAnalyzer
+import org.sonora.android.playback.automix.BeatGrid
 import org.sonora.android.playback.dj.DjSession
 import org.sonora.android.playback.automix.AutomixPlanner
 import org.sonora.android.playback.automix.MixAnalysis
@@ -94,6 +95,8 @@ class PlaybackManager private constructor(private val context: Context) {
 
     companion object {
         private const val TAG = "PlaybackManager"
+        /** How long a Monochrome stream may sit buffering mid-play before YouTube Music takes over. */
+        private const val STALL_FALLBACK_MS = 6_000L
         private const val MAX_RETRY_COUNT = 2
         // How many consecutive track failures to ride through (by skipping to the next
         // track) before giving up and stopping playback.
@@ -144,6 +147,19 @@ class PlaybackManager private constructor(private val context: Context) {
          */
         internal fun isLocalStreamUrl(url: String?): Boolean =
             url != null && (url.startsWith("/") || url.startsWith("file://"))
+
+        /**
+         * A local path whose file is gone (deleted downloads, cleaned storage): playing it only
+         * fails with FILE_NOT_FOUND, so the song has to be streamed instead.
+         */
+        internal fun isMissingLocalFile(url: String?): Boolean {
+            if (url == null || !isLocalStreamUrl(url)) return false
+            val path = if (url.startsWith("file://")) {
+                runCatching { java.net.URI(url).path }.getOrNull() ?: url.removePrefix("file://")
+            } else url
+            val file = File(path)
+            return !(file.exists() && file.length() > 0L)
+        }
 
         /** Offline the local copy keeps playing: a pinned source must never silence a download. */
         internal fun shouldStreamPinnedSource(
@@ -366,6 +382,24 @@ class PlaybackManager private constructor(private val context: Context) {
         else PlanFixes(it.bars, it.exitMs?.let { ms -> ms / 1_000.0 }, it.entryMs?.let { ms -> ms / 1_000.0 })
     }
 
+    /**
+     * The beats of the playing song's ending; of the whole song when the listener put the exit
+     * somewhere in the transition editor, which analysed it all (else the ending's, and the exit
+     * snaps to its nearest bar there).
+     */
+    private fun outgoingMixGrid(trackId: String, pair: MixTransition?): BeatGrid? =
+        pair?.exitMs?.let { automix.grid(trackId, AutomixAnalyzer.Part.FULL) } ?: automix.grid(trackId, AutomixAnalyzer.Part.TAIL)
+
+    /** The beats of the next song's start; of the whole song when the listener chose where it enters. */
+    private fun incomingMixGrid(trackId: String, pair: MixTransition?): BeatGrid? =
+        pair?.entryMs?.let { automix.grid(trackId, AutomixAnalyzer.Part.FULL) } ?: automix.grid(trackId, AutomixAnalyzer.Part.HEAD)
+
+    private fun outgoingMixEnergy(trackId: String, pair: MixTransition?): EnergyProfile? =
+        pair?.exitMs?.let { automix.energy(trackId, AutomixAnalyzer.Part.FULL) } ?: automix.energy(trackId, AutomixAnalyzer.Part.TAIL)
+
+    private fun incomingMixEnergy(trackId: String, pair: MixTransition?): EnergyProfile? =
+        pair?.entryMs?.let { automix.energy(trackId, AutomixAnalyzer.Part.FULL) } ?: automix.energy(trackId, AutomixAnalyzer.Part.HEAD)
+
     /** Where the coming transition will sit: the Automix plan once both edges are analysed, else the fade. */
     private fun updateMixPoint(durationMs: Long) {
         val current = _playbackState.value.currentTrack
@@ -377,13 +411,13 @@ class PlaybackManager private constructor(private val context: Context) {
         val automixOn = automixActive(pair)
         if (automixOn && pair?.beatmatch != false) {
             val next = peekNextTrack()
-            val outgoing = automix.grid(current.id, AutomixAnalyzer.Part.TAIL)
-            val incoming = next?.let { automix.grid(it.id, AutomixAnalyzer.Part.HEAD) }
+            val outgoing = outgoingMixGrid(current.id, pair)
+            val incoming = next?.let { incomingMixGrid(it.id, pair) }
             if (next != null && outgoing != null && incoming != null) {
                 val plan = AutomixPlanner.plan(
                     outgoing, durationMs, incoming,
-                    automix.energy(current.id, AutomixAnalyzer.Part.TAIL),
-                    automix.energy(next.id, AutomixAnalyzer.Part.HEAD),
+                    outgoingMixEnergy(current.id, pair),
+                    incomingMixEnergy(next.id, pair),
                     fixesOf(pair)
                 )
                 if (plan != null) {
@@ -506,10 +540,10 @@ class PlaybackManager private constructor(private val context: Context) {
     private fun tryAutomix(p: ExoPlayer, positionMs: Long, durationMs: Long, request: Long, pair: MixTransition?): Boolean {
         val current = _playbackState.value.currentTrack ?: return false
         val next = peekNextTrack() ?: return false
-        val outgoing = automix.grid(current.id, AutomixAnalyzer.Part.TAIL) ?: return false
-        val incoming = automix.grid(next.id, AutomixAnalyzer.Part.HEAD) ?: return false
-        val outgoingEnergy = automix.energy(current.id, AutomixAnalyzer.Part.TAIL)
-        val incomingEnergy = automix.energy(next.id, AutomixAnalyzer.Part.HEAD)
+        val outgoing = outgoingMixGrid(current.id, pair) ?: return false
+        val incoming = incomingMixGrid(next.id, pair) ?: return false
+        val outgoingEnergy = outgoingMixEnergy(current.id, pair)
+        val incomingEnergy = incomingMixEnergy(next.id, pair)
         val plan = AutomixPlanner.plan(outgoing, durationMs, incoming, outgoingEnergy, incomingEnergy, fixesOf(pair))
             ?: return false
         // When the incoming song starts past its first moments, hand off a little early so the bars
@@ -582,14 +616,18 @@ class PlaybackManager private constructor(private val context: Context) {
      * Analyses one end of [track] for a mixed playlist, finding its stream first. Null when the song
      * cannot be read (no stream, too short for its ending to be told apart).
      */
-    internal suspend fun analyzeForMix(track: Track, part: AutomixAnalyzer.Part): MixAnalysis? {
+    internal suspend fun analyzeForMix(
+        track: Track,
+        part: AutomixAnalyzer.Part,
+        onWaveform: ((org.sonora.android.playback.automix.Waveform) -> Unit)? = null,
+    ): MixAnalysis? {
         automix.analysis(track.id, part)?.let { return it }
         if (part == AutomixAnalyzer.Part.TAIL && track.durationMs < AutomixPlanner.MIN_SONG_MS) return null
         val source = mixSourceFor(track) ?: run {
             automix.markUnavailable(track.id, part)
             return null
         }
-        return automix.analyze(track.id, source, part, track.durationMs)
+        return automix.analyze(track.id, source, part, track.durationMs, onWaveform)
     }
 
     /** True when this end of the song could not be read lately, so it is not worth trying again yet. */
@@ -993,8 +1031,10 @@ class PlaybackManager private constructor(private val context: Context) {
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
                     _playbackState.update { it.copy(isBuffering = true) }
+                    armStallWatchdog()
                 }
                 Player.STATE_READY -> {
+                    stallWatchdog?.cancel()
                     val p = player
                     val duration = if (p != null && p.duration > 0) p.duration else _playbackState.value.currentTrack?.durationMs ?: 0L
                     _playbackState.update {
@@ -1010,9 +1050,11 @@ class PlaybackManager private constructor(private val context: Context) {
                     checkAndTriggerAutoplayIfNeeded()
                 }
                 Player.STATE_ENDED -> {
+                    stallWatchdog?.cancel()
                     handleTrackEnded()
                 }
                 Player.STATE_IDLE -> {
+                    stallWatchdog?.cancel()
                     _playbackState.update { it.copy(isLoading = false, isBuffering = false) }
                 }
             }
@@ -1020,7 +1062,10 @@ class PlaybackManager private constructor(private val context: Context) {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             // Any pause (button, call, unplugged headphones, sleep) also silences a fading tail.
-            if (!playWhenReady) cancelCrossfade()
+            if (!playWhenReady) {
+                cancelCrossfade()
+                stallWatchdog?.cancel()
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -1913,7 +1958,10 @@ class PlaybackManager private constructor(private val context: Context) {
                 )
 
                 // 0. Check local fast-path (yt-dlp downloaded tracks on device storage)
-                val isDirectLocal = !pinnedToStream && !track.streamUrl.isNullOrBlank() && (
+                // A downloaded file that has since disappeared is not local any more.
+                val localFileGone = isMissingLocalFile(track.streamUrl)
+                if (localFileGone) Log.w(TAG, "Local file for '${track.title}' is gone (${track.streamUrl}): streaming it instead")
+                val isDirectLocal = !pinnedToStream && !localFileGone && !track.streamUrl.isNullOrBlank() && (
                     track.provider.equals("Local", ignoreCase = true) ||
                     track.streamUrl.startsWith("/") ||
                     track.streamUrl.startsWith("file://") ||
@@ -1926,8 +1974,9 @@ class PlaybackManager private constructor(private val context: Context) {
                 val downloadedPath = if (isDirectLocal || pinnedToStream) null else DownloadManager.localPathFor(track.id)
                 val localTrackMatch = if (!isDirectLocal && !pinnedToStream && downloadedPath == null) {
                     musicRepository.findLocalTrack(track.title, track.artist)
+                        ?.takeUnless { isMissingLocalFile(it.streamUrl) }
                 } else null
-                val rememberedStreamUrl = track.streamUrl.takeUnless { pinnedToStream && isLocalStreamUrl(it) }
+                val rememberedStreamUrl = track.streamUrl.takeUnless { (pinnedToStream && isLocalStreamUrl(it)) || isMissingLocalFile(it) }
 
                 val localAudioPath = when {
                     isDirectLocal -> track.streamUrl
@@ -1958,7 +2007,7 @@ class PlaybackManager private constructor(private val context: Context) {
                     // Check if queue track was updated by prefetch job
                     val currentInQueue = _playbackState.value.queue.find { it.id == track.id }
                     val currentUrl = currentInQueue?.streamUrl
-                        ?.takeUnless { pinnedToStream && isLocalStreamUrl(it) }
+                        ?.takeUnless { (pinnedToStream && isLocalStreamUrl(it)) || isMissingLocalFile(it) }
                     val isCurrPreview = isPreviewUrl(currentUrl) ||
                             currentInQueue?.provider.equals("Deezer", ignoreCase = true)
 
@@ -2259,7 +2308,8 @@ class PlaybackManager private constructor(private val context: Context) {
                         .map { it to musicRepository.playCountOf(it.id) },
                     topPlayedArtists = musicRepository.topPlayedArtists(10),
                     dislikedTrackIds = musicRepository.dislikedTrackIds.value,
-                    dislikedArtists = musicRepository.dislikedArtists.value
+                    dislikedArtists = musicRepository.dislikedArtists.value,
+                    playStats = musicRepository.playStats.value
                 )
 
                 // The DJ keeps its own rules on what may come back (a favourite, on purpose): only what is queued is off.
@@ -2515,6 +2565,54 @@ class PlaybackManager private constructor(private val context: Context) {
             }
             activePrefetchJobs[nextTrack.id] = job
         }
+    }
+
+    // ==========================================
+    // Stall watchdog
+    // ==========================================
+
+    private var stallWatchdog: Job? = null
+
+    /** The song already moved off Monochrome once: a second stall is left to the player. */
+    private var stallFallbackTrackId: String? = null
+
+    /**
+     * Monochrome sometimes finds a song and then sends it slower than it plays: the precached first
+     * seconds play, then the player waits for data forever without any error (seen on "DOPAMINE
+     * HIT", frozen at 0:20). When a Monochrome stream has been buffering for [STALL_FALLBACK_MS]
+     * while it should play, the same song continues from YouTube Music at the same second, and
+     * Monochrome is left out for a while.
+     */
+    private fun armStallWatchdog() {
+        stallWatchdog?.cancel()
+        val p = player ?: return
+        if (externalSpeaker != null || partyGuestMode || !p.playWhenReady) return
+        val track = _playbackState.value.currentTrack ?: return
+        if (stallFallbackTrackId == track.id) return
+        val request = playRequestCounter.get()
+        stallWatchdog = managerScope.launch {
+            delay(STALL_FALLBACK_MS)
+            val now = player ?: return@launch
+            if (now.playbackState != Player.STATE_BUFFERING || !now.playWhenReady) return@launch
+            if (request != playRequestCounter.get() || _playbackState.value.currentTrack?.id != track.id) return@launch
+            if (!streamingFromMonochrome(now) || !NetworkMonitor.isOnline.value) return@launch
+            stallFallbackTrackId = track.id
+            val at = now.currentPosition.coerceAtLeast(0L)
+            Log.w(TAG, "Monochrome stalled for ${STALL_FALLBACK_MS}ms on '${track.title}' at ${at}ms: continuing from YouTube Music")
+            streamResolver.pauseMonochrome("stream stalled on '${track.title}'")
+            executeStreamResolutionAndPlay(
+                track,
+                forceRefresh = true,
+                resumePositionMs = at,
+                forceSource = PlaybackSource.YOUTUBE_MUSIC
+            )
+        }
+    }
+
+    private fun streamingFromMonochrome(p: Player): Boolean {
+        if (_playbackState.value.streamProvider?.contains("Monochrome", ignoreCase = true) == true) return true
+        val host = runCatching { p.currentMediaItem?.localConfiguration?.uri?.host }.getOrNull() ?: return false
+        return host.contains("monochrome", ignoreCase = true)
     }
 
     private fun handlePlaybackError(error: PlaybackException) {

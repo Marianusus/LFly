@@ -41,6 +41,29 @@ internal fun normalizeArtistNameForKey(name: String): String =
         .trim('_')
         .ifBlank { "unknown" }
 
+/**
+ * One thing YouTube Music shows on a card: a song, an artist, an album or a playlist. The search's
+ * top result and the home shelves are made of these.
+ */
+sealed interface YouTubeItem {
+    data class Song(val track: Track) : YouTubeItem
+    data class ArtistItem(val artist: YouTubeArtist) : YouTubeItem
+    data class AlbumItem(val album: YouTubeAlbum) : YouTubeItem
+    data class PlaylistItem(val playlist: YouTubePlaylist) : YouTubeItem
+}
+
+/** A shelf of YouTube Music's home ("Mix brani", "Nuove uscite"…), in YouTube's order. */
+data class HomeShelfYt(val title: String, val strapline: String?, val items: List<YouTubeItem>) {
+    /** A shelf of song rows ("Scelte rapide"), shown as pages of four rows. */
+    val isSongList: Boolean get() = items.isNotEmpty() && items.all { it is YouTubeItem.Song }
+}
+
+/** A mood chip of the home ("Relax", "Energia pura"…): the home again, filtered by [params]. */
+data class HomeMood(val title: String, val params: String)
+
+/** YouTube Music's home: its shelves and its mood chips. */
+data class HomeFeed(val shelves: List<HomeShelfYt>, val moods: List<HomeMood>)
+
 /** A YouTube Music artist result/entity. */
 data class YouTubeArtist(
     val browseId: String?,

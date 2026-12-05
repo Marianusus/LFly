@@ -1,0 +1,87 @@
+# LFly for the desktop drawn by GPUI (desktop/native): builds Linux (also as an AppImage), Windows
+# (also as a setup .exe) and macOS (Apple Silicon, as LFly.app in a .dmg) and keeps them as artifacts. Runs by hand, or on pushes that
+# touch the native app.
+name: Native desktop
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "desktop/native/**"
+      - "desktop/crates/**"
+      - ".github/workflows/native.yml"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            bin: |
+              desktop/native/target/release/lfly
+              desktop/native/target/release/lfly-web
+              desktop/native/target/release/appimage/*.AppImage
+          - os: windows-latest
+            bin: |
+              desktop/native/target/release/lfly.exe
+              desktop/native/target/release/lfly-web.exe
+              desktop/native/target/release/windows/*-setup.exe
+          - os: macos-latest
+            bin: desktop/native/target/release/macos/*.dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Linux libraries
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev \
+            libfreetype-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libzstd-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/native
+      - name: Build
+        working-directory: desktop/native
+        # macOS: ONNX Runtime's prebuilt library targets macOS 13.4, so the app does too.
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.4"
+        # bash everywhere: on Windows PowerShell went on after a failed build and the job passed
+        # with lfly.exe missing.
+        shell: bash
+        run: |
+          set -e
+          cargo build --release --locked
+          cargo build --release --locked -p lfly-web
+      - name: LFly.app and the .dmg
+        if: runner.os == 'macOS'
+        working-directory: desktop/native
+        run: tools/macos-bundle.sh
+      - name: The AppImage
+        if: runner.os == 'Linux'
+        working-directory: desktop/native
+        run: |
+          set -e
+          curl -sSL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          APPIMAGETOOL="$RUNNER_TEMP/appimagetool" tools/linux-appimage.sh
+      - name: The setup .exe
+        if: runner.os == 'Windows'
+        working-directory: desktop/native
+        shell: bash
+        run: |
+          set -e
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p target/release/windows
+          MAKENSIS="/c/Program Files (x86)/NSIS/makensis.exe"
+          if [ ! -x "$MAKENSIS" ]; then choco install nsis -y --no-progress; fi
+          "$MAKENSIS" -DVERSION="$VERSION" tools/windows-installer.nsi
+      - name: Keep the binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: lfly-native-${{ matrix.os }}
+          path: ${{ matrix.bin }}
+          if-no-files-found: error

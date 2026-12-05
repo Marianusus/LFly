@@ -56,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -171,6 +172,8 @@ fun LibraryScreen(
     downloadedTracks: List<Track> = emptyList(),
     savedMixes: List<Mix> = emptyList(),
     onMixClick: (Mix) -> Unit = {},
+    /** The account button: opens Settings, which are no longer a tab of the bar. */
+    onOpenAccount: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -289,6 +292,37 @@ fun LibraryScreen(
                                 modifier = Modifier.size(24.dp)
                             )
                         }
+
+                        if (onOpenAccount != null) {
+                            val accountContext = LocalContext.current
+                            val accounts by remember(accountContext) {
+                                org.sonora.android.auth.GoogleAccountStore.getInstance(accountContext).state
+                            }.collectAsState()
+                            val avatar = accounts.active?.avatarUrl
+                            IconButton(
+                                onClick = onOpenAccount,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(LocalBackgroundScheme.current.glassTint, CircleShape)
+                            ) {
+                                if (!avatar.isNullOrBlank()) {
+                                    coil.compose.AsyncImage(
+                                        model = avatar,
+                                        contentDescription = stringResource(R.string.home_account_content_description),
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                        modifier = Modifier.size(40.dp).clip(CircleShape)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Person,
+                                        contentDescription = stringResource(R.string.home_account_content_description),
+                                        tint = LocalBackgroundScheme.current.onBackground,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -343,8 +377,9 @@ fun LibraryScreen(
                         }
                     }
 
-                    // Offline-only collection: appears when the device has no validated internet.
-                    if (!isOnline) {
+                    // Downloads: always offline, and online once something is downloaded or imported
+                    // (TikTok audio, in-app downloads), so it can be found.
+                    if (!isOnline || downloadedTracks.isNotEmpty()) {
                         item {
                             LibraryCollectionRow(
                                 title = stringResource(LibraryCollection.DOWNLOADS.titleRes),

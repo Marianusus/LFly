@@ -77,7 +77,14 @@ private val YouTubeBrandRed = Color(0xFFFF0033)
 
 private enum class ImportSource {
     SPOTIFY,
-    YOUTUBE
+    YOUTUBE,
+    TIKTOK
+}
+
+private fun ImportSource.brand(): Color = when (this) {
+    ImportSource.SPOTIFY -> Color(0xFF1DB954)
+    ImportSource.YOUTUBE -> YouTubeBrandRed
+    ImportSource.TIKTOK -> TikTokPink
 }
 
 /**
@@ -110,8 +117,7 @@ fun ImportDialog(
                         modifier = Modifier
                             .size(36.dp)
                             .background(
-                                if (source == ImportSource.SPOTIFY) Color(0xFF1DB954).copy(alpha = 0.18f)
-                                else YouTubeBrandRed.copy(alpha = 0.18f),
+                                source.brand().copy(alpha = 0.18f),
                                 CircleShape
                             ),
                         contentAlignment = Alignment.Center
@@ -119,7 +125,7 @@ fun ImportDialog(
                         Icon(
                             imageVector = Icons.Default.Sync,
                             contentDescription = null,
-                            tint = if (source == ImportSource.SPOTIFY) Color(0xFF1DB954) else YouTubeBrandRed,
+                            tint = source.brand(),
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -142,11 +148,18 @@ fun ImportDialog(
 
                 val spotifySourceLabel = stringResource(R.string.import_source_spotify)
                 val youTubeSourceLabel = stringResource(R.string.import_source_youtube)
+                val tikTokSourceLabel = stringResource(R.string.import_source_tiktok)
                 SegmentedPills(
                     items = ImportSource.entries,
                     selected = source,
                     onSelect = { if (!busy) source = it },
-                    label = { if (it == ImportSource.SPOTIFY) spotifySourceLabel else youTubeSourceLabel },
+                    label = {
+                        when (it) {
+                            ImportSource.SPOTIFY -> spotifySourceLabel
+                            ImportSource.YOUTUBE -> youTubeSourceLabel
+                            ImportSource.TIKTOK -> tikTokSourceLabel
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -167,6 +180,11 @@ fun ImportDialog(
                     repository = repository,
                     onBusyChange = { busy = it },
                     onPlayPlaylist = onPlayPlaylist
+                )
+
+                ImportSource.TIKTOK -> TikTokImportBody(
+                    onBusyChange = { busy = it },
+                    onClose = onDismissRequest
                 )
             }
         },

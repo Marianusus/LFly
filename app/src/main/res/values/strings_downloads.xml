@@ -50,4 +50,9 @@
     <string name="offline_lyrics_remove_cancel">Annulla</string>
     <string name="offline_lyrics_empty_title">Nessun brano scaricato</string>
     <string name="offline_lyrics_empty_body">Scarica i brani dalla libreria per gestirne i testi offline.</string>
+    <string name="track_delete_from_phone">Elimina dal telefono</string>
+    <string name="track_delete_confirm_title">Eliminare il brano?</string>
+    <string name="track_delete_confirm_body">«%1$s» verrà cancellato da questo telefono. Un brano importato da TikTok andrà reimportato dal link.</string>
+    <string name="track_delete_confirm_action">Elimina</string>
+    <string name="track_delete_confirm_cancel">Annulla</string>
 </resources>

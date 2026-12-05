@@ -20,6 +20,8 @@ class CastOptionsProvider : OptionsProvider {
             )
             // Disconnecting closes the player on the TV too, instead of leaving it on the last song.
             .setStopReceiverApplicationWhenEndingSession(true)
+            // From the system output switcher, choosing the phone takes the music back from the TV.
+            .setRemoteToLocalEnabled(true)
             .build()
 
     override fun getAdditionalSessionProviders(context: Context): List<SessionProvider>? = null

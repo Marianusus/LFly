@@ -383,6 +383,16 @@ fun BitchordPlayerScreen(
                     onOpenParty = onOpenParty,
                     isPartyActive = isPartyActive
                 )
+                org.sonora.android.ui.components.rememberPlayingElsewhere()?.let { elsewhere ->
+                    Spacer(Modifier.height(12.dp))
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        org.sonora.android.ui.components.PlayingOnBar(
+                            elsewhere = elsewhere,
+                            playing = playbackState.isPlaying,
+                            onClick = openAudioOutput,
+                        )
+                    }
+                }
             }
         }
 
@@ -783,6 +793,7 @@ private fun BitCurrentLyric(
     val text = when {
         isLoading -> stringResource(R.string.lyrics_loading)
         active != null -> active
+        lines.isNotEmpty() -> "♪"
         else -> stringResource(R.string.lyrics_not_found)
     }
     Box(
@@ -1083,10 +1094,11 @@ private fun BitActionRow(
                             onClick = onToggleAutoplay
                         )
                     } else {
+                        val (listeningIcon, elsewhere) = org.sonora.android.ui.components.rememberListeningIcon()
                         BitPillSegment(
-                            icon = Icons.Default.Headphones,
+                            icon = listeningIcon,
                             description = stringResource(R.string.audio_output_title),
-                            highlighted = false,
+                            highlighted = elsewhere,
                             onClick = onOpenOutput
                         )
                         BitPillDivider()

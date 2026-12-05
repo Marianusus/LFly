@@ -762,7 +762,8 @@ class StreamResolverTest {
         override suspend fun resolveStream(
             title: String,
             artist: String,
-            preferredQuality: AudioQuality
+            preferredQuality: AudioQuality,
+            durationMs: Long?
         ): Result<StreamSource> {
             resolveCount++
             lastTitleQueried = title

@@ -101,4 +101,12 @@
     <string name="playlist_mixing_loop_8">Buclă de 8 bătăi</string>
     <string name="playlist_mixing_loop_16">Buclă de 16 bătăi</string>
     <string name="playlist_mixing_loop_halving">Buclă înjumătățită</string>
+    <string name="playlist_mixing_keys_match">Tonalități compatibile</string>
+    <string name="playlist_mixing_keys_clash">Tonalități îndepărtate</string>
+    <string name="playlist_mixing_preview">Previzualizare</string>
+    <string name="playlist_mixing_reading_whole">Citesc toată piesa, apoi poți muta mixul oriunde…</string>
+    <string name="playlist_mixing_bars_hint">Alege cât durează tranziția dintre cele două piese.</string>
+    <string name="playlist_mixing_preview_failed">Previzualizarea nu s-a încărcat: apasă play ca să reîncerci</string>
+    <string name="playlist_mixing_transition_parts">Tranziție</string>
+    <string name="playlist_mixing_dj_moves">Mișcări de DJ</string>
 </resources>

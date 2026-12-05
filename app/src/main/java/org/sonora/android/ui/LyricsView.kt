@@ -3,7 +3,6 @@ package org.sonora.android.ui
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -58,13 +57,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -72,9 +72,11 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -92,6 +94,7 @@ import coil.compose.AsyncImage
 import org.sonora.android.R
 import org.sonora.android.api.HighlightMode
 import org.sonora.android.api.LyricLine
+import org.sonora.android.api.WordTiming
 import org.sonora.android.api.Lyrics
 import org.sonora.android.api.LyricsTiming
 import org.sonora.android.api.Track
@@ -112,7 +115,7 @@ import android.os.Build
 import android.os.SystemClock
 import kotlin.math.abs
 
-private const val LYRICS_ANCHOR_FRACTION = 0.42f
+private const val LYRICS_ANCHOR_FRACTION = 0.33f
 private const val FOLLOW_RESUME_DELAY_MS = 3_000L
 
 @Composable
@@ -143,9 +146,8 @@ fun LyricsView(
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalBackgroundScheme.current
-    // Frame-rate live position: the player only reports every 250ms, which makes karaoke land
-    // late/jittery. Advance smoothly from the last authoritative sample.
-    val livePositionMs = rememberLivePositionMs(playbackState.positionMs, playbackState.isPlaying)
+    // Frame-rate live position (see LyricsClock). Kept as state: only the sung line reads it.
+    val livePosition = rememberLivePosition(playbackState.positionMs, playbackState.isPlaying)
 
     var languageDialogOpen by remember { mutableStateOf(false) }
     var sourceSheetOpen by remember { mutableStateOf(false) }
@@ -186,41 +188,8 @@ fun LyricsView(
                 onClick = {} // Intercept click gestures so they don't leak to player controls beneath
             )
     ) {
-        // With the Dynamic cover look the lyrics flow over the same moving artwork as the app; the
-        // scrim stays light enough to let it show and dark enough for the white lines.
-        val coverLook = org.sonora.android.ui.theme.LocalAppearanceMode.current ==
-            org.sonora.android.ui.theme.AppearanceMode.DYNAMIC_COVER
-        if (coverLook) {
-            org.sonora.android.ui.theme.DynamicCoverBackdrop(track?.artworkUrl, veil = false)
-        } else if (!track?.artworkUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = track.artworkUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(80.dp)
-            )
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    if (coverLook) {
-                        Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.40f),
-                            0.45f to Color.Black.copy(alpha = 0.52f),
-                            1f to Color.Black.copy(alpha = 0.74f)
-                        )
-                    } else {
-                        Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.58f),
-                            0.45f to Color.Black.copy(alpha = 0.72f),
-                            1f to Color.Black.copy(alpha = 0.88f)
-                        )
-                    }
-                )
-        )
+        // Spicy Lyrics' background: the cover turning slowly, saturated and darkened.
+        SpicyBackground(track?.artworkUrl, reduceMotion = LocalMotionPreferences.current.reduceMotion)
 
         Column(
             modifier = Modifier
@@ -334,7 +303,7 @@ fun LyricsView(
                     lyrics.hasSynced -> {
                         SyncedLyricsList(
                             lyrics = lyrics,
-                            positionMs = livePositionMs,
+                            position = livePosition,
                             durationMs = playbackState.durationMs,
                             highlightMode = highlightMode,
                             activeColor = activeLineColor,
@@ -398,34 +367,28 @@ fun LyricsView(
 // ──────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * A frame-rate playback position seeded from the player's 250ms samples. Without this the
- * karaoke highlight lands up to 250ms late and visibly steps.
+ * The words [SpicyLine] fills one by one: only when the source really has word timings, otherwise
+ * the line sweeps as a whole. HighlightMode.WORD still estimates the words.
  */
-@Composable
-private fun rememberLivePositionMs(authoritativeMs: Long, isPlaying: Boolean): Long {
-    var anchorPos by remember { mutableLongStateOf(authoritativeMs) }
-    var anchorAt by remember { mutableLongStateOf(System.nanoTime()) }
-    var live by remember { mutableLongStateOf(authoritativeMs) }
+internal fun spicyWords(line: LyricLine, timed: List<WordTiming>, highlightMode: HighlightMode): List<WordTiming> {
+    val useWords = when (highlightMode) {
+        HighlightMode.WORD -> true
+        HighlightMode.AUTO -> !line.wordTimings.isNullOrEmpty()
+        HighlightMode.LINE -> false
+    }
+    return if (useWords && timed.size == LyricsTiming.splitWords(line.text).size) timed else emptyList()
+}
 
-    LaunchedEffect(authoritativeMs) {
-        anchorPos = authoritativeMs
-        anchorAt = System.nanoTime()
-        live = authoritativeMs
-    }
-    LaunchedEffect(isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
-        while (true) {
-            withFrameNanos { }
-            live = anchorPos + (System.nanoTime() - anchorAt) / 1_000_000L
-        }
-    }
-    return live
+/** The pause's dots, reading the clock in their own scope. */
+@Composable
+private fun LiveInterlude(startMs: Long, endMs: Long, position: () -> Long, active: Boolean, reduceMotion: Boolean) {
+    SpicyInterlude(startMs, endMs, position(), active, reduceMotion)
 }
 
 @Composable
 private fun SyncedLyricsList(
     lyrics: Lyrics,
-    positionMs: Long,
+    position: State<Long>,
     durationMs: Long,
     highlightMode: HighlightMode,
     activeColor: Color,
@@ -435,7 +398,8 @@ private fun SyncedLyricsList(
     onSeekTo: (Long) -> Unit
 ) {
     val lines = lyrics.lines
-    val activeIndex = remember(positionMs, lines) { activeLineIndex(lines, positionMs) }
+    // Changes once a line, not once a frame.
+    val activeIndex by remember(lines) { derivedStateOf { activeLineIndex(lines, position.value) } }
     val listState = rememberLazyListState()
 
     // Pause auto-follow while the user is dragging (and briefly after) so the scroll
@@ -479,65 +443,54 @@ private fun SyncedLyricsList(
             val desiredTop = viewportStart + viewport * LYRICS_ANCHOR_FRACTION - item.size / 2f
             val delta = item.offset - desiredTop
             if (abs(delta) > 2f) {
-                listState.animateScrollBy(delta, animationSpec = tween(durationMillis = 220))
+                listState.animateScrollBy(delta, animationSpec = tween(900, easing = Spicy.Smooth))
             }
         }
     }
 
+    val motion = LocalMotionPreferences.current
+    val introMs = lines.firstOrNull()?.timeMs ?: 0L
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().spicyFadeEdges(),
             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 180.dp),
-            verticalArrangement = Arrangement.spacedBy(26.dp)
+            verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
+            // The intro: dots until the first line, when it comes after a few seconds.
+            if (introMs > 3_000L) {
+                item(key = "intro") {
+                    val intro = activeIndex < 0
+                    SpicyInterlude(0L, introMs, if (intro) position.value else 0L, active = intro, reduceMotion = motion.reduceMotion)
+                }
+            }
             itemsIndexed(lines, key = { index, line -> "$index-${line.timeMs}" }) { index, line ->
                 val isActive = index == activeIndex
                 val isPast = index < activeIndex
                 val nextLineStartMs = lines.getOrNull(index + 1)?.timeMs
-
-                val alpha by animateFloatAsState(
-                    targetValue = when {
-                        isActive -> 1f
-                        isPast -> 0.60f
-                        else -> 0.46f
-                    },
-                    animationSpec = tween(durationMillis = 220),
-                    label = "lyricsAlpha"
-                )
-                val scale by animateFloatAsState(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 260),
-                    label = "lyricsScale"
-                )
-                val lineColor by animateColorAsState(
-                    targetValue = when {
-                        isActive -> activeColor
-                        isPast -> pastColor
-                        else -> futureColor
-                    },
-                    animationSpec = tween(durationMillis = 220),
-                    label = "lyricsColor"
-                )
-
-                val glowShadow = if (isActive) {
-                    Shadow(
-                        color = Color.White.copy(alpha = 0.50f),
-                        offset = Offset.Zero,
-                        blurRadius = 22f
-                    )
-                } else null
-                val distance = abs(index - activeIndex)
-                val blurRadius = if (!isActive && Build.VERSION.SDK_INT >= 31) {
-                    (1.2f + distance * 0.65f).coerceAtMost(5f).dp
-                } else {
-                    0.dp
+                // Only the sung line, and the one before it while its last word settles, follow the
+                // clock; the rest stay still and are not redrawn each frame. The clock is read while
+                // drawing, so this item is not composed again on every frame.
+                val follows = isActive || index == activeIndex - 1
+                val positionOf: () -> Long = if (follows) ({ position.value }) else ({ Long.MAX_VALUE })
+                val state = when {
+                    isActive -> SpicyState.Active
+                    isPast -> SpicyState.Sung
+                    else -> SpicyState.NotSung
                 }
+                // The line stays opaque; its words carry the tones (Spicy.LIT, Spicy.PAST, Spicy.DIM).
+                val distance = if (activeIndex < 0) index + 1 else abs(index - activeIndex)
+                val blurTarget = if (Build.VERSION.SDK_INT >= 31) Spicy.blur(distance) else 0.dp
+                val blurRadius = androidx.compose.animation.core.animateDpAsState(
+                    targetValue = blurTarget,
+                    animationSpec = tween(durationMillis = Spicy.LINE_MS, easing = Spicy.Smooth),
+                    label = "lyricsBlur"
+                )
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        // No clip: it would cut the blur of the lines around the sung one.
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -548,72 +501,53 @@ private fun SyncedLyricsList(
                             onSeekTo(line.timeMs.coerceIn(0L, lastSafe))
                         }
                         .padding(vertical = 2.dp)
+                        // The blur is read while drawing: a line change moves every line's blur at
+                        // once, and that must not compose every line every frame.
                         .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            transformOrigin = TransformOrigin(0.5f, 0.5f)
+                            val radius = blurRadius.value.toPx()
+                            renderEffect = if (radius >= 0.5f) BlurEffect(radius, radius, TileMode.Decal) else null
                         }
                 ) {
-                    val activeStyle = MaterialTheme.typography.headlineSmall.copy(
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 30.sp,
-                        lineHeight = 40.sp,
-                        shadow = glowShadow
-                    )
-                    val idleStyle = MaterialTheme.typography.titleMedium.copy(
+                    if (line.text.isBlank()) {
+                        // An instrumental pause: Spicy's breathing dots.
+                        LiveInterlude(
+                            startMs = line.timeMs,
+                            endMs = nextLineStartMs ?: (line.timeMs + 4_000L),
+                            position = positionOf,
+                            active = isActive,
+                            reduceMotion = motion.reduceMotion
+                        )
+                        return@Column
+                    }
+                    val lineStyle = MaterialTheme.typography.headlineSmall.copy(
                         fontWeight = FontWeight.Bold,
                         fontSize = 30.sp,
                         lineHeight = 40.sp
                     )
-
-                    // Karaoke only when the source really has word timings (like Sonora);
-                    // otherwise a line-only sheet is highlighted line-level instead of a
-                    // fabricated per-word sweep. HighlightMode.WORD still forces estimation.
-                    val hasRealWords = !line.wordTimings.isNullOrEmpty()
-                    val useKaraoke = when (highlightMode) {
-                        HighlightMode.WORD -> true
-                        HighlightMode.AUTO -> hasRealWords
-                        HighlightMode.LINE -> false
-                    }
-                    if (isActive && useKaraoke) {
-                        WordHighlightedLine(
-                            line = line,
-                            nextLineStartMs = nextLineStartMs,
-                            positionMs = positionMs,
-                            baseColor = lineColor,
-                            accentColor = activeColor,
-                            accentStyle = activeStyle,
-                            modifier = Modifier
-                                .alpha(alpha)
-                                .blur(blurRadius)
-                        )
-                    } else {
-                        Text(
-                            text = line.text,
-                            style = if (isActive) activeStyle else idleStyle,
-                            color = lineColor,
-                            modifier = Modifier
-                                .alpha(alpha)
-                                .blur(blurRadius),
-                            textAlign = TextAlign.Start
-                        )
-                    }
+                    val timed = remember(line, nextLineStartMs) { LyricsTiming.wordTimingsForLine(line, nextLineStartMs) }
+                    val words = remember(timed, highlightMode) { spicyWords(line, timed, highlightMode) }
+                    SpicyLine(
+                        text = line.text,
+                        words = words,
+                        lineStartMs = line.timeMs,
+                        lineEndMs = timed.lastOrNull()?.endMs ?: (nextLineStartMs ?: (line.timeMs + 4_000L)),
+                        position = positionOf,
+                        state = state,
+                        style = lineStyle,
+                        reduceMotion = motion.reduceMotion,
+                    )
 
                     val background = line.background?.takeIf { it.isNotBlank() }
                     if (background != null) {
                         Text(
                             text = background,
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 16.sp,
-                                lineHeight = 24.sp,
-                                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 20.sp,
+                                lineHeight = 28.sp
                             ),
-                            color = lineColor.copy(alpha = 0.58f),
-                            modifier = Modifier
-                                .alpha(alpha)
-                                .padding(top = 2.dp)
-                                .blur(blurRadius),
+                            color = Color.White.copy(alpha = if (isActive) 0.6f else Spicy.DIM),
+                            modifier = Modifier.padding(top = 4.dp),
                             textAlign = TextAlign.Start
                         )
                     }
@@ -627,10 +561,8 @@ private fun SyncedLyricsList(
                                 fontSize = 15.sp,
                                 lineHeight = 22.sp
                             ),
-                            color = lineColor.copy(alpha = 0.65f),
-                            modifier = Modifier
-                                .alpha(alpha)
-                                .padding(top = 3.dp),
+                            color = Color.White.copy(alpha = 0.65f),
+                            modifier = Modifier.padding(top = 3.dp),
                             textAlign = TextAlign.Start
                         )
                     }
@@ -639,148 +571,6 @@ private fun SyncedLyricsList(
         }
 
     }
-}
-
-private enum class WordState { Sung, Active, Future }
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun WordHighlightedLine(
-    line: LyricLine,
-    nextLineStartMs: Long?,
-    positionMs: Long,
-    baseColor: Color,
-    accentColor: Color,
-    accentStyle: TextStyle,
-    modifier: Modifier = Modifier
-) {
-    val words = remember(line, nextLineStartMs) {
-        LyricsTiming.wordTimingsForLine(line, nextLineStartMs)
-    }
-    val tokens = remember(line.text) { LyricsTiming.splitWords(line.text) }
-
-    if (words.isEmpty() || tokens.size != words.size) {
-        Text(
-            text = line.text,
-            style = accentStyle,
-            color = baseColor,
-            modifier = modifier,
-            textAlign = TextAlign.Start
-        )
-        return
-    }
-
-    val activeWord = remember(positionMs, words) { LyricsTiming.activeWordIndex(words, positionMs) }
-    val motion = LocalMotionPreferences.current
-    val shineTransition = rememberInfiniteTransition(label = "karaokeShine")
-    val shine by shineTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1100, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "karaokeShineOffset"
-    )
-
-    // Each word is its own composable so its colour/scale can animate smoothly instead of
-    // snapping frame-to-frame. FlowRow keeps the natural word wrapping.
-    FlowRow(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.Center
-    ) {
-        tokens.forEachIndexed { index, token ->
-            val state = when {
-                index < activeWord -> WordState.Sung
-                index == activeWord -> WordState.Active
-                else -> WordState.Future
-            }
-            KaraokeWord(
-                text = token,
-                state = state,
-                baseColor = baseColor,
-                accentColor = accentColor,
-                style = accentStyle,
-                animationMs = motion.standardMs,
-                reduceMotion = motion.reduceMotion,
-                shine = if (motion.reduceMotion) 0.5f else shine
-            )
-        }
-    }
-}
-
-@Composable
-private fun KaraokeWord(
-    text: String,
-    state: WordState,
-    baseColor: Color,
-    accentColor: Color,
-    style: TextStyle,
-    animationMs: Int,
-    reduceMotion: Boolean,
-    shine: Float
-) {
-    val targetColor = when (state) {
-        WordState.Sung -> baseColor
-        WordState.Active -> accentColor
-        WordState.Future -> baseColor.copy(alpha = 0.42f)
-    }
-    // Sung words crossfade to full brightness; the active word lights up in the accent colour.
-    val color by animateColorAsState(
-        targetValue = targetColor,
-        animationSpec = tween(durationMillis = animationMs),
-        label = "karaokeWordColor"
-    )
-
-    // Apple Music-like word bloom: the active word lifts and glows softly, then settles
-    // back as the next one takes over. Honours the reduce-motion preference.
-    val pop by animateFloatAsState(
-        targetValue = if (state == WordState.Active) 1f else 0f,
-        animationSpec = if (reduceMotion) tween(0) else spring(
-            dampingRatio = 0.46f,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "karaokeWordPop"
-    )
-    val scale = 1f + pop * 0.13f
-    val lift = with(LocalDensity.current) { (-pop * 2f).dp.toPx() }
-    val glow = if (pop > 0.01f) {
-        Shadow(
-            color = Color.White.copy(alpha = 0.70f * pop),
-            offset = Offset.Zero,
-            blurRadius = 26f * pop
-        )
-    } else {
-        null
-    }
-    val sheen = if (state == WordState.Active) {
-        Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.86f),
-                Color.White,
-                Color.White.copy(alpha = 0.86f)
-            ),
-            start = Offset(shine * 260f - 130f, 0f),
-            end = Offset(shine * 260f + 130f, 0f)
-        )
-    } else {
-        null
-    }
-
-    Text(
-        text = text,
-        style = style.copy(brush = sheen, shadow = glow),
-        color = color,
-        maxLines = 1,
-        softWrap = false,
-        modifier = Modifier.graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            translationY = lift
-            transformOrigin = TransformOrigin(0.5f, 0.5f)
-        }
-    )
 }
 
 // ──────────────────────────────────────────────────────────────────────────────────────────────

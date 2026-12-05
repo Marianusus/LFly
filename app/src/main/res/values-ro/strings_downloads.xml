@@ -50,4 +50,9 @@
     <string name="offline_lyrics_remove_cancel">Anulează</string>
     <string name="offline_lyrics_empty_title">Nicio piesă descărcată</string>
     <string name="offline_lyrics_empty_body">Descarcă piese din bibliotecă pentru a le gestiona versurile offline.</string>
+    <string name="track_delete_from_phone">Șterge de pe telefon</string>
+    <string name="track_delete_confirm_title">Ștergi piesa?</string>
+    <string name="track_delete_confirm_body">„%1$s” va fi ștearsă de pe acest telefon. O piesă importată din TikTok trebuie importată din nou din link.</string>
+    <string name="track_delete_confirm_action">Șterge</string>
+    <string name="track_delete_confirm_cancel">Anulează</string>
 </resources>

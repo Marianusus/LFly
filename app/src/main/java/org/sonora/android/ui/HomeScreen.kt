@@ -1,5 +1,28 @@
 package org.sonora.android.ui
 
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import org.sonora.android.api.HomeFeed
+import org.sonora.android.api.HomeMood
+import org.sonora.android.api.YouTubeAlbum
+import org.sonora.android.api.YouTubeArtist
+import org.sonora.android.api.YouTubePlaylist
+import org.sonora.android.ui.home.HomeMoodChips
+import org.sonora.android.ui.home.HomeLargeTitle
+import org.sonora.android.ui.home.HomeCompactTitle
+import org.sonora.android.ui.home.HomeMadeForYou
+import org.sonora.android.ui.home.HomeRecent
+import org.sonora.android.ui.home.HomeSectionHeader
+import org.sonora.android.ui.home.HomeSongList
+import org.sonora.android.ui.home.HomeTopPicks
+import org.sonora.android.ui.home.TopPick
+import org.sonora.android.api.YouTubeItem
+import org.sonora.android.auth.GoogleAccountStore
+import org.sonora.android.data.MIX_KIND_ON_REPEAT
+import org.sonora.android.data.songKey
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalContext
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -51,8 +74,6 @@ import org.sonora.android.data.Mix
 import org.sonora.android.data.Playlist
 import org.sonora.android.data.RankedPlaylist
 import org.sonora.android.data.RankedTrack
-import org.sonora.android.data.ShelfEntry
-import org.sonora.android.data.buildShelfEntries
 import org.sonora.android.playback.PlaybackState
 import org.sonora.android.playback.dj.DjState
 import org.sonora.android.ui.components.LocalBottomChromeInset
@@ -61,10 +82,6 @@ import org.sonora.android.ui.home.HomeCharts
 import org.sonora.android.ui.home.HomeChartsSkeleton
 import org.sonora.android.ui.home.HomeDimens
 import org.sonora.android.ui.home.HomeDj
-import org.sonora.android.ui.home.HomeHero
-import org.sonora.android.ui.home.HomeHeroSkeleton
-import org.sonora.android.ui.home.HomeRail
-import org.sonora.android.ui.home.HomeRailItem
 import org.sonora.android.ui.home.HomeRailSkeleton
 import org.sonora.android.ui.home.HomeShelf
 import org.sonora.android.ui.home.HomeShelfSkeleton
@@ -76,6 +93,7 @@ import org.sonora.android.ui.theme.LocalMotionPreferences
 import org.sonora.android.ui.theme.SonoraAmoledBlack
 import org.sonora.android.ui.theme.SonoraTheme
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     charts: List<Track>,
@@ -111,64 +129,71 @@ fun HomeScreen(
     onOpenQueue: () -> Unit = {},
     onTogglePlayPause: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
+    homeFeed: HomeFeed? = null,
+    homeMoods: List<HomeMood> = emptyList(),
+    homeMood: HomeMood? = null,
+    onSelectMood: (HomeMood?) -> Unit = {},
+    isRefreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
+    onYouTubeArtistClick: (YouTubeArtist) -> Unit = {},
+    onYouTubeAlbumClick: (YouTubeAlbum) -> Unit = {},
+    onYouTubePlaylistClick: (YouTubePlaylist) -> Unit = {},
+    onOpenAccount: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val scheme = LocalBackgroundScheme.current
     val motion = LocalMotionPreferences.current
-    val fontScale = LocalDensity.current.fontScale
-    val screenWidth = LocalConfiguration.current.screenWidthDp
-    val columns = homeShelfColumns(screenWidth, fontScale)
+    val context = LocalContext.current
+    val accounts by remember(context) { GoogleAccountStore.getInstance(context).state }.collectAsState()
+    val currentTrackId = playbackState.currentTrack?.id
+    val nothingPlaying = playbackState.currentTrack == null
 
-    val greetingRes = remember {
-        when (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) {
-            in 5..11 -> R.string.home_greeting_morning
-            in 12..17 -> R.string.home_greeting_afternoon
-            else -> R.string.home_greeting_evening
+    // Every song appears once on the page: "Recenti" first, then what is left for "Brani per te".
+    val recent = remember(recentlyPlayed) {
+        recentlyPlayed.filter { it.durationMs > 0 && !isDisliked(it.id) }.distinctBy { songKey(it) }.take(RECENT_MAX)
+    }
+    val ytShelves = homeFeed?.shelves.orEmpty()
+    val ytCollections = remember(homeFeed) {
+        ytShelves.flatMap { shelf ->
+            shelf.items.filter { it is YouTubeItem.PlaylistItem || it is YouTubeItem.AlbumItem }
+        }.distinctBy { TopPick.YtPick(it).key }
+    }
+    val onRepeat = mixes.firstOrNull { it.kind == MIX_KIND_ON_REPEAT && it.displayTrackCount > 0 }
+    val picks = remember(onRepeat, ytCollections, mixes, homeMood) {
+        buildList<TopPick> {
+            if (homeMood != null) {
+                // A mood fills the carousel with what YouTube Music has for it.
+                ytCollections.take(TOP_PICKS_MOOD).forEach { add(TopPick.YtPick(it)) }
+            } else {
+                onRepeat?.let { add(TopPick.MixPick(it)) }
+                ytCollections.take(TOP_PICKS_YT).forEach { add(TopPick.YtPick(it)) }
+                if (size < TOP_PICKS_MIN) {
+                    mixes.filter { it != onRepeat && it.displayTrackCount > 0 }
+                        .take(TOP_PICKS_MIN - size)
+                        .forEach { add(TopPick.MixPick(it)) }
+                }
+            }
         }
     }
-    val greeting = stringResource(greetingRes)
-    val tagline = stringResource(R.string.home_tagline)
-
-    val validCharts = remember(charts) { charts.filter { it.durationMs > 0 } }
-    val shelfEntries = remember(topTracks, topPlaylists) {
-        buildShelfEntries(topTracks, topPlaylists, limit = 18)
+    val pickedMixIds = picks.mapNotNull { (it as? TopPick.MixPick)?.mix?.id }.toSet()
+    val madeForYou = remember(mixes, pickedMixIds) {
+        mixes.filter { it.id !in pickedMixIds && it.displayTrackCount > 0 }
     }
-    val fallbackShelfTracks = remember(recentlyPlayed, validCharts) {
-        if (recentlyPlayed.isNotEmpty()) {
-            recentlyPlayed.filter { it.durationMs > 0 && !isDisliked(it.id) }.distinctBy { it.id }.take(18)
-        } else {
-            validCharts.take(18)
+    val songsForYou = remember(recommendedTracks, recent, homeFeed) {
+        val seen = recent.map { songKey(it) }.toHashSet()
+        val fromTaste = recommendedTracks.filter { it.durationMs > 0 && !isDisliked(it.id) }
+        // A new listener has no taste yet: YouTube Music's own song list stands in.
+        val source = fromTaste.ifEmpty {
+            ytShelves.firstOrNull { it.isSongList }?.items.orEmpty().mapNotNull { (it as? YouTubeItem.Song)?.track }
         }
-    }
-    val hasPersonalShelf = shelfEntries.isNotEmpty()
-    val shelfItems: List<ShelfEntry> = remember(shelfEntries, fallbackShelfTracks, hasPersonalShelf) {
-        if (hasPersonalShelf) shelfEntries else fallbackShelfTracks.map { ShelfEntry.TrackEntry(it, 0) }
-    }
-    val validRecommendations = remember(recommendedTracks) {
-        recommendedTracks.filter { it.durationMs > 0 && !isDisliked(it.id) }
-    }
-    val lastPlayedTrack = remember(recentlyPlayed) {
-        recentlyPlayed.firstOrNull { it.durationMs > 0 }
-    }
-    val heroFallback = lastPlayedTrack ?: validCharts.firstOrNull()
-    val heroFallbackLabel = stringResource(
-        if (lastPlayedTrack != null) R.string.home_resume_label else R.string.home_discover_label
-    )
-    val showHero = playbackState.currentTrack == null && heroFallback != null
-    val railItems = remember(mixes, validRecommendations) {
-        buildList<HomeRailItem> {
-            mixes.forEach { add(HomeRailItem.MixItem(it)) }
-            validRecommendations.forEach { add(HomeRailItem.TrackItem(it)) }
-        }.take(16)
+        source.filter { seen.add(songKey(it)) }.take(SONGS_FOR_YOU_MAX)
     }
     val showCharts = countryTrendingTracks.isNotEmpty() || countryTopTracks.isNotEmpty() ||
         isLoadingCountryTrending || isLoadingCountryTopTracks
-    val isLoadingInitial = playbackState.currentTrack == null && !showHero &&
-        (isLoadingCharts || isLoadingRecommendations) &&
-        shelfItems.isEmpty() && railItems.isEmpty()
-    val hasAnyContent = playbackState.currentTrack != null || showHero ||
-        shelfItems.isNotEmpty() || railItems.isNotEmpty() || showCharts
-    val currentTrackId = playbackState.currentTrack?.id
+    val isLoadingInitial = picks.isEmpty() && recent.isEmpty() && songsForYou.isEmpty() &&
+        (isLoadingCharts || isLoadingRecommendations)
+    val hasAnyContent = picks.isNotEmpty() || recent.isNotEmpty() || madeForYou.isNotEmpty() ||
+        songsForYou.isNotEmpty() || showCharts
+    val moodLabel = homeMood?.title
 
     val listState = rememberLazyListState()
     val rawCollapse by remember {
@@ -187,7 +212,11 @@ fun HomeScreen(
         modifier = modifier.fillMaxSize(),
         color = if (SonoraTheme.colors.isLiquidGlass) Color.Transparent else SonoraAmoledBlack
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize()
+        ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -197,78 +226,90 @@ fun HomeScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(HomeDimens.SectionGap)
             ) {
-                item(key = "home_header") {
-                    Column {
-                        HomeHeader(
-                            greeting = greeting,
-                            tagline = tagline,
-                            collapse = collapse
-                        )
-                        AnimatedVisibility(
-                            visible = showHero,
-                            enter = expandVertically(expandFrom = Alignment.Top) +
-                                fadeIn(animationSpec = motion.tween(durationMs = 220)),
-                            exit = shrinkVertically(shrinkTowards = Alignment.Top) +
-                                fadeOut(animationSpec = motion.tween(durationMs = 160))
-                        ) {
-                            Column {
-                                Spacer(modifier = Modifier.height(16.dp))
-                                HomeHero(
-                                    playbackState = PlaybackState(),
-                                    fallbackTrack = heroFallback,
-                                    fallbackLabel = heroFallbackLabel,
-                                    onOpenPlayer = onOpenPlayer,
-                                    onPlayTrack = onTrackClick,
-                                    onTogglePlayPause = onTogglePlayPause,
-                                    onOpenQueue = onOpenQueue
-                                )
-                            }
-                        }
-                        if (!showHero && isLoadingInitial) {
-                            Spacer(modifier = Modifier.height(16.dp))
-                            HomeHeroSkeleton()
-                        }
-                    }
+                item(key = "home_title") {
+                    HomeLargeTitle(
+                        collapse = collapse,
+                        avatarUrl = accounts.active?.avatarUrl,
+                        onAccountClick = onOpenAccount
+                    )
                 }
 
-                if (shelfItems.isNotEmpty()) {
-                    item(key = "home_shelf") {
-                        HomeShelf(
-                            entries = shelfItems,
-                            title = stringResource(
-                                if (hasPersonalShelf) R.string.home_shelf_title
-                                else R.string.home_quick_picks_title
-                            ),
-                            subtitle = null,
-                            columns = columns,
-                            currentTrackId = currentTrackId,
-                            isPlaying = playbackState.isPlaying,
-                            onTrackClick = onTrackClick,
-                            onPlaylistClick = onPlaylistClick
-                        )
+                if (picks.isNotEmpty() || homeMoods.isNotEmpty()) {
+                    item(key = "home_top_picks") {
+                        Column {
+                            HomeSectionHeader(title = stringResource(R.string.home_top_picks_title), subtitle = null)
+                            if (homeMoods.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                HomeMoodChips(moods = homeMoods, selected = homeMood, onSelect = onSelectMood)
+                            }
+                            Spacer(modifier = Modifier.height(HomeDimens.HeaderGap))
+                            HomeTopPicks(
+                                picks = picks,
+                                moodLabel = moodLabel,
+                                onOpen = { pick ->
+                                    when (pick) {
+                                        is TopPick.MixPick -> onMixClick(pick.mix)
+                                        is TopPick.YtPick -> when (val item = pick.item) {
+                                            is YouTubeItem.AlbumItem -> onYouTubeAlbumClick(item.album)
+                                            is YouTubeItem.PlaylistItem -> onYouTubePlaylistClick(item.playlist)
+                                            is YouTubeItem.ArtistItem -> onYouTubeArtistClick(item.artist)
+                                            is YouTubeItem.Song -> onTrackClick(item.track)
+                                        }
+                                    }
+                                }
+                            )
+                        }
                     }
                 } else if (isLoadingInitial) {
-                    item(key = "home_shelf_skeleton") { HomeShelfSkeleton(columns = columns) }
+                    item(key = "home_top_picks_skeleton") { HomeRailSkeleton() }
                 }
 
-                if (railItems.isNotEmpty()) {
-                    item(key = "home_rail") {
-                        HomeRail(
-                            items = railItems,
-                            currentTrackId = currentTrackId,
-                            isPlaying = playbackState.isPlaying,
-                            onTrackClick = onTrackClick,
-                            onMixClick = onMixClick,
-                            onMixSaveToggle = onMixSaveToggle
-                        )
+                if (recent.isNotEmpty()) {
+                    item(key = "home_recent") {
+                        Column {
+                            HomeSectionHeader(title = stringResource(R.string.home_recent_title), subtitle = null)
+                            Spacer(modifier = Modifier.height(HomeDimens.HeaderGap))
+                            HomeRecent(
+                                tracks = recent,
+                                showResume = nothingPlaying,
+                                currentTrackId = currentTrackId,
+                                isPlaying = playbackState.isPlaying,
+                                onTrackClick = onTrackClick
+                            )
+                        }
                     }
-                } else if (isLoadingRecommendations) {
-                    item(key = "home_rail_skeleton") { HomeRailSkeleton() }
                 }
 
-                // Under "For you": the DJ is the next step from picks to a whole session.
+                if (madeForYou.isNotEmpty()) {
+                    item(key = "home_made_for_you") {
+                        Column {
+                            HomeSectionHeader(title = stringResource(R.string.home_made_for_you_title), subtitle = null)
+                            Spacer(modifier = Modifier.height(HomeDimens.HeaderGap))
+                            HomeMadeForYou(mixes = madeForYou, onMixClick = onMixClick)
+                        }
+                    }
+                }
+
+                // The DJ keeps its wide card: its live line and the stop button need the room.
                 item(key = "home_dj") {
                     HomeDj(state = djState, onClick = onDjClick)
+                }
+
+                if (songsForYou.isNotEmpty()) {
+                    item(key = "home_songs_for_you") {
+                        Column {
+                            HomeSectionHeader(title = stringResource(R.string.home_songs_for_you_title), subtitle = null)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            HomeSongList(
+                                tracks = songsForYou,
+                                currentTrackId = currentTrackId,
+                                isPlaying = playbackState.isPlaying,
+                                onTrackClick = onTrackClick
+                            )
+                        }
+                    }
+                } else if (isLoadingRecommendations) {
+                    item(key = "home_songs_skeleton") { HomeChartsSkeleton() }
                 }
 
                 if (showCharts) {
@@ -284,8 +325,6 @@ fun HomeScreen(
                             onTrackClick = onTrackClick
                         )
                     }
-                } else if (isLoadingCountryTrending || isLoadingCountryTopTracks) {
-                    item(key = "home_charts_skeleton") { HomeChartsSkeleton() }
                 }
 
                 if (!hasAnyContent && !isLoadingInitial && !isLoadingRecommendations &&
@@ -296,58 +335,16 @@ fun HomeScreen(
                     }
                 }
             }
+            HomeCompactTitle(collapse = collapse, modifier = Modifier.align(Alignment.TopCenter))
         }
     }
 }
 
-@Composable
-private fun HomeHeader(
-    greeting: String,
-    tagline: String,
-    collapse: Float
-) {
-    val scheme = LocalBackgroundScheme.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                alpha = (1f - collapse * 1.15f).coerceIn(0f, 1f)
-                translationY = -collapse * 16f
-            }
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = HomeDimens.Gutter, end = HomeDimens.Gutter, top = 12.dp)
-        ) {
-            Text(
-                text = greeting,
-                style = MaterialTheme.typography.headlineLarge.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 34.sp,
-                    lineHeight = 40.sp,
-                    letterSpacing = (-0.7).sp
-                ),
-                color = scheme.onBackground,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(3.dp))
-            Text(
-                text = tagline,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 13.5.sp,
-                    lineHeight = 19.sp
-                ),
-                color = scheme.onBackgroundSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
+private const val RECENT_MAX = 12
+private const val TOP_PICKS_YT = 3
+private const val TOP_PICKS_MIN = 3
+private const val TOP_PICKS_MOOD = 10
+private const val SONGS_FOR_YOU_MAX = 10
 
 @Composable
 private fun HomeEmpty(onOpenSearch: () -> Unit) {

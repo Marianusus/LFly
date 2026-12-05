@@ -68,6 +68,7 @@ import org.sonora.android.ui.theme.SonoraEmerald
 import org.sonora.android.ui.theme.SonoraOverlay
 import org.sonora.android.ui.theme.SonoraPurple
 import org.sonora.android.ui.theme.SonoraSurfaceCard
+import org.sonora.android.ui.theme.SonoraOpaqueSurfaceCard
 import org.sonora.android.ui.theme.SonoraSurfaceHighlight
 import org.sonora.android.ui.theme.SonoraTextPrimary
 import org.sonora.android.ui.theme.SonoraTextSecondary
@@ -98,7 +99,7 @@ fun AddToPlaylistDialog(
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
-        containerColor = SonoraSurfaceCard,
+        containerColor = SonoraOpaqueSurfaceCard,
         contentColor = SonoraTextPrimary,
         scrimColor = SonoraOverlay,
         dragHandle = {
@@ -294,7 +295,7 @@ fun AddToPlaylistDialog(
                 showCreateDialog = false
                 newPlaylistName = ""
             },
-            containerColor = SonoraSurfaceCard,
+            containerColor = SonoraOpaqueSurfaceCard,
             title = {
                 Text(
                     text = stringResource(R.string.add_to_playlist_new_playlist),

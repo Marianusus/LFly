@@ -502,7 +502,21 @@ fun PlayerScreenV2(
                         onOpenParty = onOpenParty,
                         isPartyActive = isPartyActive
                     )
-                    Spacer(modifier = Modifier.height(44.dp))
+                    // Playing on another device: Spotify's green "Playing on …" under the controls.
+                    val elsewhere = org.sonora.android.ui.components.rememberPlayingElsewhere()
+                    if (elsewhere != null) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            org.sonora.android.ui.components.PlayingOnBar(
+                                elsewhere = elsewhere,
+                                playing = playbackState.isPlaying,
+                                onClick = openAudioOutput,
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    } else {
+                        Spacer(modifier = Modifier.height(44.dp))
+                    }
                 }
             }
 
@@ -1160,6 +1174,8 @@ private fun CurrentLyricStrip(
     val shown = when {
         isLoading -> stringResource(R.string.lyrics_loading)
         activeText != null -> activeText
+        // Lyrics are there, the voice just hasn't started (or is in a break): a note, not "not found".
+        lines.isNotEmpty() -> "♪"
         else -> stringResource(R.string.lyrics_not_found)
     }
     val timed = activeLine != null && activeLine.text.isNotBlank()
@@ -1367,7 +1383,7 @@ private fun PlayerActionRow(
                         PillSegment(
                             icon = listeningIcon,
                             description = stringResource(R.string.audio_output_title),
-                            tint = if (elsewhere) accent else inkSecondary,
+                            tint = if (elsewhere) org.sonora.android.ui.components.ConnectGreen else inkSecondary,
                             highlighted = elsewhere,
                             onClick = onOpenOutput,
                         )

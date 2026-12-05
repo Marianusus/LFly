@@ -145,7 +145,8 @@ open class JioSaavnFallbackClient(
     open suspend fun resolveStream(
         title: String,
         artist: String,
-        preferredQuality: AudioQuality = AudioQuality.HIGH
+        preferredQuality: AudioQuality = AudioQuality.HIGH,
+        durationMs: Long? = null
     ): Result<StreamSource> = withContext(Dispatchers.IO) {
         try {
             val cleanTitle = cleanTitle(title)
@@ -156,7 +157,7 @@ open class JioSaavnFallbackClient(
             val songs = searchSongs(combinedQuery, limit = 5).getOrElse { emptyList() }
 
             if (songs.isNotEmpty()) {
-                val matchedSong = findBestMatch(songs, cleanTitle, cleanArtist)
+                val matchedSong = findBestMatch(songs, cleanTitle, cleanArtist, durationMs)
                 if (matchedSong != null) {
                     return@withContext resolveBestStream(listOf(matchedSong), preferredQuality)
                 }
@@ -167,7 +168,7 @@ open class JioSaavnFallbackClient(
                 Log.d(TAG, "Combined query '$combinedQuery' returned no songs. Falling back to search by cleanTitle: '$cleanTitle'")
                 val fallbackSongs = searchSongs(cleanTitle, limit = 10).getOrElse { emptyList() }
                 if (fallbackSongs.isNotEmpty()) {
-                    val matchedSong = findArtistMatch(fallbackSongs, cleanTitle, cleanArtist)
+                    val matchedSong = findBestMatch(fallbackSongs, cleanTitle, cleanArtist, durationMs)
                     if (matchedSong != null) {
                         Log.i(TAG, "✓ Matched song from cleanTitle fallback for artist '$cleanArtist': '${matchedSong.title}' by '${matchedSong.artist}'")
                         return@withContext resolveBestStream(listOf(matchedSong), preferredQuality)
@@ -637,44 +638,19 @@ open class JioSaavnFallbackClient(
         return null
     }
 
-    private fun findBestMatch(candidates: List<JioSaavnSong>, title: String, artist: String): JioSaavnSong? {
-        val cleanTitleLower = title.lowercase().trim()
-        val cleanArtistLower = artist.lowercase().trim()
-
+    /**
+     * The very song or nothing: the same title once its extras are off (not one merely containing
+     * it), a compatible artist, and the same length within 8 s when both are known. It used to take
+     * any song of the artist when the title was missing, which played the wrong song.
+     */
+    private fun findBestMatch(candidates: List<JioSaavnSong>, title: String, artist: String, durationMs: Long?): JioSaavnSong? {
+        val wantArtist = normalizeMatchText(artist)
         return candidates.firstOrNull { song ->
-            val songTitleLower = song.title.lowercase()
-            val songArtistLower = song.artist.lowercase()
-            val titleMatches = songTitleLower.contains(cleanTitleLower) || cleanTitleLower.contains(songTitleLower)
-            val artistMatches = if (cleanArtistLower.isNotBlank()) {
-                songArtistLower.contains(cleanArtistLower) || cleanArtistLower.contains(songArtistLower)
-            } else true
-            titleMatches && artistMatches
+            val artistOk = wantArtist.isBlank() || matchArtist(wantArtist, normalizeMatchText(song.artist)).compatible
+            val lengthOk = durationMs == null || durationMs <= 0 || song.durationSeconds <= 0 ||
+                kotlin.math.abs(song.durationSeconds * 1000 - durationMs) <= 8_000
+            sameSongTitle(title, song.title, listOf(artist, song.artist)) && artistOk && lengthOk
         }
-    }
-
-    private fun findArtistMatch(candidates: List<JioSaavnSong>, cleanTitle: String, cleanArtist: String): JioSaavnSong? {
-        val cleanArtistLower = cleanArtist.lowercase().trim()
-        val cleanTitleLower = cleanTitle.lowercase().trim()
-
-        // 1. Both title and artist match
-        val bothMatch = candidates.firstOrNull { song ->
-            val songTitleLower = song.title.lowercase()
-            val songArtistLower = song.artist.lowercase()
-            (songTitleLower.contains(cleanTitleLower) || cleanTitleLower.contains(songTitleLower)) &&
-                    (songArtistLower.contains(cleanArtistLower) || cleanArtistLower.contains(songArtistLower))
-        }
-        if (bothMatch != null) return bothMatch
-
-        // 2. Artist match alone (since songs were already fetched using cleanTitle)
-        if (cleanArtistLower.isNotBlank()) {
-            val artistMatch = candidates.firstOrNull { song ->
-                val songArtistLower = song.artist.lowercase()
-                songArtistLower.contains(cleanArtistLower) || cleanArtistLower.contains(songArtistLower)
-            }
-            if (artistMatch != null) return artistMatch
-        }
-
-        return null
     }
 
     private fun cleanTitle(title: String): String {

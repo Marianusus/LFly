@@ -16,4 +16,6 @@
     <string name="connect_select_device">Seleziona un dispositivo</string>
     <string name="connect_phone_speaker">Altoparlante del telefono</string>
     <string name="connect_lfly_connect" translatable="false">LFly Connect</string>
+    <string name="connect_playing_on">In riproduzione su %1$s</string>
+    <string name="connect_volume_of">Volume di %1$s</string>
 </resources>

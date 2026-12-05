@@ -54,7 +54,18 @@ object CastDiscovery {
             CastContext.getSharedInstance(app, ContextCompat.getMainExecutor(app))
                 .addOnSuccessListener { ctx ->
                     castContext = ctx
-                    router = MediaRouter.getInstance(app)
+                    router = MediaRouter.getInstance(app).also { r ->
+                        // The system's output switcher (media notification, lock screen, Now Bar)
+                        // lists the Cast devices too, and can bring the music back to the phone.
+                        runCatching {
+                            r.setRouterParams(
+                                androidx.mediarouter.media.MediaRouterParams.Builder()
+                                    .setOutputSwitcherEnabled(true)
+                                    .setTransferToLocalEnabled(true)
+                                    .build()
+                            )
+                        }
+                    }
                     CastSpeaker.bind(app, ctx)
                     selector = ctx.mergedSelector
                     _supported.value = true
