@@ -1,15 +1,54 @@
 rules_version = '2';
-// LFly chat. A profile and its friend code are written only by their owner; a conversation and
-// its messages are read and written only by its two members, and a message only as its sender.
+// LFly chat. A profile, its friend code and its @username are written only by their owner; what a
+// listener shares they are playing is read only by their friends; a conversation and its messages
+// are read and written only by its two members, and a message only as its sender.
 service cloud.firestore {
   match /databases/{db}/documents {
     function signedIn() { return request.auth != null; }
 
+    // A friend: someone this listener has a conversation with (chat ids are the two uids, sorted).
+    function isFriendOf(uid) {
+      let me = request.auth.uid;
+      let id = me < uid ? me + '_' + uid : uid + '_' + me;
+      return exists(/databases/$(db)/documents/chats/$(id));
+    }
+
     // Read one at a time by id (a friend's name and photo), never listed: nobody can download
     // the list of LFly's users.
     match /users/{uid} {
+      function profileOk() {
+        let d = request.resource.data;
+        let name = d.get('username', '');
+        return d.get('name', '') is string && d.get('name', '').size() <= 60
+          && d.get('bio', '') is string && d.get('bio', '').size() <= 150
+          && d.get('artists', []) is list && d.get('artists', []).size() <= 10
+          // A chosen photo: a small JPEG kept in the profile itself.
+          && (!('photoCustom' in d) || (d.photoCustom is string && d.photoCustom.size() <= 120000))
+          && name is string
+          && (name == '' || getAfter(/databases/$(db)/documents/usernames/$(name)).data.uid == request.auth.uid);
+      }
       allow get: if signedIn();
-      allow write: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid && profileOk();
+      allow delete: if signedIn() && request.auth.uid == uid;
+
+      // What the listener is playing, their most played songs and their friends list, only
+      // when they choose to show them, and only to their friends.
+      match /shared/{doc} {
+        allow get: if signedIn() && (request.auth.uid == uid || isFriendOf(uid));
+        allow write: if signedIn() && request.auth.uid == uid && doc in ['now', 'card', 'friends'];
+      }
+
+      // Moments: a photo taken while listening, with the song. Seen only by friends; posted and
+      // deleted only by the owner, never changed.
+      match /moments/{id} {
+        allow read: if signedIn() && (request.auth.uid == uid || isFriendOf(uid));
+        allow create: if signedIn() && request.auth.uid == uid
+          && request.resource.data.image is string
+          && request.resource.data.image.size() <= 400000
+          && request.resource.data.get('caption', '') is string
+          && request.resource.data.get('caption', '').size() <= 120;
+        allow delete: if signedIn() && request.auth.uid == uid;
+      }
     }
 
     // Friend code -> user, so a friend can be added by the code they read out.
@@ -21,20 +60,39 @@ service cloud.firestore {
       allow delete: if signedIn() && resource.data.uid == request.auth.uid;
     }
 
+    // @username -> user: one owner per name. Looked up by the exact name only, never listed.
+    match /usernames/{name} {
+      allow get: if signedIn();
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid
+        && name.matches('^[a-z0-9._]{3,24}$');
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
     match /chats/{chatId} {
       function members() { return get(/databases/$(db)/documents/chats/$(chatId)).data.members; }
       allow read: if signedIn() && request.auth.uid in resource.data.members;
       allow create: if signedIn()
         && request.resource.data.members.size() == 2
         && request.auth.uid in request.resource.data.members;
+      // Members update the last message, when they read it and when they type.
       allow update: if signedIn() && request.auth.uid in resource.data.members
         && request.resource.data.members == resource.data.members;
 
       match /messages/{messageId} {
+        // A heart can be put or taken off only by the member it belongs to.
+        function heartsOnlyMine() {
+          let before = resource.data.get('hearts', []).toSet();
+          let after = request.resource.data.get('hearts', []).toSet();
+          return after.difference(before).union(before.difference(after)).hasOnly([request.auth.uid]);
+        }
         allow read: if signedIn() && request.auth.uid in members();
         allow create: if signedIn() && request.auth.uid in members()
           && request.resource.data.from == request.auth.uid
-          && request.resource.data.text is string && request.resource.data.text.size() <= 4000;
+          && request.resource.data.text is string && request.resource.data.text.size() <= 4000
+          && !('hearts' in request.resource.data);
+        allow update: if signedIn() && request.auth.uid in members()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hearts'])
+          && heartsOnlyMine();
       }
     }
   }

@@ -11,12 +11,34 @@ import java.io.File
 import java.security.SecureRandom
 import java.util.UUID
 
-/** A friend to chat with. [code] is their LFly friend code, as they read it from their phone. */
+/**
+ * A friend to chat with. [code] is their LFly friend code, as they read it from their phone.
+ * Online, [uid], [photoUrl] and [username] come from their profile; on this phone they stay null.
+ */
 data class ChatFriend(
     val id: String,
     val name: String,
     val code: String,
     val addedAt: Long,
+    val uid: String? = null,
+    val photoUrl: String? = null,
+    val username: String? = null,
+    /** The name the friend chose on their profile ([name] may be this listener's nickname). */
+    val ownName: String? = null,
+)
+
+/** The message a reply answers, as the reply shows it. */
+data class ChatReply(
+    val id: String,
+    val text: String,
+    val fromMe: Boolean,
+)
+
+/** What a friend shares they are listening to: the song, and when they last played it. */
+data class NowListening(
+    val track: Track,
+    val playing: Boolean,
+    val at: Long,
 )
 
 /** Where a message stands. Without a server every message waits on this phone. */
@@ -31,11 +53,39 @@ data class ChatMessage(
     val track: Track? = null,
     val sentAt: Long,
     val delivery: ChatDelivery = ChatDelivery.WAITING,
+    val replyTo: ChatReply? = null,
+    // Plain booleans: Gson leaves a missing field at its JVM default, never at a Kotlin one.
+    val heartByMe: Boolean = false,
+    val heartByFriend: Boolean = false,
 )
 
-/** One conversation, newest message last. */
-data class ChatThread(val friend: ChatFriend, val messages: List<ChatMessage>) {
+/**
+ * One conversation, newest message last. [myReadAt] and [friendReadAt] are when each side last
+ * looked at it, [friendTypingAt] when the friend last typed in it (0: never, or not known).
+ */
+data class ChatThread(
+    val friend: ChatFriend,
+    val messages: List<ChatMessage>,
+    val myReadAt: Long = 0L,
+    val friendReadAt: Long = 0L,
+    val friendTypingAt: Long = 0L,
+    val listening: NowListening? = null,
+) {
     val lastActivity: Long get() = messages.lastOrNull()?.sentAt ?: friend.addedAt
+
+    /** A message from the friend arrived after this listener last opened the conversation. */
+    val unread: Boolean get() = messages.any { !it.fromMe && it.sentAt > myReadAt }
+
+    /** The friend has seen this listener's last message (shown as "Seen" under it). */
+    val lastSeen: ChatMessage?
+        get() = messages.lastOrNull()?.takeIf { it.fromMe && it.delivery != ChatDelivery.WAITING && friendReadAt >= it.sentAt }
+
+    /** The friend is typing right now: they typed in the last [TYPING_MS]. */
+    fun typing(now: Long): Boolean = friendTypingAt > 0 && now - friendTypingAt in -TYPING_MS..TYPING_MS
+
+    companion object {
+        const val TYPING_MS = 7_000L
+    }
 }
 
 /**
@@ -52,7 +102,19 @@ interface ChatBackend {
     /** Adds the friend with [code]; online it fails when no LFly account has that code. */
     suspend fun addFriend(name: String, code: String): Result<ChatFriend>
     fun removeFriend(friendId: String)
-    fun send(friendId: String, text: String, track: Track? = null)
+    fun send(friendId: String, text: String, track: Track? = null, replyTo: ChatReply? = null)
+
+    /** This listener has seen the conversation up to now. */
+    fun markRead(friendId: String) {}
+
+    /** This listener is typing in the conversation (true), or stopped (false). */
+    fun setTyping(friendId: String, typing: Boolean) {}
+
+    /** Puts this listener's heart on [messageId], or takes it off. */
+    fun toggleHeart(friendId: String, messageId: String)
+
+    /** The name this listener calls the friend by, in the list and the conversation. */
+    fun setNickname(friendId: String, name: String) {}
 }
 
 /** Friends and messages kept in the app's private files (chat.json), until a server is chosen. */
@@ -110,7 +172,7 @@ class LocalChatStore private constructor(private val file: File) : ChatBackend {
     }
 
     @Synchronized
-    override fun send(friendId: String, text: String, track: Track?) {
+    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?) {
         val words = text.trim()
         if (words.isEmpty() && track == null) return
         if (saved.friends.none { it.id == friendId }) return
@@ -122,8 +184,20 @@ class LocalChatStore private constructor(private val file: File) : ChatBackend {
             // Only what a friend needs to find the song again, not this phone's local file path.
             track = track?.copy(streamUrl = null),
             sentAt = System.currentTimeMillis(),
+            replyTo = replyTo,
         )
         commit(saved.copy(messages = saved.messages + message))
+    }
+
+    @Synchronized
+    override fun setNickname(friendId: String, name: String) {
+        val clean = name.trim().takeIf { it.isNotEmpty() } ?: return
+        commit(saved.copy(friends = saved.friends.map { if (it.id == friendId) it.copy(name = clean) else it }))
+    }
+
+    @Synchronized
+    override fun toggleHeart(friendId: String, messageId: String) {
+        commit(saved.copy(messages = saved.messages.map { if (it.id == messageId) it.copy(heartByMe = !it.heartByMe) else it }))
     }
 
     private fun commit(next: Saved) {

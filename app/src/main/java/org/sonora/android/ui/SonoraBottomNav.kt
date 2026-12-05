@@ -271,17 +271,25 @@ private fun NavItemButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
     ) {
-        Icon(
-            imageVector = item.icon,
-            contentDescription = stringResource(item.titleRes),
-            tint = contentColor,
-            modifier = Modifier
-                .size(25.dp)
-                .graphicsLayer {
-                    scaleX = iconScale
-                    scaleY = iconScale
-                }
-        )
+        androidx.compose.foundation.layout.Box {
+            Icon(
+                imageVector = item.icon,
+                contentDescription = stringResource(item.titleRes),
+                tint = contentColor,
+                modifier = Modifier
+                    .size(25.dp)
+                    .graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    }
+            )
+            org.sonora.android.ui.chat.ChatTabBadge(
+                tab = item.tab,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 8.dp, y = (-4).dp)
+            )
+        }
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = stringResource(item.titleRes),

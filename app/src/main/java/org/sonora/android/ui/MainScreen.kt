@@ -440,6 +440,11 @@ fun MainScreen(
     val activeLyricsSource by viewModel.activeLyricsSource.collectAsState()
     val lyricsProviderStates by viewModel.lyricsProviderStates.collectAsState()
 
+    // The chat listens from the start when signed in: the Chat tab shows unread messages, and
+    // what is playing reaches friends (if shared) without opening the tab first.
+    val lflyUser by org.sonora.android.account.LFlyAccount.user.collectAsState()
+    LaunchedEffect(lflyUser?.uid) { org.sonora.android.chat.ChatHub.backend(activityContext, lflyUser) }
+
     val navItems = listOf(
         NavItem.Home,
         NavItem.Search,
@@ -979,7 +984,14 @@ fun MainScreen(
                             NavigationTab.CHAT -> {
                                 org.sonora.android.ui.chat.ChatScreen(
                                     currentTrack = playbackState.currentTrack,
-                                    onPlayTrack = { track -> viewModel.playTrack(track, mainContextSearch) }
+                                    onPlayTrack = { track -> viewModel.playTrack(track, mainContextSearch) },
+                                    onPlayAll = { tracks -> viewModel.playQueue(tracks, 0, mainContextSearch) },
+                                    onOpenArtist = { artist ->
+                                        // A YouTube Music artist page id (UC + 22 characters); anything
+                                        // else is found by name, as the artist credits do.
+                                        if (Regex("^UC[A-Za-z0-9_-]{22}$").matches(artist.id)) viewModel.navigateToYouTubeArtist(artist.id, artist.name)
+                                        else viewModel.openArtistByName(artist.name)
+                                    }
                                 )
                             }
 
@@ -1869,10 +1881,13 @@ fun MainScreen(
                 playlists = playlists + savedMixPlaylists,
                 onDismissRequest = { viewModel.hideAddToPlaylistDialog() },
                 onPlaylistSelect = { targetPlaylist ->
+                    // Says what happened: the sheet closes, so the change must be visible.
                     if (targetPlaylist.tracks.any { it.id == currentTrackForPlaylist.id }) {
                         viewModel.removeTrackFromPlaylist(targetPlaylist.id, currentTrackForPlaylist.id)
+                        Toast.makeText(activityContext, activityContext.getString(R.string.playlist_track_removed_from, targetPlaylist.name), Toast.LENGTH_SHORT).show()
                     } else {
                         viewModel.addTrackToPlaylist(targetPlaylist.id, currentTrackForPlaylist)
+                        Toast.makeText(activityContext, activityContext.getString(R.string.playlist_track_added_to, targetPlaylist.name), Toast.LENGTH_SHORT).show()
                     }
                     viewModel.hideAddToPlaylistDialog()
                 },
@@ -1881,6 +1896,7 @@ fun MainScreen(
                         name = name,
                         tracks = listOf(currentTrackForPlaylist)
                     )
+                    Toast.makeText(activityContext, activityContext.getString(R.string.playlist_track_added_to, name), Toast.LENGTH_SHORT).show()
                     viewModel.hideAddToPlaylistDialog()
                 }
             )

@@ -789,14 +789,22 @@ private fun GlassTabPill(
                             animationSpec = if (motionPrefs.reduceMotion) snap() else GlassSpring,
                             label = "glassTabScale"
                         )
-                        Icon(
-                            imageVector = item.icon,
-                            contentDescription = stringResource(item.titleRes),
-                            tint = if (selected) content else content.copy(alpha = 0.65f),
-                            modifier = Modifier
-                                .size(24.dp)
-                                .graphicsLayer { scaleX = scale; scaleY = scale }
-                        )
+                        Box {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = stringResource(item.titleRes),
+                                tint = if (selected) content else content.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .graphicsLayer { scaleX = scale; scaleY = scale }
+                            )
+                            org.sonora.android.ui.chat.ChatTabBadge(
+                                tab = item.tab,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 8.dp, y = (-4).dp)
+                            )
+                        }
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = stringResource(item.titleRes),

@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handleShare(intent)
         // The LFly account (Firebase): chat with friends, Google Drive backup.
         org.sonora.android.account.LFlyAccount.start()
+        org.sonora.android.chat.DemoChat.register(this)
 
         // Once per launch of the app: not when it comes back from the background or the screen is
         // reopened while the app still runs (from the music notification, say).

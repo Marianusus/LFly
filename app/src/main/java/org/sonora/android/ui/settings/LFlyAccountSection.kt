@@ -96,3 +96,37 @@ internal fun LFlyAccountSection() {
         }
     }
 }
+
+/**
+ * What the LFly account shows friends: the song playing with the most played, and the friends
+ * list. Both off by default; turning one off deletes what it shared.
+ */
+@Composable
+internal fun LFlyPrivacySection() {
+    val context = LocalContext.current
+    val user by LFlyAccount.user.collectAsState()
+    val demo by org.sonora.android.chat.DemoChat.active.collectAsState()
+    if (user == null && demo == null) return
+    val sharing by org.sonora.android.chat.ProfileStore.sharing.collectAsState()
+    val showFriends by org.sonora.android.chat.ProfileStore.showFriends.collectAsState()
+    SettingsGroups {
+        SettingsGroup(
+            header = stringResource(R.string.account_lfly_privacy),
+            footer = stringResource(R.string.account_lfly_privacy_footer)
+        ) {
+            SettingsToggleRow(
+                title = stringResource(R.string.profile_sharing_title),
+                subtitle = stringResource(R.string.profile_sharing_body),
+                checked = sharing,
+                onCheckedChange = { org.sonora.android.chat.ProfileStore.setSharing(context, it) }
+            )
+            SettingsRowDivider()
+            SettingsToggleRow(
+                title = stringResource(R.string.profile_show_friends_title),
+                subtitle = stringResource(R.string.profile_show_friends_body),
+                checked = showFriends,
+                onCheckedChange = { org.sonora.android.chat.ProfileStore.setShowFriends(context, it) }
+            )
+        }
+    }
+}

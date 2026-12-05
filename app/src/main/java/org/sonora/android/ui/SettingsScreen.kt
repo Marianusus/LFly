@@ -432,6 +432,7 @@ fun SettingsScreen(
                     SettingsPage.ROOT -> item { SettingsRootList(reduceMotion = reduceMotion, onOpen = { page = it }) }
                     SettingsPage.ACCOUNT -> {
                         item { org.sonora.android.ui.settings.LFlyAccountSection() }
+                        item { org.sonora.android.ui.settings.LFlyPrivacySection() }
                         item { org.sonora.android.ui.settings.YouTubeAccountSection() }
                         item { org.sonora.android.ui.settings.SpotifyAccountSection() }
                         item { org.sonora.android.ui.settings.SettingsGroups { org.sonora.android.ui.settings.DiscordSection() } }
