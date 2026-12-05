@@ -66,6 +66,9 @@ class MainActivity : ComponentActivity() {
         // The LFly account (Firebase): chat with friends, Google Drive backup.
         org.sonora.android.account.LFlyAccount.start()
         org.sonora.android.chat.DemoChat.register(this)
+        // Cast from the start, not only once the Audio menu opens: the system output switcher
+        // (media notification, Now Bar) can then offer the Cast devices.
+        org.sonora.android.cast.CastDiscovery.ensureStarted(this)
 
         // Once per launch of the app: not when it comes back from the background or the screen is
         // reopened while the app still runs (from the music notification, say).

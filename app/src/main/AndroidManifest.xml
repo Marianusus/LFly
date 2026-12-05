@@ -122,6 +122,11 @@
             android:name=".update.InstallStatusReceiver"
             android:exported="false" />
 
+        <!-- Needed for the system output switcher to offer Cast devices for LFly's music. -->
+        <receiver
+            android:name="androidx.mediarouter.media.MediaTransferReceiver"
+            android:exported="true" />
+
         <!-- Lets the camera app write the photo of a moment into the app's cache. -->
         <provider
             android:name="androidx.core.content.FileProvider"
