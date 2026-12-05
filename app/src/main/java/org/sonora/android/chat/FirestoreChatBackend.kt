@@ -396,7 +396,13 @@ class FirestoreChatBackend(
             @Suppress("UNCHECKED_CAST")
             val track = (doc.get("track") as? Map<String, Any?>)?.let { mapToTrack(it) }
             if (text.isBlank() && track == null) return null
-            return FriendNote(text, track, doc.millis(FieldPath.of("at")))
+            @Suppress("UNCHECKED_CAST")
+            val tags = (doc.get("tags") as? List<Any?>).orEmpty().mapNotNull { t ->
+                val m = t as? Map<String, Any?> ?: return@mapNotNull null
+                val uid = m["uid"] as? String ?: return@mapNotNull null
+                NoteTag(uid, (m["name"] as? String).orEmpty().take(40))
+            }.take(FriendNote.MAX_TAGS)
+            return FriendNote(text, track, doc.millis(FieldPath.of("at")), tags)
         }
 
         /** Only what a friend needs to find the song: never a local file path. */

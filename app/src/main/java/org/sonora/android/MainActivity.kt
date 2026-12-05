@@ -130,7 +130,9 @@ class MainActivity : ComponentActivity() {
         intent.removeExtra(org.sonora.android.chat.ChatNotifier.EXTRA_OPEN_CHAT)
         viewModel.setPlayerExpanded(false)
         viewModel.selectTab(org.sonora.android.ui.NavigationTab.CHAT)
-        org.sonora.android.ui.chat.ChatChrome.open(friendId)
+        // A note that tagged this listener opens the inbox, where the notes are.
+        if (friendId.isBlank()) org.sonora.android.ui.chat.ChatChrome.inbox()
+        else org.sonora.android.ui.chat.ChatChrome.open(friendId)
     }
 
     /** A TikTok link shared to LFly opens the audio import. */

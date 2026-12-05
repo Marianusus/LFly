@@ -198,4 +198,9 @@
         <item quantity="few">%d melodii</item>
         <item quantity="other">%d de melodii</item>
     </plurals>
+    <string name="chat_note_tag_title">Etichetează prieteni</string>
+    <string name="chat_note_with">cu %1$s</string>
+    <string name="chat_note_tagged_you">Te-a etichetat pe tine și pe %1$s</string>
+    <string name="chat_note_tagged_you_only">Te-a etichetat</string>
+    <string name="chat_note_tagged_notification">%1$s te-a etichetat într-o notă</string>
 </resources>

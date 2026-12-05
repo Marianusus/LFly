@@ -197,4 +197,9 @@
         <item quantity="one">%d brano</item>
         <item quantity="other">%d brani</item>
     </plurals>
+    <string name="chat_note_tag_title">Tagga amici</string>
+    <string name="chat_note_with">con %1$s</string>
+    <string name="chat_note_tagged_you">Ha taggato te e %1$s</string>
+    <string name="chat_note_tagged_you_only">Ti ha taggato</string>
+    <string name="chat_note_tagged_notification">%1$s ti ha taggato in una nota</string>
 </resources>

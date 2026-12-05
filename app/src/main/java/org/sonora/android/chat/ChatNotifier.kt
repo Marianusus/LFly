@@ -50,6 +50,9 @@ object ChatNotifier {
     /** Per conversation, the newest message already notified. */
     private val notified = mutableMapOf<String, String>()
 
+    /** Per friend, the note that tagged this listener and was already notified (its time). */
+    private val notifiedTags = mutableMapOf<String, Long>()
+
     /** Follows [threads] (the server's, or the demo's) until called again with others. */
     fun watch(context: Context, threads: StateFlow<List<ChatThread>>) {
         val app = context.applicationContext
@@ -59,7 +62,12 @@ object ChatNotifier {
         // Messages already there when the chat starts were seen, or are in the inbox: not news.
         val startedAt = System.currentTimeMillis()
         job = scope.launch {
-            threads.collect { list -> list.forEach { update(app, it, startedAt) } }
+            threads.collect { list ->
+                list.forEach {
+                    update(app, it, startedAt)
+                    tagged(app, it, startedAt)
+                }
+            }
         }
     }
 
@@ -68,6 +76,7 @@ object ChatNotifier {
         job = null
         NotificationManagerCompat.from(context).cancelAll()
         notified.clear()
+        notifiedTags.clear()
     }
 
     fun cancel(context: Context, friendId: String) {
@@ -121,6 +130,43 @@ object ChatNotifier {
             .setOnlyAlertOnce(false)
             .build()
         runCatching { NotificationManagerCompat.from(context).notify(TAG, id.hashCode(), notification) }
+    }
+
+    /** This listener's account: the signed-in one, or the demo's. */
+    private fun myUid(): String? =
+        org.sonora.android.account.LFlyAccount.user.value?.uid ?: DemoChat.active.value?.profile?.value?.uid
+
+    /** "Giulia tagged you in a note", once per note, for notes written since the chat started. */
+    private fun tagged(context: Context, thread: ChatThread, startedAt: Long) {
+        val now = System.currentTimeMillis()
+        val note = thread.noteNow(now) ?: return
+        if (!note.tags(myUid()) || note.at < startedAt - 2_000 || notifiedTags[thread.friend.id] == note.at) return
+        notifiedTags[thread.friend.id] = note.at
+        if (!allowed(context)) return
+        ensureChannel(context)
+        val open = Intent(context, MainActivity::class.java)
+            .setAction(Intent.ACTION_VIEW)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(EXTRA_OPEN_CHAT, "")
+        val tap = PendingIntent.getActivity(
+            context, ("note" + thread.friend.id).hashCode(), open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val body = note.text.ifBlank { note.track?.let { "♪ " + it.title + " · " + it.artist }.orEmpty() }
+        val notification = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(context.getString(R.string.chat_note_tagged_notification, thread.friend.name))
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setWhen(note.at)
+            .setShowWhen(true)
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(TAG + "-note", thread.friend.id.hashCode(), notification) }
     }
 
     private fun allowed(context: Context): Boolean {

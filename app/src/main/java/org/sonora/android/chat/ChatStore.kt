@@ -49,14 +49,24 @@ data class FriendNote(
     val text: String,
     val track: Track?,
     val at: Long,
+    /** Friends tagged in the note. Nullable: Gson leaves a missing list at null. */
+    val tags: List<NoteTag>? = null,
 ) {
     fun fresh(now: Long): Boolean = now - at in -LIFE_MS..LIFE_MS
+
+    val tagged: List<NoteTag> get() = tags.orEmpty()
+
+    fun tags(uid: String?): Boolean = uid != null && tagged.any { it.uid == uid }
 
     companion object {
         const val LIFE_MS = 24 * 60 * 60_000L
         const val MAX_CHARS = 60
+        const val MAX_TAGS = 5
     }
 }
+
+/** A friend tagged in a note: their account and the name they go by, as the author saw it. */
+data class NoteTag(val uid: String, val name: String)
 
 /**
  * Whether a friend is around: LFly open on their phone ([APP]), playing music in the background

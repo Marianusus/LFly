@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -214,6 +215,7 @@ internal fun FriendNoteSheet(
     onPlay: (Track) -> Unit,
     onReply: (text: String, quote: String) -> Unit,
     onOpenChat: () -> Unit,
+    myUid: String? = null,
 ) {
     val context = LocalContext.current
     val note = thread.noteNow(now)
@@ -263,7 +265,23 @@ internal fun FriendNoteSheet(
                         .background(SheetField)
                         .padding(horizontal = 18.dp, vertical = 12.dp)
                 )
-            } else if (listening != null && note == null) {
+            }
+            if (note != null && note.tagged.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                val others = note.tagged.filter { it.uid != myUid }.joinToString(", ") { "@" + it.name }
+                Text(
+                    when {
+                        !note.tags(myUid) -> stringResource(R.string.chat_note_with, others)
+                        others.isEmpty() -> stringResource(R.string.chat_note_tagged_you_only)
+                        else -> stringResource(R.string.chat_note_tagged_you, others)
+                    },
+                    color = if (note.tags(myUid)) ChatPink else SheetDim,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+            if (listening != null && note == null) {
                 Spacer(Modifier.height(4.dp))
                 Text(
                     stringResource(if (listening.live(now)) R.string.chat_note_listening_now else R.string.chat_note_listened, thread.friend.name),
@@ -380,7 +398,9 @@ internal fun MyNoteSheet(
     current: FriendNote?,
     playing: Track?,
     onDismiss: () -> Unit,
+    friends: List<org.sonora.android.chat.ChatFriend> = emptyList(),
 ) {
+    val tagged = remember { androidx.compose.runtime.mutableStateListOf<org.sonora.android.chat.NoteTag>().apply { addAll(current?.tagged.orEmpty()) } }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var text by remember { mutableStateOf(current?.text.orEmpty()) }
@@ -462,6 +482,55 @@ internal fun MyNoteSheet(
                     )
                 }
             }
+            if (friends.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    stringResource(R.string.chat_note_tag_title) + if (tagged.isNotEmpty()) " · ${tagged.size}/${FriendNote.MAX_TAGS}" else "",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                androidx.compose.foundation.lazy.LazyRow(
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(friends.size, key = { friends[it].id }) { i ->
+                        val f = friends[i]
+                        val uid = f.uid ?: f.id
+                        val on = tagged.any { it.uid == uid }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(64.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    if (on) tagged.removeAll { it.uid == uid }
+                                    else if (tagged.size < FriendNote.MAX_TAGS) tagged += org.sonora.android.chat.NoteTag(uid, f.ownName ?: f.name)
+                                }
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Box {
+                                ProfileAvatar(f.name, f.photoUrl, f.id, 52.dp, ring = on)
+                                if (on) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(ChatPink)
+                                    ) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(f.name, fontSize = 12.sp, color = if (on) Color.White else SheetDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(12.dp))
             Text(
                 stringResource(R.string.chat_note_footer),
@@ -480,7 +549,7 @@ internal fun MyNoteSheet(
                     .clickable(enabled = canShare) {
                         busy = true
                         scope.launch {
-                            ProfileStore.postNote(text, song.takeIf { withSong })
+                            ProfileStore.postNote(text, song.takeIf { withSong }, tagged.toList())
                                 .onSuccess { onDismiss() }
                                 .onFailure { Toast.makeText(context, failed, Toast.LENGTH_SHORT).show() }
                             busy = false

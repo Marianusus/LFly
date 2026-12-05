@@ -330,16 +330,18 @@ object ProfileStore {
     }
 
     /** Leaves a note for the friends: a few words, and the song playing if chosen. */
-    suspend fun postNote(text: String, track: Track?): Result<Unit> = runCatching {
+    suspend fun postNote(text: String, track: Track?, tags: List<NoteTag> = emptyList()): Result<Unit> = runCatching {
         val words = text.trim().take(FriendNote.MAX_CHARS)
         require(words.isNotEmpty() || track != null) { "empty" }
+        val tagged = tags.distinctBy { it.uid }.take(FriendNote.MAX_TAGS)
         DemoChat.active.value?.let { demo ->
-            demo.setMyNote(FriendNote(words, track, System.currentTimeMillis()))
+            demo.setMyNote(FriendNote(words, track, System.currentTimeMillis(), tagged))
             return@runCatching
         }
         val id = uid ?: error("signed out")
         val fields = mutableMapOf<String, Any>("text" to words, "at" to FieldValue.serverTimestamp())
         track?.let { fields["track"] = FirestoreChatBackend.trackToMap(it) }
+        if (tagged.isNotEmpty()) fields["tags"] = tagged.map { mapOf("uid" to it.uid, "name" to it.name.take(40)) }
         db.collection("users").document(id).collection("shared").document("note").set(fields).await()
     }
 

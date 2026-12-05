@@ -158,4 +158,16 @@ class ChatInstagramTest {
         assertEquals("Song 3", back.tracks[2].title)
         assertNull(FirestoreChatBackend.mapToPlaylist(mapOf("tracks" to emptyList<Any>())))
     }
+
+    @Test
+    fun aNoteKnowsWhoItTags() {
+        val note = FriendNote("stasera dj set", null, 0L, listOf(NoteTag("u-1", "Giulia"), NoteTag("u-2", "Sara")))
+        assertTrue(note.tags("u-1"))
+        assertFalse(note.tags("u-3"))
+        assertFalse(note.tags(null))
+        // A note saved before tags existed (Gson leaves the list null) tags nobody.
+        val old = FriendNote("ciao", null, 0L, null)
+        assertTrue(old.tagged.isEmpty())
+        assertFalse(old.tags("u-1"))
+    }
 }

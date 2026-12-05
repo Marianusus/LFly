@@ -197,4 +197,9 @@
         <item quantity="one">%d song</item>
         <item quantity="other">%d songs</item>
     </plurals>
+    <string name="chat_note_tag_title">Tag friends</string>
+    <string name="chat_note_with">with %1$s</string>
+    <string name="chat_note_tagged_you">Tagged you and %1$s</string>
+    <string name="chat_note_tagged_you_only">Tagged you</string>
+    <string name="chat_note_tagged_notification">%1$s tagged you in a note</string>
 </resources>

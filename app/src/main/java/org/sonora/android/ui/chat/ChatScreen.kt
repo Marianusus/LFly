@@ -110,6 +110,11 @@ object ChatChrome {
     val conversationOpen: Boolean
         get() = ChatNavMemory.stack.value.substringAfterLast('\n').startsWith("c:")
 
+    /** Back to the inbox (a note that tagged this listener lives there). */
+    fun inbox() {
+        ChatNavMemory.stack.value = ""
+    }
+
     /** Opens the conversation [friendId] (from its notification): the inbox below it. */
     fun open(friendId: String) {
         ChatNavMemory.stack.value = ChatPlace.Conversation(friendId).key()
@@ -509,14 +514,16 @@ private fun Inbox(
             onOpenChat = {
                 note = null
                 onOpen(open.friend.id)
-            }
+            },
+            myUid = myUid,
         )
     }
     if (writingNote) {
         MyNoteSheet(
             current = myNote?.takeIf { it.fresh(System.currentTimeMillis()) },
             playing = currentTrack,
-            onDismiss = { writingNote = false }
+            onDismiss = { writingNote = false },
+            friends = threads.map { it.friend },
         )
     }
 }

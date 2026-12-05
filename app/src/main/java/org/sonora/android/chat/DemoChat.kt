@@ -245,7 +245,7 @@ class DemoChat private constructor(private val songs: List<Track>) : ChatBackend
                 ChatThread(luca, l, myReadAt = now - 4 * hour, friendReadAt = now - 4 * hour, friendTypingAt = now,
                     listening = song(4)?.let { NowListening(it, false, now - 2 * hour) }),
                 ChatThread(sara, s, myReadAt = now, friendReadAt = now - 10 * min,
-                    note = FriendNote("chi viene al concerto sabato? 🎸", null, now - 40 * min),
+                    note = FriendNote("chi viene al concerto sabato? 🎸", null, now - 40 * min, listOf(NoteTag("demo-me", "Alex"), NoteTag("u-giulia", "Giulia"))),
                     presence = Presence(Presence.AWAY, now - 15 * min)),
                 ChatThread(marco, k, myReadAt = now, friendReadAt = now - 9 * 24 * hour,
                     listening = song(5)?.let { NowListening(it, true, now - 3 * min) },
