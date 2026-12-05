@@ -1,5 +1,5 @@
-# LFly for the desktop drawn by GPUI (desktop/native): builds Linux, Windows and macOS (Apple
-# Silicon, as LFly.app in a .dmg) and keeps them as artifacts. Runs by hand, or on pushes that
+# LFly for the desktop drawn by GPUI (desktop/native): builds Linux (also as an AppImage), Windows
+# (also as a setup .exe) and macOS (Apple Silicon, as LFly.app in a .dmg) and keeps them as artifacts. Runs by hand, or on pushes that
 # touch the native app.
 name: Native desktop
 
@@ -21,10 +21,12 @@ jobs:
             bin: |
               desktop/native/target/release/lfly
               desktop/native/target/release/lfly-web
+              desktop/native/target/release/appimage/*.AppImage
           - os: windows-latest
             bin: |
               desktop/native/target/release/lfly.exe
               desktop/native/target/release/lfly-web.exe
+              desktop/native/target/release/windows/*-setup.exe
           - os: macos-latest
             bin: desktop/native/target/release/macos/*.dmg
     runs-on: ${{ matrix.os }}
@@ -57,6 +59,26 @@ jobs:
         if: runner.os == 'macOS'
         working-directory: desktop/native
         run: tools/macos-bundle.sh
+      - name: The AppImage
+        if: runner.os == 'Linux'
+        working-directory: desktop/native
+        run: |
+          set -e
+          curl -sSL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          APPIMAGETOOL="$RUNNER_TEMP/appimagetool" tools/linux-appimage.sh
+      - name: The setup .exe
+        if: runner.os == 'Windows'
+        working-directory: desktop/native
+        shell: bash
+        run: |
+          set -e
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p target/release/windows
+          MAKENSIS="/c/Program Files (x86)/NSIS/makensis.exe"
+          if [ ! -x "$MAKENSIS" ]; then choco install nsis -y --no-progress; fi
+          "$MAKENSIS" -DVERSION="$VERSION" tools/windows-installer.nsi
       - name: Keep the binary
         uses: actions/upload-artifact@v4
         with:
