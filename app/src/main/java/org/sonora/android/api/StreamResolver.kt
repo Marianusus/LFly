@@ -521,6 +521,15 @@ open class StreamResolver(
 
     private val monochromePaused: Boolean get() = System.currentTimeMillis() < monochromePausedUntil
 
+    /**
+     * Monochrome found the song but then could not deliver it fast enough (playback stalled on its
+     * stream): the next songs come from YouTube Music for [MONOCHROME_PAUSE_MS].
+     */
+    fun pauseMonochrome(reason: String) {
+        monochromePausedUntil = System.currentTimeMillis() + MONOCHROME_PAUSE_MS
+        Log.w(TAG, "Monochrome paused for ${MONOCHROME_PAUSE_MS / 60_000} min: $reason")
+    }
+
     /** Lookups that keep running after the race has picked a winner; their answer is simply dropped. */
     private val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 

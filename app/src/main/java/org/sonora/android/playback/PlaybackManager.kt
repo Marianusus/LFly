@@ -95,6 +95,8 @@ class PlaybackManager private constructor(private val context: Context) {
 
     companion object {
         private const val TAG = "PlaybackManager"
+        /** How long a Monochrome stream may sit buffering mid-play before YouTube Music takes over. */
+        private const val STALL_FALLBACK_MS = 6_000L
         private const val MAX_RETRY_COUNT = 2
         // How many consecutive track failures to ride through (by skipping to the next
         // track) before giving up and stopping playback.
@@ -145,6 +147,19 @@ class PlaybackManager private constructor(private val context: Context) {
          */
         internal fun isLocalStreamUrl(url: String?): Boolean =
             url != null && (url.startsWith("/") || url.startsWith("file://"))
+
+        /**
+         * A local path whose file is gone (deleted downloads, cleaned storage): playing it only
+         * fails with FILE_NOT_FOUND, so the song has to be streamed instead.
+         */
+        internal fun isMissingLocalFile(url: String?): Boolean {
+            if (url == null || !isLocalStreamUrl(url)) return false
+            val path = if (url.startsWith("file://")) {
+                runCatching { java.net.URI(url).path }.getOrNull() ?: url.removePrefix("file://")
+            } else url
+            val file = File(path)
+            return !(file.exists() && file.length() > 0L)
+        }
 
         /** Offline the local copy keeps playing: a pinned source must never silence a download. */
         internal fun shouldStreamPinnedSource(
@@ -1016,8 +1031,10 @@ class PlaybackManager private constructor(private val context: Context) {
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
                     _playbackState.update { it.copy(isBuffering = true) }
+                    armStallWatchdog()
                 }
                 Player.STATE_READY -> {
+                    stallWatchdog?.cancel()
                     val p = player
                     val duration = if (p != null && p.duration > 0) p.duration else _playbackState.value.currentTrack?.durationMs ?: 0L
                     _playbackState.update {
@@ -1033,9 +1050,11 @@ class PlaybackManager private constructor(private val context: Context) {
                     checkAndTriggerAutoplayIfNeeded()
                 }
                 Player.STATE_ENDED -> {
+                    stallWatchdog?.cancel()
                     handleTrackEnded()
                 }
                 Player.STATE_IDLE -> {
+                    stallWatchdog?.cancel()
                     _playbackState.update { it.copy(isLoading = false, isBuffering = false) }
                 }
             }
@@ -1043,7 +1062,10 @@ class PlaybackManager private constructor(private val context: Context) {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             // Any pause (button, call, unplugged headphones, sleep) also silences a fading tail.
-            if (!playWhenReady) cancelCrossfade()
+            if (!playWhenReady) {
+                cancelCrossfade()
+                stallWatchdog?.cancel()
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -1936,7 +1958,10 @@ class PlaybackManager private constructor(private val context: Context) {
                 )
 
                 // 0. Check local fast-path (yt-dlp downloaded tracks on device storage)
-                val isDirectLocal = !pinnedToStream && !track.streamUrl.isNullOrBlank() && (
+                // A downloaded file that has since disappeared is not local any more.
+                val localFileGone = isMissingLocalFile(track.streamUrl)
+                if (localFileGone) Log.w(TAG, "Local file for '${track.title}' is gone (${track.streamUrl}): streaming it instead")
+                val isDirectLocal = !pinnedToStream && !localFileGone && !track.streamUrl.isNullOrBlank() && (
                     track.provider.equals("Local", ignoreCase = true) ||
                     track.streamUrl.startsWith("/") ||
                     track.streamUrl.startsWith("file://") ||
@@ -1949,8 +1974,9 @@ class PlaybackManager private constructor(private val context: Context) {
                 val downloadedPath = if (isDirectLocal || pinnedToStream) null else DownloadManager.localPathFor(track.id)
                 val localTrackMatch = if (!isDirectLocal && !pinnedToStream && downloadedPath == null) {
                     musicRepository.findLocalTrack(track.title, track.artist)
+                        ?.takeUnless { isMissingLocalFile(it.streamUrl) }
                 } else null
-                val rememberedStreamUrl = track.streamUrl.takeUnless { pinnedToStream && isLocalStreamUrl(it) }
+                val rememberedStreamUrl = track.streamUrl.takeUnless { (pinnedToStream && isLocalStreamUrl(it)) || isMissingLocalFile(it) }
 
                 val localAudioPath = when {
                     isDirectLocal -> track.streamUrl
@@ -1981,7 +2007,7 @@ class PlaybackManager private constructor(private val context: Context) {
                     // Check if queue track was updated by prefetch job
                     val currentInQueue = _playbackState.value.queue.find { it.id == track.id }
                     val currentUrl = currentInQueue?.streamUrl
-                        ?.takeUnless { pinnedToStream && isLocalStreamUrl(it) }
+                        ?.takeUnless { (pinnedToStream && isLocalStreamUrl(it)) || isMissingLocalFile(it) }
                     val isCurrPreview = isPreviewUrl(currentUrl) ||
                             currentInQueue?.provider.equals("Deezer", ignoreCase = true)
 
@@ -2539,6 +2565,54 @@ class PlaybackManager private constructor(private val context: Context) {
             }
             activePrefetchJobs[nextTrack.id] = job
         }
+    }
+
+    // ==========================================
+    // Stall watchdog
+    // ==========================================
+
+    private var stallWatchdog: Job? = null
+
+    /** The song already moved off Monochrome once: a second stall is left to the player. */
+    private var stallFallbackTrackId: String? = null
+
+    /**
+     * Monochrome sometimes finds a song and then sends it slower than it plays: the precached first
+     * seconds play, then the player waits for data forever without any error (seen on "DOPAMINE
+     * HIT", frozen at 0:20). When a Monochrome stream has been buffering for [STALL_FALLBACK_MS]
+     * while it should play, the same song continues from YouTube Music at the same second, and
+     * Monochrome is left out for a while.
+     */
+    private fun armStallWatchdog() {
+        stallWatchdog?.cancel()
+        val p = player ?: return
+        if (externalSpeaker != null || partyGuestMode || !p.playWhenReady) return
+        val track = _playbackState.value.currentTrack ?: return
+        if (stallFallbackTrackId == track.id) return
+        val request = playRequestCounter.get()
+        stallWatchdog = managerScope.launch {
+            delay(STALL_FALLBACK_MS)
+            val now = player ?: return@launch
+            if (now.playbackState != Player.STATE_BUFFERING || !now.playWhenReady) return@launch
+            if (request != playRequestCounter.get() || _playbackState.value.currentTrack?.id != track.id) return@launch
+            if (!streamingFromMonochrome(now) || !NetworkMonitor.isOnline.value) return@launch
+            stallFallbackTrackId = track.id
+            val at = now.currentPosition.coerceAtLeast(0L)
+            Log.w(TAG, "Monochrome stalled for ${STALL_FALLBACK_MS}ms on '${track.title}' at ${at}ms: continuing from YouTube Music")
+            streamResolver.pauseMonochrome("stream stalled on '${track.title}'")
+            executeStreamResolutionAndPlay(
+                track,
+                forceRefresh = true,
+                resumePositionMs = at,
+                forceSource = PlaybackSource.YOUTUBE_MUSIC
+            )
+        }
+    }
+
+    private fun streamingFromMonochrome(p: Player): Boolean {
+        if (_playbackState.value.streamProvider?.contains("Monochrome", ignoreCase = true) == true) return true
+        val host = runCatching { p.currentMediaItem?.localConfiguration?.uri?.host }.getOrNull() ?: return false
+        return host.contains("monochrome", ignoreCase = true)
     }
 
     private fun handlePlaybackError(error: PlaybackException) {
