@@ -293,6 +293,7 @@ fun MainScreen(
 
     var trackToShare by remember { mutableStateOf<Track?>(null) }
     var heldTrackMenu by remember { mutableStateOf<HeldTrackMenuRequest?>(null) }
+    var pendingLocalDelete by remember { mutableStateOf<Track?>(null) }
     var infoTrack by remember { mutableStateOf<Track?>(null) }
     var savingYtPlaylistId by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -578,7 +579,8 @@ fun MainScreen(
         DownloadUiState(
             states = downloadStates,
             onToggle = { track -> viewModel.toggleDownload(track) },
-            onDeleteLocal = { track -> viewModel.deleteLocalDownload(track) },
+            // Asked first: the file leaves the phone, and an imported song cannot be fetched again.
+            onDeleteLocal = { track -> pendingLocalDelete = track },
             isManagedLocal = { track -> DownloadManager.isManagedLocalPath(track.streamUrl) },
             isOnline = isOnline
         )
@@ -627,12 +629,19 @@ fun MainScreen(
                         ),
                         if (progress.status == DownloadStatus.DOWNLOADED) menuAccent else null,
                     ) { viewModel.toggleDownload(track) })
-                    if (downloadUi.isManagedLocal(track) || (isLocal && downloadUi.isDownloaded(track.id))) {
+                    if (downloadUi.isManagedLocal(track) || downloadUi.isDownloaded(track.id)) {
                         add(action(Icons.Default.DeleteOutline, menuContext.getString(R.string.download_delete_local_file), Color(0xFFE57373)) {
-                            viewModel.deleteLocalDownload(track)
+                            downloadUi.onDeleteLocal(track)
                         })
                     }
                 }))
+            } else if (downloadUi.isManagedLocal(track) || downloadUi.isDownloaded(track.id)) {
+                // An imported song (TikTok audio, a file): no download to toggle, but its file can go.
+                add(HeldTrackMenuGroup(listOf(
+                    action(Icons.Default.DeleteOutline, menuContext.getString(R.string.track_delete_from_phone), Color(0xFFE57373)) {
+                        downloadUi.onDeleteLocal(track)
+                    }
+                )))
             }
             add(HeldTrackMenuGroup(buildList {
                 add(action(Icons.Default.PlayArrow, menuContext.getString(R.string.track_item_play_next)) { viewModel.addToQueueNext(track) })
@@ -1820,6 +1829,26 @@ fun MainScreen(
         }
 
         HeldTrackMenuHost(request = heldTrackMenu)
+        pendingLocalDelete?.let { track ->
+            val scheme = LocalBackgroundScheme.current
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { pendingLocalDelete = null },
+                containerColor = org.sonora.android.ui.theme.SonoraOpaqueSurfaceCard,
+                title = { Text(stringResource(R.string.track_delete_confirm_title), color = scheme.onBackground) },
+                text = { Text(stringResource(R.string.track_delete_confirm_body, track.title), color = scheme.onBackgroundSecondary) },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(onClick = {
+                        pendingLocalDelete = null
+                        viewModel.deleteLocalDownload(track)
+                    }) { Text(stringResource(R.string.track_delete_confirm_action), color = Color(0xFFE57373)) }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { pendingLocalDelete = null }) {
+                        Text(stringResource(R.string.track_delete_confirm_cancel), color = scheme.onBackgroundSecondary)
+                    }
+                },
+            )
+        }
         infoTrack?.let { track ->
             TrackInfoSheet(track = track, onDismiss = { infoTrack = null })
         }

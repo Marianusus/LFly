@@ -44,6 +44,21 @@ class EditorSide internal constructor(
     internal val loudness: Double?
 )
 
+/**
+ * A whole song, analysed after the editor opens so the transition can go anywhere in it: the
+ * waveform comes first (once the audio is read), the beats a few seconds later. [done] is false
+ * while it is still being read or tracked.
+ */
+class FullSong internal constructor(
+    val waveform: Waveform?,
+    internal val grid: BeatGrid?,
+    internal val energy: EnergyProfile?,
+    val done: Boolean,
+)
+
+/** The editor's two whole songs, as far as they are analysed. */
+data class EditorFull(val outgoing: FullSong? = null, val incoming: FullSong? = null)
+
 /** What the editor needs about a transition, once both songs are analysed. */
 class TransitionEditorData(
     val playlistId: String,
@@ -76,8 +91,13 @@ data class EditorPlan(
     val autoPreset: MixPreset?,
     /** Bar lines the outgoing and incoming regions can be dragged to. */
     val exitChoicesMs: List<Long>,
-    val entryChoicesMs: List<Long>
+    val entryChoicesMs: List<Long>,
+    /** The beats this plan is laid on (the whole song's when the listener moved that side). */
+    val grids: PlanGrids? = null,
 )
+
+/** The two songs' beats a plan is laid on, for the preview to line them up the same way. */
+class PlanGrids internal constructor(internal val outgoing: BeatGrid?, internal val incoming: BeatGrid?)
 
 /**
  * The listener's side of Spotify-style playlist mixing: turning Mix on, analysing the songs so each
@@ -117,6 +137,11 @@ class PlaylistMixModel internal constructor(
     val editorLoading: StateFlow<Boolean> = _editorLoading.asStateFlow()
 
     val preview: StateFlow<PreviewState?> get() = playback.previewState
+
+    private val _editorFull = MutableStateFlow(EditorFull())
+
+    /** The editor's whole songs, filled in while the editor is open. */
+    val editorFull: StateFlow<EditorFull> = _editorFull.asStateFlow()
 
     init {
         scope.launch { playback.analysedTracks.collect { refreshInfo(listOf(it)) } }
@@ -166,6 +191,7 @@ class PlaylistMixModel internal constructor(
         val to = playlist.tracks.getOrNull(index + 1) ?: return
         editorJob?.cancel()
         _editor.value = null
+        _editorFull.value = EditorFull()
         _editorLoading.value = true
         editorJob = scope.launch {
             val tail = playback.mixAnalysis(from.id, AutomixAnalyzer.Part.TAIL)
@@ -182,7 +208,24 @@ class PlaylistMixModel internal constructor(
                 saved = repository.playlistMix(playlist.id).transition(from.id, to.id)
             )
             _editorLoading.value = false
+            // Then each whole song, the outgoing one first: its waveform shows as soon as it is read.
+            analyzeWhole(from) { song -> _editorFull.update { it.copy(outgoing = song) } }
+            analyzeWhole(to) { song -> _editorFull.update { it.copy(incoming = song) } }
         }
+    }
+
+    private suspend fun analyzeWhole(track: Track, publish: (FullSong) -> Unit) {
+        val part = AutomixAnalyzer.Part.FULL
+        playback.mixAnalysis(track.id, part)?.let {
+            publish(FullSong(it.waveform, it.grid, it.energy, done = true))
+            return
+        }
+        publish(FullSong(null, null, null, done = false))
+        val result = runCatching {
+            playback.analyzeForMix(track, part) { wave -> publish(FullSong(wave, null, null, done = false)) }
+        }.getOrNull()
+        kotlinx.coroutines.yield()
+        publish(FullSong(result?.waveform, result?.grid, result?.energy, done = true))
     }
 
     fun closeEditor() {
@@ -190,6 +233,7 @@ class PlaylistMixModel internal constructor(
         editorJob = null
         stopPreview()
         _editor.value = null
+        _editorFull.value = EditorFull()
         _editorLoading.value = false
     }
 
@@ -198,19 +242,24 @@ class PlaylistMixModel internal constructor(
     }
 
     /** Where [transition] lands between the two songs, as the player will play it. */
-    fun plan(data: TransitionEditorData, transition: MixTransition): EditorPlan? {
+    fun plan(data: TransitionEditorData, transition: MixTransition, full: EditorFull = EditorFull()): EditorPlan? {
         val out = data.outgoing
         val inc = data.incoming
-        val outGrid = out.grid
-        val inGrid = inc.grid
+        // As the player does: a side the listener moved is laid on the whole song's beats.
+        val outWhole = full.outgoing?.grid
+        val inWhole = full.incoming?.grid
+        val outGrid = transition.exitMs?.let { outWhole } ?: out.grid
+        val inGrid = transition.entryMs?.let { inWhole } ?: inc.grid
+        val outEnergy = transition.exitMs?.let { full.outgoing?.energy } ?: out.energy
+        val inEnergy = transition.entryMs?.let { full.incoming?.energy } ?: inc.energy
         val duration = out.track.durationMs
         val barMs = outGrid?.let { 4 * it.beatSeconds * 1_000 }
 
         if (transition.beatmatch && data.beatmatchPossible && outGrid != null && inGrid != null) {
             val fixes = PlanFixes(transition.bars, transition.exitMs?.div(1_000.0), transition.entryMs?.div(1_000.0))
-            val plan = AutomixPlanner.plan(outGrid, duration, inGrid, out.energy, inc.energy, fixes)
+            val plan = AutomixPlanner.plan(outGrid, duration, inGrid, outEnergy, inEnergy, fixes)
             if (plan != null) {
-                val calm = out.energy?.isCalm == true || inc.energy?.isCalm == true
+                val calm = outEnergy?.isCalm == true || inEnergy?.isCalm == true
                 val auto = TransitionCurves.resolve(
                     repository.automixStyle.value, true, calm, plan.landsRise,
                     TransitionCurves.pairSeed(out.track.id, inc.track.id)
@@ -225,8 +274,10 @@ class PlaylistMixModel internal constructor(
                     incomingRate = plan.incomingRate,
                     recipe = transition.recipe ?: auto.recipe,
                     autoPreset = presetOf(auto),
-                    exitChoicesMs = AutomixPlanner.exitChoices(outGrid, duration, mixSeconds).map { (it * 1_000).toLong() },
-                    entryChoicesMs = AutomixPlanner.entryChoices(inGrid, plan.mixBeats).map { (it * 1_000).toLong() }
+                    // Anywhere in the song once it is all analysed; until then, near its end or start.
+                    exitChoicesMs = AutomixPlanner.exitChoices(outWhole ?: outGrid, duration, mixSeconds).map { (it * 1_000).toLong() },
+                    entryChoicesMs = AutomixPlanner.entryChoices(inWhole ?: inGrid, plan.mixBeats).map { (it * 1_000).toLong() },
+                    grids = PlanGrids(outGrid, inGrid),
                 )
             }
         }
@@ -236,8 +287,10 @@ class PlaylistMixModel internal constructor(
         val mixMs = barMs?.let { (bars * it).toLong() } ?: UNMATCHED_MS
         if (duration <= mixMs) return null
         val exit = (transition.exitMs ?: (duration - mixMs)).coerceIn(0L, duration - mixMs)
-        val calm = out.energy?.isCalm == true || inc.energy?.isCalm == true
+        val calm = outEnergy?.isCalm == true || inEnergy?.isCalm == true
         val auto = TransitionCurves.resolve(repository.automixStyle.value, false, calm)
+        val outWave = full.outgoing?.waveform ?: out.waveform
+        val inWave = full.incoming?.waveform ?: inc.waveform
         return EditorPlan(
             exitMs = exit,
             entryMs = transition.entryMs ?: 0L,
@@ -247,10 +300,11 @@ class PlaylistMixModel internal constructor(
             incomingRate = 1f,
             recipe = transition.recipe?.takeIf { !it.needsBeatMatch || !transition.beatmatch } ?: auto.recipe,
             autoPreset = presetOf(auto),
-            exitChoicesMs = out.waveform?.let { wave -> stepsMs(wave.startSeconds, duration / 1_000.0 - mixMs / 1_000.0, barMs) }
+            exitChoicesMs = outWave?.let { wave -> stepsMs(wave.startSeconds, duration / 1_000.0 - mixMs / 1_000.0, barMs) }
                 ?: emptyList(),
-            entryChoicesMs = inc.waveform?.let { wave -> stepsMs(0.0, wave.endSeconds - mixMs / 1_000.0, barMs) }
-                ?: emptyList()
+            entryChoicesMs = inWave?.let { wave -> stepsMs(0.0, wave.endSeconds - mixMs / 1_000.0, barMs) }
+                ?: emptyList(),
+            grids = PlanGrids(outGrid, inGrid),
         )
     }
 
@@ -278,8 +332,8 @@ class PlaylistMixModel internal constructor(
                 TransitionPreview.Request(
                     outgoingSource = outSource,
                     incomingSource = inSource,
-                    outgoingGrid = data.outgoing.grid,
-                    incomingGrid = data.incoming.grid,
+                    outgoingGrid = plan.grids?.outgoing ?: data.outgoing.grid,
+                    incomingGrid = plan.grids?.incoming ?: data.incoming.grid,
                     exitMs = plan.exitMs,
                     entryMs = plan.entryMs,
                     mixMs = plan.mixMs,

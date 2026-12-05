@@ -58,13 +58,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -72,9 +73,11 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -144,9 +147,8 @@ fun LyricsView(
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalBackgroundScheme.current
-    // Frame-rate live position: the player only reports every 250ms, which makes karaoke land
-    // late/jittery. Advance smoothly from the last authoritative sample.
-    val livePositionMs = rememberLivePositionMs(playbackState.positionMs, playbackState.isPlaying)
+    // Frame-rate live position (see LyricsClock). Kept as state: only the sung line reads it.
+    val livePosition = rememberLivePosition(playbackState.positionMs, playbackState.isPlaying)
 
     var languageDialogOpen by remember { mutableStateOf(false) }
     var sourceSheetOpen by remember { mutableStateOf(false) }
@@ -302,7 +304,7 @@ fun LyricsView(
                     lyrics.hasSynced -> {
                         SyncedLyricsList(
                             lyrics = lyrics,
-                            positionMs = livePositionMs,
+                            position = livePosition,
                             durationMs = playbackState.durationMs,
                             highlightMode = highlightMode,
                             activeColor = activeLineColor,
@@ -366,31 +368,6 @@ fun LyricsView(
 // ──────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * A frame-rate playback position seeded from the player's 250ms samples. Without this the
- * karaoke highlight lands up to 250ms late and visibly steps.
- */
-@Composable
-internal fun rememberLivePositionMs(authoritativeMs: Long, isPlaying: Boolean): Long {
-    var anchorPos by remember { mutableLongStateOf(authoritativeMs) }
-    var anchorAt by remember { mutableLongStateOf(System.nanoTime()) }
-    var live by remember { mutableLongStateOf(authoritativeMs) }
-
-    LaunchedEffect(authoritativeMs) {
-        anchorPos = authoritativeMs
-        anchorAt = System.nanoTime()
-        live = authoritativeMs
-    }
-    LaunchedEffect(isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
-        while (true) {
-            withFrameNanos { }
-            live = anchorPos + (System.nanoTime() - anchorAt) / 1_000_000L
-        }
-    }
-    return live
-}
-
-/**
  * The words [SpicyLine] fills one by one: only when the source really has word timings, otherwise
  * the line sweeps as a whole. HighlightMode.WORD still estimates the words.
  */
@@ -403,10 +380,16 @@ internal fun spicyWords(line: LyricLine, timed: List<WordTiming>, highlightMode:
     return if (useWords && timed.size == LyricsTiming.splitWords(line.text).size) timed else emptyList()
 }
 
+/** The pause's dots, reading the clock in their own scope. */
+@Composable
+private fun LiveInterlude(startMs: Long, endMs: Long, position: () -> Long, active: Boolean, reduceMotion: Boolean) {
+    SpicyInterlude(startMs, endMs, position(), active, reduceMotion)
+}
+
 @Composable
 private fun SyncedLyricsList(
     lyrics: Lyrics,
-    positionMs: Long,
+    position: State<Long>,
     durationMs: Long,
     highlightMode: HighlightMode,
     activeColor: Color,
@@ -416,7 +399,8 @@ private fun SyncedLyricsList(
     onSeekTo: (Long) -> Unit
 ) {
     val lines = lyrics.lines
-    val activeIndex = remember(positionMs, lines) { activeLineIndex(lines, positionMs) }
+    // Changes once a line, not once a frame.
+    val activeIndex by remember(lines) { derivedStateOf { activeLineIndex(lines, position.value) } }
     val listState = rememberLazyListState()
 
     // Pause auto-follow while the user is dragging (and briefly after) so the scroll
@@ -460,7 +444,7 @@ private fun SyncedLyricsList(
             val desiredTop = viewportStart + viewport * LYRICS_ANCHOR_FRACTION - item.size / 2f
             val delta = item.offset - desiredTop
             if (abs(delta) > 2f) {
-                listState.animateScrollBy(delta, animationSpec = tween(durationMillis = 220))
+                listState.animateScrollBy(delta, animationSpec = spring(dampingRatio = 1f, stiffness = Spring.StiffnessLow))
             }
         }
     }
@@ -477,30 +461,28 @@ private fun SyncedLyricsList(
             // The intro: dots until the first line, when it comes after a few seconds.
             if (introMs > 3_000L) {
                 item(key = "intro") {
-                    SpicyInterlude(0L, introMs, positionMs, active = activeIndex < 0, reduceMotion = motion.reduceMotion)
+                    val intro = activeIndex < 0
+                    SpicyInterlude(0L, introMs, if (intro) position.value else 0L, active = intro, reduceMotion = motion.reduceMotion)
                 }
             }
             itemsIndexed(lines, key = { index, line -> "$index-${line.timeMs}" }) { index, line ->
                 val isActive = index == activeIndex
                 val isPast = index < activeIndex
                 val nextLineStartMs = lines.getOrNull(index + 1)?.timeMs
+                // Only the sung line, and the one before it while its springs settle, follow the
+                // clock; the rest stay still and are not redrawn each frame. The clock is read by
+                // the line itself, so this item is not composed again on every frame.
+                val follows = isActive || index == activeIndex - 1
+                val positionOf: () -> Long = if (follows) ({ position.value }) else ({ Long.MAX_VALUE })
                 val state = when {
                     isActive -> SpicyState.Active
                     isPast -> SpicyState.Sung
                     else -> SpicyState.NotSung
                 }
-                val alpha by animateFloatAsState(
-                    targetValue = when (state) {
-                        SpicyState.Active -> 1f
-                        SpicyState.Sung -> Spicy.SUNG_LINE
-                        SpicyState.NotSung -> Spicy.NEXT_LINE
-                    },
-                    animationSpec = tween(durationMillis = 260),
-                    label = "lyricsAlpha"
-                )
+                // Bloom: the line itself stays opaque; its words carry the tones (Spicy.LIT, Spicy.DIM).
                 val distance = if (activeIndex < 0) index + 1 else abs(index - activeIndex)
                 val blurTarget = if (Build.VERSION.SDK_INT >= 31) Spicy.blur(distance) else 0.dp
-                val blurRadius by androidx.compose.animation.core.animateDpAsState(
+                val blurRadius = androidx.compose.animation.core.animateDpAsState(
                     targetValue = blurTarget,
                     animationSpec = tween(durationMillis = 300),
                     label = "lyricsBlur"
@@ -509,7 +491,7 @@ private fun SyncedLyricsList(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        // No clip: it would cut the blur of the lines around the sung one.
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -520,15 +502,19 @@ private fun SyncedLyricsList(
                             onSeekTo(line.timeMs.coerceIn(0L, lastSafe))
                         }
                         .padding(vertical = 2.dp)
-                        .graphicsLayer { this.alpha = alpha }
-                        .blur(blurRadius)
+                        // The blur is read while drawing: a line change moves every line's blur at
+                        // once, and that must not compose every line every frame.
+                        .graphicsLayer {
+                            val radius = blurRadius.value.toPx()
+                            renderEffect = if (radius >= 0.5f) BlurEffect(radius, radius, TileMode.Decal) else null
+                        }
                 ) {
                     if (line.text.isBlank()) {
                         // An instrumental pause: Spicy's breathing dots.
-                        SpicyInterlude(
+                        LiveInterlude(
                             startMs = line.timeMs,
                             endMs = nextLineStartMs ?: (line.timeMs + 4_000L),
-                            positionMs = positionMs,
+                            position = positionOf,
                             active = isActive,
                             reduceMotion = motion.reduceMotion
                         )
@@ -546,7 +532,7 @@ private fun SyncedLyricsList(
                         words = words,
                         lineStartMs = line.timeMs,
                         lineEndMs = timed.lastOrNull()?.endMs ?: (nextLineStartMs ?: (line.timeMs + 4_000L)),
-                        positionMs = positionMs,
+                        position = positionOf,
                         state = state,
                         style = lineStyle,
                         reduceMotion = motion.reduceMotion,
@@ -561,7 +547,7 @@ private fun SyncedLyricsList(
                                 fontSize = 20.sp,
                                 lineHeight = 28.sp
                             ),
-                            color = Color.White.copy(alpha = if (isActive) 0.78f else 0.5f),
+                            color = Color.White.copy(alpha = if (isActive) 0.6f else Spicy.DIM),
                             modifier = Modifier.padding(top = 4.dp),
                             textAlign = TextAlign.Start
                         )

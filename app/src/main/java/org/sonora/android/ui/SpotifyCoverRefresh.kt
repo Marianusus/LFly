@@ -52,11 +52,10 @@ internal fun isCoverRefreshCandidate(track: Track): Boolean {
  * as stream resolution), or null when there is no reliable match or no usable cover.
  */
 internal fun pickReliableYtCover(track: Track, candidates: List<Track>): String? {
-    val wantTitle = normalizeMatchText(track.title)
     val wantArtist = normalizeMatchText(track.artist)
     val match = candidates.firstOrNull { candidate ->
         youtubeCandidateMatches(
-            wantTitle = wantTitle,
+            wantTitle = track.title,
             wantArtist = wantArtist,
             wantDurationMs = track.durationMs,
             candidateId = candidate.id,

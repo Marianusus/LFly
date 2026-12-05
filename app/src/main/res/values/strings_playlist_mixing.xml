@@ -104,4 +104,9 @@
     <string name="playlist_mixing_keys_match">Tonalità compatibili</string>
     <string name="playlist_mixing_keys_clash">Tonalità lontane</string>
     <string name="playlist_mixing_preview">Anteprima</string>
+    <string name="playlist_mixing_reading_whole">Leggo tutta la canzone, poi potrai spostare il mix ovunque…</string>
+    <string name="playlist_mixing_bars_hint">Scegli quanto dura la transizione tra i due brani.</string>
+    <string name="playlist_mixing_preview_failed">Anteprima non caricata: tocca play per riprovare</string>
+    <string name="playlist_mixing_transition_parts">Transizione</string>
+    <string name="playlist_mixing_dj_moves">Mosse da DJ</string>
 </resources>

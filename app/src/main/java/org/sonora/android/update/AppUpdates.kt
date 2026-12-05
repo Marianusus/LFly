@@ -49,16 +49,17 @@ sealed interface UpdateState {
  * installer (PackageInstaller): the APK is downloaded in the app and the system asks to confirm.
  * An update installs over this one only when it is signed with the same key (the release builds).
  *
- * On launch it looks at most every [CHECK_EVERY_MS], and a version the listener put off with
- * "Più tardi" is not offered again on launch (Settings › Info still finds it).
+ * It looks every time the app is opened or brought back (at most every [CHECK_EVERY_MS], which
+ * keeps GitHub's limit of 60 requests an hour for the phone far away). A version the listener put
+ * off with "Più tardi" is not offered again until the app is started anew (Settings › Info still
+ * finds it).
  */
 object AppUpdates {
     private const val TAG = "AppUpdates"
     private const val RELEASES = "https://api.github.com/repos/Marianusus/LFly/releases?per_page=15"
     private const val PREFS = "lfly_updates"
     private const val KEY_LAST_CHECK = "last_check"
-    private const val KEY_SKIPPED = "skipped_version"
-    private const val CHECK_EVERY_MS = 12 * 60 * 60 * 1000L
+    private const val CHECK_EVERY_MS = 5 * 60 * 1000L
     internal const val ACTION_INSTALL_STATUS = "org.sonora.android.UPDATE_INSTALL_STATUS"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -67,6 +68,10 @@ object AppUpdates {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
     private var job: Job? = null
+
+    /** The version put off with "Più tardi", for as long as this run of the app lasts. */
+    @Volatile
+    private var putOffVersion: String? = null
 
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
@@ -78,8 +83,10 @@ object AppUpdates {
     fun currentVersion(context: Context): String =
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "0"
 
-    /** The quiet check at launch: throttled, and silent when nothing is new or offline. */
+    /** The quiet check whenever the app is opened: silent when nothing is new or offline. */
     fun checkOnLaunch(context: Context) {
+        // An update being downloaded or installed is not looked for again.
+        if (_state.value is UpdateState.Downloading || _state.value is UpdateState.Installing) return
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
         if (now - prefs.getLong(KEY_LAST_CHECK, 0L) < CHECK_EVERY_MS) return
@@ -100,7 +107,7 @@ object AppUpdates {
                     _state.value = if (manual) UpdateState.UpToDate else UpdateState.Idle
                 } else {
                     _state.value = UpdateState.Available(update)
-                    _promptOnLaunch.value = manual || prefs.getString(KEY_SKIPPED, null) != update.version
+                    _promptOnLaunch.value = manual || putOffVersion != update.version
                 }
             }.onFailure {
                 Log.w(TAG, "update check failed: ${it.message}")
@@ -109,9 +116,10 @@ object AppUpdates {
         }
     }
 
-    /** "Più tardi": not offered again at launch until a newer version comes. */
+    /** "Più tardi": not offered again until the app is started anew. */
+    @Suppress("UNUSED_PARAMETER")
     fun putOff(context: Context, update: AppUpdate) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SKIPPED, update.version).apply()
+        putOffVersion = update.version
         _promptOnLaunch.value = false
     }
 

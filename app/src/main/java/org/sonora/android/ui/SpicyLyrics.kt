@@ -1,10 +1,15 @@
 package org.sonora.android.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -44,12 +49,13 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import org.sonora.android.api.LyricsTiming
 import org.sonora.android.api.WordTiming
 import kotlin.math.PI
 import kotlin.math.cos
@@ -137,10 +143,15 @@ internal object Spicy {
     /** Words sung over a second or longer go letter by letter. */
     const val LETTER_MIN_MS = 1_000L
 
-    const val LIT = 0.85f
-    const val DIM = 0.5f
-    const val SUNG_LINE = 0.5f
-    const val NEXT_LINE = 0.51f
+    /**
+     * Bloom's tones: every line rests dim, the part being sung lights up to nearly white, and a
+     * finished line dims back to rest a moment after it ends. The line's own opacity stays 1, so
+     * the tones are the text's and never compound with it.
+     */
+    const val LIT = 0.94f
+    const val DIM = 0.18f
+    const val REST_DELAY_MS = 250
+    const val REST_MS = 350
 
     /** Blur of a line [distance] lines from the sung one, in dp. */
     fun blur(distance: Int): Dp = if (distance == 0) 0.dp else (1.25f * distance).coerceAtMost(6.8f).dp
@@ -148,44 +159,6 @@ internal object Spicy {
     fun scaleSpring() = SpicySpring(Scale.at(0f), 0.88f, 0.64f)
     fun liftSpring() = SpicySpring(Lift.at(0f), 1.45f, 0.4f)
     fun glowSpring() = SpicySpring(0f, 1.18f, 0.56f)
-
-    /**
-     * The sweep: lit up to [position] (0..1 of the width, may start below 0), then a 20% fade
-     * to dim. Below 0 it is all dim, past 1 all lit.
-     */
-    fun sweep(position: Float, lit: Color, dim: Color): Brush {
-        val a = position
-        val b = position + 0.2f
-        if (b <= 0f) return SolidColor(dim)
-        if (a >= 1f) return SolidColor(lit)
-        fun at(x: Float) = lerp(lit, dim, ((x - a) / 0.2f).coerceIn(0f, 1f))
-        val stops = buildList {
-            add(0f to at(0f))
-            if (a > 0f) add(a to lit)
-            if (b < 1f) add(b to dim)
-            add(1f to at(1f))
-        }
-        return Brush.horizontalGradient(*stops.toTypedArray())
-    }
-}
-
-private fun easeSinOut(x: Float) = sin(x.coerceIn(0f, 1f) * PI.toFloat() / 2f)
-
-/**
- * A line without word timings, cut into its words so it wraps like any other: each word gets a
- * share of the line's time by its length, so the fill still runs across the line as one sweep.
- * As one piece it could not wrap and ran off the screen.
- */
-internal fun spreadLine(text: String, startMs: Long, endMs: Long): List<WordTiming> {
-    val parts = LyricsTiming.splitWords(text).ifEmpty { listOf(text) }
-    val span = (endMs - startMs).coerceAtLeast(parts.size.toLong())
-    val total = parts.sumOf { it.length + 1 }.toDouble()
-    var at = 0
-    return parts.map { part ->
-        val from = startMs + (span * at / total).toLong()
-        at += part.length + 1
-        WordTiming(part, from, startMs + (span * at / total).toLong())
-    }
 }
 
 /** Where a line stands against the clock. */
@@ -213,8 +186,104 @@ private class WordMotion(letters: Int) {
 }
 
 /**
- * A line in Spicy's look. [words] are its timed words (real or estimated); with none the line
- * sweeps as one word from [lineStartMs] to [lineEndMs].
+ * Bloom's sweep: the fill runs along the whole line as one soft edge. The words lie end to end on
+ * one strip (each box holding the space after it); the edge crosses each word in that word's time
+ * and waits where the last one ended through a gap, and every word and letter is drawn from it.
+ * Drawn per word, the edge went out of sight at the end of every word and came back at the start of
+ * the next: the light stopped at each one. Ported from Spicy Lyrics' LyricsAnimator (updateLineSweep).
+ */
+internal object BloomSweep {
+    /** The fade's width, in font sizes. */
+    const val FADE_EM = 0.882f
+
+    /** Once a wrapped row's last word is sung, the rest of the row lights up in this long. */
+    const val RUSH_MS = 500f
+
+    /** How far past a word the fade's far end goes, as a share of the fade. */
+    fun reach(letters: Int, split: Boolean, rowEnd: Boolean): Float = when {
+        split -> if (letters <= 2) 0.25f else 0.12f
+        rowEnd -> 1f
+        letters <= 2 -> 0.5f
+        else -> 0.25f
+    }
+
+    /**
+     * The edge for each word at [position], in px along the strip: the middle of the fade, or
+     * negative infinity while no light has reached the word. [x] and [w] place each word on the
+     * strip; [rowStart] and [rowEnd] mark its wrapped rows.
+     */
+    fun edges(
+        starts: LongArray,
+        ends: LongArray,
+        x: FloatArray,
+        w: FloatArray,
+        rowStart: BooleanArray,
+        rowEnd: BooleanArray,
+        reach: FloatArray,
+        fade: Float,
+        position: Long,
+        out: FloatArray,
+    ) {
+        val half = fade / 2f
+        var reached = Float.NEGATIVE_INFINITY
+        var carried = Float.NEGATIVE_INFINITY
+        for (i in starts.indices) {
+            val start = x[i] - half
+            val from = if (rowStart[i]) start else maxOf(start, carried)
+            val to = maxOf(from, x[i] + w[i] + fade * reach[i] - half)
+            carried = to
+            var at = Float.NEGATIVE_INFINITY
+            if (position >= ends[i]) {
+                at = to
+                val lit = x[i] + w[i] + half
+                if (rowEnd[i] && to < lit) at = to + (lit - to) * minOf(1f, (position - ends[i]) / RUSH_MS)
+            } else if (position > starts[i]) {
+                val span = (ends[i] - starts[i]).coerceAtLeast(1L)
+                at = from + (to - from) * ((position - starts[i]).toFloat() / span)
+            }
+            out[i] = at
+            if (at > reached) reached = at
+        }
+        // A word being sung shows its own edge; one still to come is lit only by the words before
+        // it on its row; one already sung follows the light wherever it is.
+        var before = Float.NEGATIVE_INFINITY
+        for (i in starts.indices) {
+            if (rowStart[i]) before = Float.NEGATIVE_INFINITY
+            val at = out[i]
+            if (position >= ends[i]) out[i] = reached else if (position <= starts[i]) out[i] = before
+            if (at > before) before = at
+        }
+    }
+
+    /** The fill of a box that starts [left] px along the strip: lit before the edge, dim after. */
+    fun brush(edge: Float, left: Float, width: Float, fade: Float, lit: Color, dim: Color): Brush {
+        if (edge == Float.NEGATIVE_INFINITY) return SolidColor(dim)
+        val local = edge - left
+        val half = fade / 2f
+        if (local - half >= width) return SolidColor(lit)
+        if (local + half <= 0f) return SolidColor(dim)
+        return Brush.horizontalGradient(listOf(lit, dim), startX = local - half, endX = local + half)
+    }
+}
+
+/** Where each word, and each letter of a split word, sits on the line: filled in by layout. */
+private class LineStrip(count: Int) {
+    val left = FloatArray(count)
+    val top = FloatArray(count)
+    val width = FloatArray(count)
+    val letterLeft = arrayOfNulls<FloatArray>(count)
+    val letterWidth = arrayOfNulls<FloatArray>(count)
+    // The strip itself, rebuilt each frame from the above.
+    val x = FloatArray(count)
+    val w = FloatArray(count)
+    val rowStart = BooleanArray(count)
+    val rowEnd = BooleanArray(count)
+    val edges = FloatArray(count) { Float.NEGATIVE_INFINITY }
+}
+
+/**
+ * A line in Spicy's look. [words] are its timed words (real or estimated), filled one by one;
+ * with none the line lights up as a whole when it is sung ([SpicyWholeLine]).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -223,19 +292,25 @@ internal fun SpicyLine(
     words: List<WordTiming>,
     lineStartMs: Long,
     lineEndMs: Long,
-    positionMs: Long,
+    position: () -> Long,
     state: SpicyState,
     style: TextStyle,
     reduceMotion: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val tokens = remember(text, words, lineStartMs, lineEndMs) {
-        words.ifEmpty { spreadLine(text, lineStartMs, lineEndMs) }
+    if (words.isEmpty()) {
+        SpicyWholeLine(text, state, style, reduceMotion, modifier)
+        return
     }
+    val positionMs = position()
+    val tokens = words
     val letterCapable = remember(tokens) {
-        tokens.map { it.endMs - it.startMs >= Spicy.LETTER_MIN_MS && it.text.length in 2..12 && words.isNotEmpty() }
+        tokens.map { it.endMs - it.startMs >= Spicy.LETTER_MIN_MS && it.text.length in 2..12 }
     }
     val motions = remember(tokens) { tokens.mapIndexed { i, w -> WordMotion(if (letterCapable[i]) w.text.length else 0) } }
+    val strip = remember(tokens) { LineStrip(tokens.size) }
+    val starts = remember(tokens) { LongArray(tokens.size) { tokens[it].startMs } }
+    val ends = remember(tokens) { LongArray(tokens.size) { tokens[it].endMs } }
     val live = state == SpicyState.Active && !reduceMotion
     // Springs keep moving a little after the line ends, so they settle instead of snapping.
     // Plain holders, not state: written while composing, read only here.
@@ -247,14 +322,40 @@ internal fun SpicyLine(
     val dt = if (clock[1] == 0L || !running) 0f else ((frameKey - clock[1]) / 1e6f).coerceIn(0f, 0.064f)
     clock[1] = frameKey
 
-    val fontPx = with(LocalDensity.current) { style.fontSize.toPx() }
-    val white = Color.White
-    val lit = white.copy(alpha = Spicy.LIT)
-    val dim = white.copy(alpha = Spicy.DIM)
+    val density = LocalDensity.current
+    val fontPx = with(density) { style.fontSize.toPx() }
+    val gapDp = (style.fontSize.value * 0.22f).dp
+    val gapPx = with(density) { gapDp.toPx() }
+    val fade = fontPx * BloomSweep.FADE_EM
+    val lit = Color.White.copy(alpha = Spicy.LIT)
+    val dim = Color.White.copy(alpha = Spicy.DIM)
+    // A finished line dims back to rest a moment after it ends.
+    val sungTone by animateFloatAsState(
+        targetValue = if (state == SpicyState.Sung) 0f else 1f,
+        animationSpec = if (reduceMotion || state != SpicyState.Sung) snap()
+        else tween(Spicy.REST_MS, delayMillis = Spicy.REST_DELAY_MS, easing = FastOutSlowInEasing),
+        label = "spicyRest",
+    )
+
+    // The strip, from where layout put each word, and the edge on it now.
+    if (state == SpicyState.Active) {
+        var at = 0f
+        for (i in tokens.indices) {
+            strip.x[i] = at
+            strip.w[i] = strip.width[i] + gapPx
+            at += strip.w[i]
+            strip.rowStart[i] = i == 0 || strip.top[i] > strip.top[i - 1] + 1f
+            strip.rowEnd[i] = i == tokens.lastIndex || strip.top[i + 1] > strip.top[i] + 1f
+        }
+        val reach = FloatArray(tokens.size) {
+            BloomSweep.reach(tokens[it].text.trim().length, letterCapable[it], strip.rowEnd[it])
+        }
+        BloomSweep.edges(starts, ends, strip.x, strip.w, strip.rowStart, strip.rowEnd, reach, fade, positionMs, strip.edges)
+    }
 
     FlowRow(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy((style.fontSize.value * 0.22f).dp),
+        horizontalArrangement = Arrangement.spacedBy(gapDp),
     ) {
         tokens.forEachIndexed { i, w ->
             val m = motions[i]
@@ -275,13 +376,25 @@ internal fun SpicyLine(
             } else {
                 m.scale.snap(m.scale.goal); m.lift.snap(m.lift.goal); m.glow.snap(m.glow.goal)
             }
-            val sweepAt = if (before) -0.2f else if (after) 1f else -0.2f + 1.2f * p
+            val rest = when (state) {
+                SpicyState.NotSung -> SolidColor(dim)
+                SpicyState.Sung -> SolidColor(lerp(dim, lit, sungTone))
+                SpicyState.Active -> null
+            }
+            val placeWord = Modifier.onPlaced { c ->
+                val at = c.positionInParent()
+                strip.left[i] = at.x
+                strip.top[i] = at.y
+                strip.width[i] = c.size.width.toFloat()
+            }
 
             if (letterCapable[i] && state == SpicyState.Active) {
                 // Letter by letter: each letter has its share of the word's time.
                 val n = w.text.length
+                val lefts = strip.letterLeft[i] ?: FloatArray(n).also { strip.letterLeft[i] = it }
+                val widths = strip.letterWidth[i] ?: FloatArray(n).also { strip.letterWidth[i] = it }
                 Row(
-                    modifier = Modifier.graphicsLayer {
+                    modifier = placeWord.graphicsLayer {
                         translationY = m.lift.position * fontPx
                         transformOrigin = TransformOrigin(0.5f, 1f)
                     }
@@ -297,39 +410,41 @@ internal fun SpicyLine(
                         lg.goal = if (lBefore) 0f else Spicy.Glow.at(t)
                         if (running) { ls.step(dt); ll.step(dt); lg.step(dt) } else { ls.snap(ls.goal); ll.snap(ll.goal); lg.snap(lg.goal) }
                         val g = lg.position.coerceIn(0f, 1f)
-                        val letterSweep = if (lBefore) -0.2f else if (lAfter) 1f else -0.2f + 1.2f * easeSinOut(lp)
+                        val brush = BloomSweep.brush(strip.edges[i], strip.x[i] + lefts[k], widths[k], fade, lit, dim)
                         androidx.compose.material3.Text(
                             text = ch.toString(),
                             style = style.copy(
-                                brush = Spicy.sweep(letterSweep, lit, dim),
-                                shadow = if (g > 0.01f) Shadow(white.copy(alpha = (g * 0.9f).coerceAtMost(0.9f)), Offset.Zero, 4f + 12f * g) else null,
+                                brush = brush,
+                                shadow = if (g > 0.01f) Shadow(Color.White.copy(alpha = (g * 0.9f).coerceAtMost(0.9f)), Offset.Zero, 4f + 12f * g) else null,
                             ),
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.graphicsLayer {
-                                scaleX = ls.position
-                                scaleY = ls.position
-                                translationY = ll.position * 2f * fontPx
-                                transformOrigin = TransformOrigin(0.5f, 1f)
-                            },
+                            modifier = Modifier
+                                .onPlaced { c ->
+                                    lefts[k] = c.positionInParent().x
+                                    widths[k] = c.size.width.toFloat()
+                                }
+                                .graphicsLayer {
+                                    scaleX = ls.position
+                                    scaleY = ls.position
+                                    translationY = ll.position * 2f * fontPx
+                                    transformOrigin = TransformOrigin(0.5f, 1f)
+                                },
                         )
                     }
                 }
             } else {
                 val g = m.glow.position.coerceIn(0f, 1f)
-                val brush = when (state) {
-                    SpicyState.Active -> Spicy.sweep(sweepAt, lit, dim)
-                    else -> SolidColor(white)
-                }
+                val brush = rest ?: BloomSweep.brush(strip.edges[i], strip.x[i], strip.width[i], fade, lit, dim)
                 androidx.compose.material3.Text(
                     text = w.text,
                     style = style.copy(
                         brush = brush,
-                        shadow = if (g > 0.01f) Shadow(white.copy(alpha = (g * 0.35f)), Offset.Zero, 4f + 2f * g) else null,
+                        shadow = if (g > 0.01f) Shadow(Color.White.copy(alpha = (g * 0.35f)), Offset.Zero, 4f + 2f * g) else null,
                     ),
                     maxLines = 1,
                     softWrap = false,
-                    modifier = Modifier.graphicsLayer {
+                    modifier = placeWord.graphicsLayer {
                         scaleX = m.scale.position
                         scaleY = m.scale.position
                         translationY = m.lift.position * fontPx
@@ -339,6 +454,45 @@ internal fun SpicyLine(
             }
         }
     }
+}
+
+/**
+ * A line known only by its start: it lights up all at once when it is sung, grows a little and
+ * glows, and wraps like ordinary text; once over it dims back to rest a moment later.
+ */
+@Composable
+private fun SpicyWholeLine(text: String, state: SpicyState, style: TextStyle, reduceMotion: Boolean, modifier: Modifier) {
+    val active = state == SpicyState.Active
+    val light by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = when {
+            reduceMotion -> snap()
+            active -> tween(durationMillis = 380, easing = FastOutSlowInEasing)
+            else -> tween(Spicy.REST_MS, delayMillis = Spicy.REST_DELAY_MS, easing = FastOutSlowInEasing)
+        },
+        label = "spicyLineLight",
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (state == SpicyState.NotSung) Spicy.Scale.at(0f) else 1f,
+        animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessLow),
+        label = "spicyLineScale",
+    )
+    val white = Color.White
+    val color = lerp(white.copy(alpha = Spicy.DIM), white.copy(alpha = Spicy.LIT), light)
+    androidx.compose.material3.Text(
+        text = text,
+        style = style.copy(
+            color = color,
+            shadow = if (light > 0.01f) Shadow(white.copy(alpha = 0.35f * light), Offset.Zero, 4f + 2f * light) else null,
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                transformOrigin = TransformOrigin(0f, 0.5f)
+            },
+    )
 }
 
 /**

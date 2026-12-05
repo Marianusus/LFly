@@ -104,4 +104,9 @@
     <string name="playlist_mixing_keys_match">Keys match</string>
     <string name="playlist_mixing_keys_clash">Keys far apart</string>
     <string name="playlist_mixing_preview">Preview</string>
+    <string name="playlist_mixing_reading_whole">Reading the whole songs, then the mix can go anywhere…</string>
+    <string name="playlist_mixing_bars_hint">Choose how long the transition between the two songs lasts.</string>
+    <string name="playlist_mixing_preview_failed">Preview did not load: tap play to try again</string>
+    <string name="playlist_mixing_transition_parts">Transition</string>
+    <string name="playlist_mixing_dj_moves">DJ moves</string>
 </resources>

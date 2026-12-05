@@ -455,7 +455,7 @@ private fun SpicyAmbientLyric(
             val next = index + 1
             if (next < lines.size && lines[next].text.isNotBlank()) {
                 val blur = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Spicy.blur(1) else 0.dp
-                Box(Modifier.graphicsLayer { alpha = Spicy.NEXT_LINE }.blur(blur)) {
+                Box(Modifier.blur(blur)) {
                     AmbientLine(lines, next, positionMs, highlightMode, SpicyState.NotSung, motion.reduceMotion, small = true)
                 }
             }
@@ -488,7 +488,7 @@ private fun AmbientLine(
         words = words,
         lineStartMs = line.timeMs,
         lineEndMs = timed.lastOrNull()?.endMs ?: (nextStart ?: (line.timeMs + 4_000L)),
-        positionMs = positionMs,
+        position = { positionMs },
         state = shownState,
         style = if (small) NextLyricStyle else LyricStyle,
         reduceMotion = reduceMotion,

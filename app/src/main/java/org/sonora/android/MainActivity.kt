@@ -65,8 +65,6 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handleShare(intent)
         // The LFly account (Firebase): chat with friends, Google Drive backup.
         org.sonora.android.account.LFlyAccount.start()
-        // A newer LFly on GitHub? Looked at most twice a day, silent when there is none.
-        org.sonora.android.update.AppUpdates.checkOnLaunch(this)
 
         // Once per launch of the app: not when it comes back from the background or the screen is
         // reopened while the app still runs (from the music notification, say).
@@ -98,6 +96,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // A newer LFly on GitHub? Looked for every time the app is opened or brought back.
+        org.sonora.android.update.AppUpdates.checkOnLaunch(this)
     }
 
     override fun onNewIntent(intent: android.content.Intent) {

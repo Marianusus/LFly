@@ -116,4 +116,38 @@ class SpotifyMatchTest {
         )
         assertTrue("Compatible title/artist and ±8s duration must match", matched)
     }
+
+    @Test
+    fun titleThatOnlyContainsTheWantedOneIsAnotherSong() {
+        val matched = youtubeCandidateMatches(
+            wantTitle = "Hotel",
+            wantArtist = normalizeMatchText("DJ Project"),
+            wantDurationMs = 200_000L,
+            candidateId = "yt_abcdefghijk",
+            candidateTitle = "Hotel Room Service",
+            candidateArtist = "DJ Project",
+            candidateDurationMs = 203_000L
+        )
+        assertFalse(matched)
+    }
+
+    @Test
+    fun videoTitleWithArtistAndExtrasStillMatches() {
+        val matched = youtubeCandidateMatches(
+            wantTitle = "Raul Railor",
+            wantArtist = normalizeMatchText("Costi, Florin Salam"),
+            wantDurationMs = 211_000L,
+            candidateId = "yt_abcdefghijk",
+            candidateTitle = "Costi & Florin Salam - Raul Railor (Official Video)",
+            candidateArtist = "Costi",
+            candidateDurationMs = 213_000L
+        )
+        assertTrue(matched)
+    }
+
+    @Test
+    fun storeSuffixAfterADashKeepsTheSong() {
+        assertTrue(sameSongTitle("Distraction - From the film", "Distraction", listOf("Kehlani")))
+        assertFalse(sameSongTitle("Of", "Of ce dor", listOf("Florin Salam")))
+    }
 }

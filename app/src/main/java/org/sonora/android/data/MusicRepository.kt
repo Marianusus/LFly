@@ -494,7 +494,7 @@ class MusicRepository(
     }
 
     /**
-     * Adds every track of [tracks] not already a favourite, after the ones there are, in one write:
+     * Adds every track of [tracks] not already a favourite, ahead of the ones there are, in one write:
      * an import of hundreds of liked songs is saved once. Returns how many were added.
      */
     fun addFavorites(tracks: List<Track>): Int {
@@ -505,7 +505,9 @@ class MusicRepository(
             val fresh = tracks.filter { known.add(it.id) }
             if (fresh.isEmpty()) return 0
             added = fresh.size
-            (current + fresh).also { _favorites.value = it }
+            // Newly liked songs go on top, as a heart in LFly puts them: Spotify and YouTube list
+            // their likes newest first, so their order is kept.
+            (fresh + current).also { _favorites.value = it }
         }
         repositoryScope.launch {
             favoritesMutex.withLock {

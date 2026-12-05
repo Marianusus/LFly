@@ -52,6 +52,7 @@ import org.sonora.android.data.MusicRepository
 import org.sonora.android.data.NetworkMonitor
 import org.sonora.android.party.SyncEngine
 import org.sonora.android.playback.automix.AutomixAnalyzer
+import org.sonora.android.playback.automix.BeatGrid
 import org.sonora.android.playback.dj.DjSession
 import org.sonora.android.playback.automix.AutomixPlanner
 import org.sonora.android.playback.automix.MixAnalysis
@@ -366,6 +367,24 @@ class PlaybackManager private constructor(private val context: Context) {
         else PlanFixes(it.bars, it.exitMs?.let { ms -> ms / 1_000.0 }, it.entryMs?.let { ms -> ms / 1_000.0 })
     }
 
+    /**
+     * The beats of the playing song's ending; of the whole song when the listener put the exit
+     * somewhere in the transition editor, which analysed it all (else the ending's, and the exit
+     * snaps to its nearest bar there).
+     */
+    private fun outgoingMixGrid(trackId: String, pair: MixTransition?): BeatGrid? =
+        pair?.exitMs?.let { automix.grid(trackId, AutomixAnalyzer.Part.FULL) } ?: automix.grid(trackId, AutomixAnalyzer.Part.TAIL)
+
+    /** The beats of the next song's start; of the whole song when the listener chose where it enters. */
+    private fun incomingMixGrid(trackId: String, pair: MixTransition?): BeatGrid? =
+        pair?.entryMs?.let { automix.grid(trackId, AutomixAnalyzer.Part.FULL) } ?: automix.grid(trackId, AutomixAnalyzer.Part.HEAD)
+
+    private fun outgoingMixEnergy(trackId: String, pair: MixTransition?): EnergyProfile? =
+        pair?.exitMs?.let { automix.energy(trackId, AutomixAnalyzer.Part.FULL) } ?: automix.energy(trackId, AutomixAnalyzer.Part.TAIL)
+
+    private fun incomingMixEnergy(trackId: String, pair: MixTransition?): EnergyProfile? =
+        pair?.entryMs?.let { automix.energy(trackId, AutomixAnalyzer.Part.FULL) } ?: automix.energy(trackId, AutomixAnalyzer.Part.HEAD)
+
     /** Where the coming transition will sit: the Automix plan once both edges are analysed, else the fade. */
     private fun updateMixPoint(durationMs: Long) {
         val current = _playbackState.value.currentTrack
@@ -377,13 +396,13 @@ class PlaybackManager private constructor(private val context: Context) {
         val automixOn = automixActive(pair)
         if (automixOn && pair?.beatmatch != false) {
             val next = peekNextTrack()
-            val outgoing = automix.grid(current.id, AutomixAnalyzer.Part.TAIL)
-            val incoming = next?.let { automix.grid(it.id, AutomixAnalyzer.Part.HEAD) }
+            val outgoing = outgoingMixGrid(current.id, pair)
+            val incoming = next?.let { incomingMixGrid(it.id, pair) }
             if (next != null && outgoing != null && incoming != null) {
                 val plan = AutomixPlanner.plan(
                     outgoing, durationMs, incoming,
-                    automix.energy(current.id, AutomixAnalyzer.Part.TAIL),
-                    automix.energy(next.id, AutomixAnalyzer.Part.HEAD),
+                    outgoingMixEnergy(current.id, pair),
+                    incomingMixEnergy(next.id, pair),
                     fixesOf(pair)
                 )
                 if (plan != null) {
@@ -506,10 +525,10 @@ class PlaybackManager private constructor(private val context: Context) {
     private fun tryAutomix(p: ExoPlayer, positionMs: Long, durationMs: Long, request: Long, pair: MixTransition?): Boolean {
         val current = _playbackState.value.currentTrack ?: return false
         val next = peekNextTrack() ?: return false
-        val outgoing = automix.grid(current.id, AutomixAnalyzer.Part.TAIL) ?: return false
-        val incoming = automix.grid(next.id, AutomixAnalyzer.Part.HEAD) ?: return false
-        val outgoingEnergy = automix.energy(current.id, AutomixAnalyzer.Part.TAIL)
-        val incomingEnergy = automix.energy(next.id, AutomixAnalyzer.Part.HEAD)
+        val outgoing = outgoingMixGrid(current.id, pair) ?: return false
+        val incoming = incomingMixGrid(next.id, pair) ?: return false
+        val outgoingEnergy = outgoingMixEnergy(current.id, pair)
+        val incomingEnergy = incomingMixEnergy(next.id, pair)
         val plan = AutomixPlanner.plan(outgoing, durationMs, incoming, outgoingEnergy, incomingEnergy, fixesOf(pair))
             ?: return false
         // When the incoming song starts past its first moments, hand off a little early so the bars
@@ -582,14 +601,18 @@ class PlaybackManager private constructor(private val context: Context) {
      * Analyses one end of [track] for a mixed playlist, finding its stream first. Null when the song
      * cannot be read (no stream, too short for its ending to be told apart).
      */
-    internal suspend fun analyzeForMix(track: Track, part: AutomixAnalyzer.Part): MixAnalysis? {
+    internal suspend fun analyzeForMix(
+        track: Track,
+        part: AutomixAnalyzer.Part,
+        onWaveform: ((org.sonora.android.playback.automix.Waveform) -> Unit)? = null,
+    ): MixAnalysis? {
         automix.analysis(track.id, part)?.let { return it }
         if (part == AutomixAnalyzer.Part.TAIL && track.durationMs < AutomixPlanner.MIN_SONG_MS) return null
         val source = mixSourceFor(track) ?: run {
             automix.markUnavailable(track.id, part)
             return null
         }
-        return automix.analyze(track.id, source, part, track.durationMs)
+        return automix.analyze(track.id, source, part, track.durationMs, onWaveform)
     }
 
     /** True when this end of the song could not be read lately, so it is not worth trying again yet. */
