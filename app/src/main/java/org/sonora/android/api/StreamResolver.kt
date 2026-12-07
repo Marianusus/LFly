@@ -87,10 +87,11 @@ internal fun youtubeCandidateMatches(
     candidateDurationMs: Long
 ): Boolean {
     if (!candidateId.startsWith("yt_")) return false
+    // The wanted title may come raw: its brackets and dashes help tell its core.
+    val wantNorm = normalizeMatchText(wantTitle)
     val cTitle = normalizeMatchText(candidateTitle)
     val cArtist = normalizeMatchText(candidateArtist)
-    val titleOk = cTitle.isNotBlank() && wantTitle.isNotBlank() &&
-        (cTitle == wantTitle || cTitle.contains(wantTitle) || wantTitle.contains(cTitle))
+    val titleOk = sameSongTitle(wantTitle, candidateTitle, listOf(wantArtist, candidateArtist))
     val artistOk = matchArtist(wantArtist, cArtist).compatible
     // TODO(duration-match): when a duration is unknown (<= 0) this guard currently
     // PASSES on title+artist alone, so a YT/Spotify track with no duration can be
@@ -98,9 +99,61 @@ internal fun youtubeCandidateMatches(
     // Fix (requires explicit authorization + tests, NOT done in the artist-UX phase):
     // require exact normalized-title equality + compatible artist when both durations
     // are unknown, else treat as no-match. See ARTIST_METADATA_UX_PLAN.md §B.
-    val durationOk = wantDurationMs <= 0 || candidateDurationMs <= 0 ||
-        abs(candidateDurationMs - wantDurationMs) <= 8000
-    return titleOk && artistOk && durationOk
+    val durationKnown = wantDurationMs > 0 && candidateDurationMs > 0
+    val durationOk = !durationKnown || abs(candidateDurationMs - wantDurationMs) <= 8000
+    // Without both lengths only the very same title is taken (no wrong song for a namesake).
+    val exactWhenUnknown = durationKnown || cTitle == wantNorm
+    // A remix, live take or cover the wanted title does not name is another recording, even when
+    // its title contains the song's ("Saint Tropez (Costi Tech Mix)" for "Saint Tropez").
+    val extraVersion = versionWords(cTitle).any { it !in versionWords(wantNorm) }
+    return titleOk && artistOk && durationOk && exactWhenUnknown && !extraVersion
+}
+
+private val TITLE_SEPARATOR = Regex("\\s+[-–—|]\\s*|\\s*[-–—|]\\s+")
+private val BRACKETED = Regex("[(\\[{][^)\\]}]*[)\\]}]")
+
+/**
+ * The forms a title can be told by: the whole of it, and its core once the extras a YouTube or
+ * store title adds are taken off — what stands in brackets ("feat. X", "Official Video") and the
+ * parts that are only an artist's name ("Florin Salam - Saint Tropez"). The first part left is
+ * a form too, so "Song - From the movie" still knows "Song".
+ */
+internal fun titleForms(title: String, artists: List<String>): Set<String> {
+    val whole = normalizeMatchText(title)
+    val names = artists.map { normalizeMatchText(it) }.filter { it.isNotBlank() }
+    val parts = title.replace(BRACKETED, " ").split(TITLE_SEPARATOR)
+        .map { normalizeMatchText(it) }
+        .filter { it.isNotBlank() }
+    val titled = parts.filterNot { part -> names.any { name -> part == name || part.contains(name) } }
+        .ifEmpty { parts }
+    return buildSet {
+        if (whole.isNotBlank()) add(whole)
+        if (titled.isNotEmpty()) {
+            add(titled.joinToString(" "))
+            add(titled.first())
+        }
+    }
+}
+
+/**
+ * The same song by title. A title that only contains the other one is another song ("Hotel" is
+ * not "Hotel Room Service"), so the titles must agree once their extras are off.
+ */
+internal fun sameSongTitle(wantTitle: String, candidateTitle: String, artists: List<String>): Boolean {
+    val want = titleForms(wantTitle, artists)
+    val candidate = titleForms(candidateTitle, artists)
+    return want.isNotEmpty() && want.any { it in candidate }
+}
+
+private val VERSION_WORDS = listOf(
+    "remix", "mix", "live", "edit", "version", "acoustic", "instrumental", "cover", "karaoke", "sped up", "slowed",
+    "reverb", "remake", "bootleg", "rework", "mashup", "nightcore", "8d", "extended", "unplugged"
+)
+
+/** The version words in an already normalized title, as whole words. */
+internal fun versionWords(normalized: String): Set<String> {
+    val padded = " ${normalized.replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()} "
+    return VERSION_WORDS.filter { padded.contains(" $it ") }.toSet()
 }
 
 /**
@@ -304,7 +357,7 @@ open class StreamResolver(
 
             // D. JioSaavn full stream (only if YouTube Music did not resolve)
             if (directStream == null) {
-                directStream = resolveJioSaavnDirect(cleanTitle, cleanArtist)
+                directStream = resolveJioSaavnDirect(cleanTitle, cleanArtist, track.durationMs)
             }
 
             // E. Invidious as the last fallback
@@ -468,6 +521,15 @@ open class StreamResolver(
 
     private val monochromePaused: Boolean get() = System.currentTimeMillis() < monochromePausedUntil
 
+    /**
+     * Monochrome found the song but then could not deliver it fast enough (playback stalled on its
+     * stream): the next songs come from YouTube Music for [MONOCHROME_PAUSE_MS].
+     */
+    fun pauseMonochrome(reason: String) {
+        monochromePausedUntil = System.currentTimeMillis() + MONOCHROME_PAUSE_MS
+        Log.w(TAG, "Monochrome paused for ${MONOCHROME_PAUSE_MS / 60_000} min: $reason")
+    }
+
     /** Lookups that keep running after the race has picked a winner; their answer is simply dropped. */
     private val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -552,14 +614,14 @@ open class StreamResolver(
     /**
      * JioSaavn full-stream resolution for yt_ tracks (only after YouTube Music fails).
      */
-    private suspend fun resolveJioSaavnDirect(cleanTitle: String, cleanArtist: String): StreamSource? {
+    private suspend fun resolveJioSaavnDirect(cleanTitle: String, cleanArtist: String, durationMs: Long = 0L): StreamSource? {
         return try {
             val healthySaavn = apiHealthManager.getActiveMirrors(EndpointType.JIOSAAVN)
             if (healthySaavn.isNotEmpty()) {
                 jioSaavnFallbackClient.updateMirrors(healthySaavn)
             }
             val result = withTimeoutOrNull(TIER_TIMEOUT_MS) {
-                jioSaavnFallbackClient.resolveStream(cleanTitle, cleanArtist, AudioQuality.HIGH)
+                jioSaavnFallbackClient.resolveStream(cleanTitle, cleanArtist, AudioQuality.HIGH, durationMs.takeIf { it > 0 })
             }
             if (result != null && result.isSuccess) {
                 val stream = result.getOrNull()
@@ -643,7 +705,7 @@ open class StreamResolver(
         resolvePrimary(source, monochrome = tryMonochrome, youTube = tryYouTube)?.let { return it }
 
         // D. JioSaavn full stream
-        resolveJioSaavnDirect(cleanTitle, cleanArtist)?.let { return it }
+        resolveJioSaavnDirect(cleanTitle, cleanArtist, track.durationMs)?.let { return it }
 
         // E. Invidious last fallback (by title/artist)
         return resolveInvidiousDirect("", cleanTitle, cleanArtist, track.durationMs)
@@ -663,26 +725,36 @@ open class StreamResolver(
     private suspend fun resolveReliableYouTubeMatch(track: Track): Track? {
         val query = "${track.title} ${track.artist}".trim()
         if (query.isBlank()) return null
+        pickYouTubeMatch(track, searchYouTube(track, query))?.let { return it }
+        // Spotify's full title and every credited artist can bury the song under other results:
+        // asked again by the bare title and the first artist, it is often the first one.
+        val bare = "${sanitizeTitle(track.title, track.artist)} ${sanitizeArtist(track.artist)}".trim()
+        if (bare.isBlank() || bare.equals(query, ignoreCase = true)) return null
+        Log.d("SpotifyMatch", "no match for '$query', asking again as '$bare'")
+        return pickYouTubeMatch(track, searchYouTube(track, bare))
+    }
 
-        val results = try {
-            val search = youTubeSearchOverride
-            val res = if (search != null) {
-                search(query, 5)
-            } else {
-                withTimeoutOrNull(TIER_TIMEOUT_MS) { youTubeMusicClient.searchTracks(query, limit = 5) }?.getOrNull().orEmpty()
-            }
-            res
-        } catch (e: Exception) {
-            Log.w(TAG, "YT match search failed for '${track.title}': ${e.message}")
-            emptyList()
+    private suspend fun searchYouTube(track: Track, query: String): List<Track> = try {
+        val search = youTubeSearchOverride
+        if (search != null) {
+            search(query, 5)
+        } else {
+            withTimeoutOrNull(TIER_TIMEOUT_MS) { youTubeMusicClient.searchTracks(query, limit = 10) }?.getOrNull().orEmpty()
         }
+    } catch (e: Exception) {
+        Log.w(TAG, "YT match search failed for '${track.title}': ${e.message}")
+        emptyList()
+    }
+
+    private fun pickYouTubeMatch(track: Track, results: List<Track>): Track? {
         if (results.isEmpty()) return null
 
-        val wantTitle = normalizeMatchText(sanitizeTitle(track.title, track.artist))
+        val wantRawTitle = sanitizeTitle(track.title, track.artist)
+        val wantTitle = normalizeMatchText(wantRawTitle)
         val wantArtist = normalizeMatchText(track.artist)
-        return results.firstOrNull { candidate ->
+        val matches = results.filter { candidate ->
             val accepted = youtubeCandidateMatches(
-                wantTitle = wantTitle,
+                wantTitle = wantRawTitle,
                 wantArtist = wantArtist,
                 wantDurationMs = track.durationMs,
                 candidateId = candidate.id,
@@ -700,8 +772,7 @@ open class StreamResolver(
                 )
             }
             if (!accepted) {
-                val titleOk = cTitle.isNotBlank() && wantTitle.isNotBlank() &&
-                    (cTitle == wantTitle || cTitle.contains(wantTitle) || wantTitle.contains(cTitle))
+                val titleOk = sameSongTitle(wantRawTitle, candidate.title, listOf(wantArtist, candidate.artist))
                 val durationOk = track.durationMs <= 0 || candidate.durationMs <= 0 ||
                     abs(candidate.durationMs - track.durationMs) <= 8000
                 val diff = if (track.durationMs > 0 && candidate.durationMs > 0) {
@@ -719,6 +790,13 @@ open class StreamResolver(
                 Log.d("SpotifyMatch", "reject id=${candidate.id} title='$cTitle' artist='$cArtist' durDiff=${diff}ms reason=$reason")
             }
             accepted
+        }
+        // Of those that fit, the one that is the song most surely: the same title, then the
+        // closest length (not merely the first result, often a remix).
+        return matches.minByOrNull { candidate ->
+            val sameTitle = normalizeMatchText(candidate.title) == wantTitle
+            val diff = if (track.durationMs > 0 && candidate.durationMs > 0) abs(candidate.durationMs - track.durationMs) else 9_000L
+            (if (sameTitle) 0L else 100_000L) + diff
         }
     }
 
@@ -787,7 +865,7 @@ open class StreamResolver(
 
             val saavnStart = System.currentTimeMillis()
             val jioResult = withTimeoutOrNull(TIER_TIMEOUT_MS) {
-                jioSaavnFallbackClient.resolveStream(cleanTitle, cleanArtist, quality ?: AudioQuality.HIGH)
+                jioSaavnFallbackClient.resolveStream(cleanTitle, cleanArtist, quality ?: AudioQuality.HIGH, durationMs.takeIf { it > 0 })
             }
 
             if (jioResult != null && jioResult.isSuccess) {

@@ -96,7 +96,7 @@ fun ShareTrackDialog(
     Dialog(onDismissRequest = onDismiss) {
         Card(
             shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = SonoraSurfaceCard),
+            colors = CardDefaults.cardColors(containerColor = org.sonora.android.ui.theme.SonoraOpaqueSurfaceCard),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp)

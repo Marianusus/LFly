@@ -254,31 +254,9 @@ fun MiniPlayer(
                         overflow = TextOverflow.Ellipsis
                     )
                     // Playing on another LFly or on the watch: say where, as Spotify's green device line does.
-                    val playingOn by org.sonora.android.connect.ConnectManager.following.collectAsState()
-                    val watchSpeaking by org.sonora.android.wear.WatchSpeaker.watch.collectAsState()
-                    val onWatch = watchSpeaking
-                    val deviceName = playingOn?.name ?: onWatch?.name
-                    if (deviceName != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (playingOn == null && onWatch != null) {
-                                    androidx.compose.material.icons.Icons.Default.Watch
-                                } else {
-                                    androidx.compose.material.icons.Icons.Default.Speaker
-                                },
-                                contentDescription = null,
-                                tint = org.sonora.android.ui.theme.SonoraEmerald,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = deviceName,
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                                color = org.sonora.android.ui.theme.SonoraEmerald,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                    val elsewhere = rememberPlayingElsewhere()
+                    if (elsewhere != null) {
+                        PlayingOnLine(elsewhere, isPlaying)
                     } else {
                         ArtistLinks(
                             track = track,

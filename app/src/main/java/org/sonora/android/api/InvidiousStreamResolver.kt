@@ -195,18 +195,17 @@ open class InvidiousStreamResolver(
         val cleanTargetTitle = targetTitle.lowercase().trim()
         val cleanTargetArtist = targetArtist.lowercase().trim()
 
+        // The very song or nothing: a video whose title only shares words with the wanted one, or
+        // only contains it ("Hotel" in "Hotel Room Service"), is another song of the same artist.
+        if (!sameSongTitle(targetTitle, item.title.orEmpty(), listOf(targetArtist, item.author.orEmpty()))) return 0
+        if (targetDurationMs != null && targetDurationMs > 0 && item.lengthSeconds != null && item.lengthSeconds > 0 &&
+            kotlin.math.abs(targetDurationMs / 1000 - item.lengthSeconds) > 20
+        ) return 0
+
         var score = 0
 
         // 1. Title matching
-        if (titleLower.contains(cleanTargetTitle) || cleanTargetTitle.contains(titleLower)) {
-            score += 50
-        } else {
-            val words = cleanTargetTitle.split("\\s+".toRegex()).filter { it.length > 2 }
-            val matchingWords = words.count { titleLower.contains(it) }
-            if (words.isNotEmpty()) {
-                score += (matchingWords * 40) / words.size
-            }
-        }
+        score += 50
 
         // 2. Artist matching (author or in title)
         if (cleanTargetArtist.isNotBlank()) {

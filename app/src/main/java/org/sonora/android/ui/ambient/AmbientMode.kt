@@ -23,17 +23,6 @@ internal fun shouldShowAmbient(
 internal fun ambientBurnInOffset(step: Long): Pair<Int, Int> =
     BURN_IN_PATH[Math.floorMod(step, BURN_IN_PATH.size.toLong()).toInt()]
 
-/** Splits a sweep over wrapped text: each row fills only after the one above it is complete. */
-internal fun lyricRevealRows(rowWidths: List<Float>, reveal: Float): List<Float> {
-    var remaining = reveal.coerceIn(0f, 1f) * rowWidths.sum()
-    return rowWidths.map { width ->
-        if (width <= 0f) return@map 0f
-        val shown = minOf(remaining, width)
-        remaining -= shown
-        shown / width
-    }
-}
-
 internal const val AMBIENT_BURN_IN_STEP_MS = 60_000L
 internal const val AMBIENT_CONTROLS_TIMEOUT_MS = 4_000L
 

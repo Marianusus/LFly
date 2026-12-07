@@ -44,6 +44,7 @@ class MusicRepository(
 ) {
 
     companion object {
+        private val TIKTOK_MARKER = Regex("\\s*\\[tt\\d+]$")
         private const val TAG = "MusicRepository"
         private const val FILE_FAVORITES = "favorites.json"
         private const val FILE_HISTORY = "history.json"
@@ -493,7 +494,7 @@ class MusicRepository(
     }
 
     /**
-     * Adds every track of [tracks] not already a favourite, after the ones there are, in one write:
+     * Adds every track of [tracks] not already a favourite, ahead of the ones there are, in one write:
      * an import of hundreds of liked songs is saved once. Returns how many were added.
      */
     fun addFavorites(tracks: List<Track>): Int {
@@ -504,7 +505,9 @@ class MusicRepository(
             val fresh = tracks.filter { known.add(it.id) }
             if (fresh.isEmpty()) return 0
             added = fresh.size
-            (current + fresh).also { _favorites.value = it }
+            // Newly liked songs go on top, as a heart in LFly puts them: Spotify and YouTube list
+            // their likes newest first, so their order is kept.
+            (fresh + current).also { _favorites.value = it }
         }
         repositoryScope.launch {
             favoritesMutex.withLock {
@@ -1806,7 +1809,10 @@ class MusicRepository(
             .replace(Regex("\\.(wav|mp3|m4a|opus|flac)$", RegexOption.IGNORE_CASE), "")
             // DownloadManager appends " [hash]" to the audio file name.
             .replace(Regex("\\s*\\[[0-9a-fA-F]{8}]$"), "")
+            // TikTok imports end with " [tt<video id>]".
+            .replace(TIKTOK_MARKER, "")
             .trim()
+        val fromTikTok = TIKTOK_MARKER.containsMatchIn(file.nameWithoutExtension)
 
         val parts = cleanBaseName.split(" - ")
         val parsedArtist: String
@@ -1828,7 +1834,7 @@ class MusicRepository(
 
         val finalTitle = metaTitle?.takeIf { it.isNotBlank() } ?: parsedTitle
         val finalArtist = metaArtist?.takeIf { it.isNotBlank() } ?: parsedArtist
-        val finalAlbum = metaAlbum?.takeIf { it.isNotBlank() } ?: "Download yt-dlp"
+        val finalAlbum = metaAlbum?.takeIf { it.isNotBlank() } ?: if (fromTikTok) "TikTok" else "Download yt-dlp"
 
         val localId = "local_${file.name.hashCode()}"
         // yt-dlp often writes the thumbnail next to the audio with the same base name.

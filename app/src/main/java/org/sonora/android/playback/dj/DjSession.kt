@@ -333,7 +333,8 @@ class DjSession private constructor(private val context: Context) {
             topPlayedTracks = repository.topPlayedTracks(15).map { it to repository.playCountOf(it.id) },
             topPlayedArtists = repository.topPlayedArtists(10),
             dislikedTrackIds = dislikedIds,
-            dislikedArtists = dislikedArtists
+            dislikedArtists = dislikedArtists,
+            playStats = repository.playStats.value
         )
         return playbackManager.recommendationEngine.getRecommendedTracks(
             currentTrack = seed,

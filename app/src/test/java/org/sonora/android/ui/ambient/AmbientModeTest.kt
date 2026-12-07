@@ -55,20 +55,6 @@ class AmbientModeTest {
     }
 
     @Test
-    fun `the lyric sweep fills the first row before the second`() {
-        assertEquals(listOf(0.5f, 0f), lyricRevealRows(listOf(100f, 100f), 0.25f))
-        assertEquals(listOf(1f, 0.5f), lyricRevealRows(listOf(100f, 100f), 0.75f))
-    }
-
-    @Test
-    fun `the lyric sweep stays in bounds and survives empty rows`() {
-        assertEquals(listOf(0f), lyricRevealRows(listOf(100f), -1f))
-        assertEquals(listOf(1f), lyricRevealRows(listOf(100f), 2f))
-        assertEquals(listOf(0f, 1f), lyricRevealRows(listOf(0f, 100f), 1f))
-        assertEquals(emptyList<Float>(), lyricRevealRows(emptyList(), 1f))
-    }
-
-    @Test
     fun `burn in offsets stay small, change at every step and repeat`() {
         val offsets = (0L until 8L).map(::ambientBurnInOffset)
 

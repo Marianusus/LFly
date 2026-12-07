@@ -1,7 +1,11 @@
 package org.sonora.android.playback
 
 import android.util.Log
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.sonora.android.api.DeezerClient
 import org.sonora.android.api.YouTubeMusicClient
@@ -15,14 +19,18 @@ import kotlin.math.abs
 /**
  * Taste-driven recommendation and continuous radio engine for Sonora.
  *
- * Candidate sources are now YouTube Music (InnerTube) instead of Deezer:
- *   1. Seed track radio (`RDAMVM<videoId>` browse) — cohesive algorithmic station.
- *   2. Taste artist top tracks (followed artists + top-played artists from play stats).
- *   3. Taste seed track radio (recent history / top-played tracks).
- *   4. Artist text-search fallback.
+ * Candidates come from YouTube Music, fetched in parallel:
+ *   1. the seed track's radio (`RDAMVM<videoId>`);
+ *   2. top tracks of the artists the listener likes most (followed, played, finished);
+ *   3. radios of the listener's strongest tracks;
+ *   4. an artist search when the pool is still thin.
  *
- * The scoring, anti-repetition (LRU + signature dedup), artist diversity and dislike
- * filtering logic is source-agnostic and retained from the previous engine.
+ * Every time a candidate shows up it adds evidence: the source's weight × how strong the seed is ×
+ * how high YouTube placed it. A song several of your songs lead to ranks above a song only one
+ * does (consensus, the core of collaborative filtering). On top of that come the listener's artist
+ * affinity, the songs and artists they keep skipping, tempo and loudness when known, and a small
+ * daily rotation for the home. Dislikes, junk filtering, anti-repetition and artist diversity
+ * are as before.
  */
 class RecommendationEngine(
     private val youTubeMusicClient: YouTubeMusicClient = YouTubeMusicClient(),
@@ -36,6 +44,17 @@ class RecommendationEngine(
         private const val MAX_ARTIST_TRACK_RATIO = 2 // Max tracks by same artist per batch of 10
         private const val MAX_TASTE_ARTISTS = 4
         private const val MAX_TASTE_TRACKS = 3
+        private const val HOME_TASTE_ARTISTS = 6
+        private const val HOME_TASTE_TRACKS = 6
+        /** At this position in a list a candidate counts half as much as the first one. */
+        internal const val POSITION_HALF_LIFE = 10f
+        /** Points per unit of evidence: one top hit of the seed radio is worth what it was before. */
+        internal const val EVIDENCE_POINTS = 45f
+        internal const val CONSENSUS_POINTS = 12f
+        internal const val MAX_CONSENSUS_POINTS = 36f
+        internal const val AFFINITY_POINTS = 22f
+        internal const val SKIPPED_ARTIST_PENALTY = 35f
+        internal const val DAILY_ROTATION_POINTS = 6
 
         @Volatile
         private var instance: RecommendationEngine? = null
@@ -64,17 +83,35 @@ class RecommendationEngine(
         val rank: Int?
     )
 
-    enum class CandidateSource(val baseScore: Float) {
-        SEED_RADIO(45f),          // Seed track YouTube radio/mix
-        TASTE_ARTIST_TOP(40f),    // Top tracks of followed / top-played artists
-        TASTE_TRACK_RADIO(30f),   // Radio of taste seed tracks (history / top-played)
-        SEARCH_FALLBACK(15f)      // Artist text search
+    enum class CandidateSource(val weight: Float) {
+        SEED_RADIO(1.0f),          // Seed track YouTube radio/mix
+        TASTE_ARTIST_TOP(0.85f),   // Top tracks of liked artists
+        TASTE_TRACK_RADIO(0.7f),   // Radio of the listener's strongest tracks
+        SEARCH_FALLBACK(0.35f)     // Artist text search
     }
 
-    private data class CandidateWithMeta(
-        val track: Track,
-        val source: CandidateSource
-    )
+    /** A candidate with the evidence gathered for it across every list it appeared in. */
+    internal class CandidateWithMeta(val track: Track) {
+        var evidence = 0f
+        var hits = 0
+    }
+
+    /** Collects candidates; the same song from several lists sums its evidence. */
+    internal class CandidatePool {
+        private val byId = LinkedHashMap<String, CandidateWithMeta>()
+        val size: Int get() = byId.size
+        val all: List<CandidateWithMeta> get() = byId.values.toList()
+
+        /** [tracks] in the source's order: the first ones count the most. */
+        fun addList(tracks: List<Track>, source: CandidateSource, seedWeight: Float = 1f) {
+            tracks.forEachIndexed { position, track ->
+                if (!track.id.startsWith("yt_")) return@forEachIndexed
+                val meta = byId.getOrPut(track.id) { CandidateWithMeta(track) }
+                meta.evidence += source.weight * seedWeight / (1f + position / POSITION_HALF_LIFE)
+                meta.hits++
+            }
+        }
+    }
 
     private data class ScoredCandidate(
         val track: Track,
@@ -149,55 +186,25 @@ class RecommendationEngine(
 
             val seedProfile = resolveAcousticProfile(currentTrack)
 
-            val candidates = mutableListOf<CandidateWithMeta>()
-            val seenCandidateIds = mutableSetOf<String>()
-
-            fun addCandidate(track: Track, source: CandidateSource) {
-                if (track.id.startsWith("yt_") && seenCandidateIds.add(track.id)) {
-                    candidates.add(CandidateWithMeta(track, source))
-                }
-            }
-
-            // Tier 1: seed track YouTube radio/mix.
-            val seedVideoId = resolveVideoId(currentTrack)
-            if (seedVideoId != null) {
-                youTubeMusicClient.getYouTubeRadio(seedVideoId, limit = 50)
-                    .onSuccess { radio ->
-                        Log.d(TAG, "Seed radio returned ${radio.size} tracks for videoId=$seedVideoId")
-                        radio.forEach { addCandidate(it, CandidateSource.SEED_RADIO) }
-                    }
-                    .onFailure { Log.w(TAG, "Seed radio query failed: ${it.message}") }
-            }
-
-            // Tier 2: taste artist top tracks (followed + top-played artists).
-            tasteProfile?.seedArtists
-                ?.asSequence()
-                ?.filter { !it.browseId.isNullOrBlank() }
-                ?.filter { normalizeArtist(it.name) !in dislikedArtistsNorm }
-                ?.take(MAX_TASTE_ARTISTS)
-                ?.forEach { seed ->
-                    youTubeMusicClient.getYouTubeArtistTopTracks(seed.browseId!!, limit = 12)
-                        .onSuccess { tracks -> tracks.forEach { addCandidate(it, CandidateSource.TASTE_ARTIST_TOP) } }
-                        .onFailure { Log.w(TAG, "Artist top tracks failed for ${seed.name}: ${it.message}") }
-                }
-
-            // Tier 3: radio for taste seed tracks (history / top-played), excluding the current seed.
-            tasteProfile?.seedTracks
-                ?.asSequence()
-                ?.filter { it.id != currentTrack.id }
-                ?.filter { normalizeArtist(it.artist) !in dislikedArtistsNorm }
-                ?.take(MAX_TASTE_TRACKS)
-                ?.forEach { seedTrack ->
-                    val vid = resolveVideoId(seedTrack) ?: return@forEach
-                    youTubeMusicClient.getYouTubeRadio(vid, limit = 15)
-                        .onSuccess { radio -> radio.forEach { addCandidate(it, CandidateSource.TASTE_TRACK_RADIO) } }
-                }
+            val pool = CandidatePool()
+            gather(
+                pool = pool,
+                seedRadio = resolveVideoId(currentTrack),
+                tasteProfile = tasteProfile,
+                skipTrackId = currentTrack.id,
+                dislikedArtistsNorm = dislikedArtistsNorm,
+                dislikedTrackIds = combinedDislikedTrackIds,
+                maxArtists = MAX_TASTE_ARTISTS,
+                maxTracks = MAX_TASTE_TRACKS,
+                trackRadioLimit = 15
+            )
 
             // Fallback: artist text search when the pool is still small (no global charts).
-            if (candidates.size < count * 2) {
+            if (pool.size < count * 2) {
                 youTubeMusicClient.searchTracks(currentTrack.artist, limit = 20)
-                    .onSuccess { results -> results.forEach { addCandidate(it, CandidateSource.SEARCH_FALLBACK) } }
+                    .onSuccess { pool.addList(it, CandidateSource.SEARCH_FALLBACK) }
             }
+            val candidates = pool.all
 
             if (candidates.isEmpty()) {
                 Log.w(TAG, "No candidate tracks found for recommendation")
@@ -214,7 +221,7 @@ class RecommendationEngine(
                 historyTracks = historyTracks,
                 dislikedTrackIds = combinedDislikedTrackIds,
                 dislikedArtists = combinedDislikedArtists,
-                preferredArtists = tasteProfile?.seedArtists?.map { it.name }?.toSet().orEmpty()
+                tasteProfile = tasteProfile
             )
 
             for (track in filtered) {
@@ -247,48 +254,30 @@ class RecommendationEngine(
                 .filter { it.isNotBlank() }
                 .toSet()
 
-            val candidates = mutableListOf<CandidateWithMeta>()
-            val seenCandidateIds = mutableSetOf<String>()
+            val pool = CandidatePool()
+            gather(
+                pool = pool,
+                seedRadio = null,
+                tasteProfile = tasteProfile,
+                skipTrackId = null,
+                dislikedArtistsNorm = dislikedArtistsNorm,
+                dislikedTrackIds = combinedDislikedTrackIds,
+                maxArtists = HOME_TASTE_ARTISTS,
+                maxTracks = HOME_TASTE_TRACKS,
+                trackRadioLimit = 25
+            )
 
-            fun addCandidate(track: Track, source: CandidateSource) {
-                if (track.id.startsWith("yt_") && seenCandidateIds.add(track.id)) {
-                    candidates.add(CandidateWithMeta(track, source))
-                }
-            }
-
-            // 1. Artist top tracks for followed / top-played artists.
-            tasteProfile.seedArtists
-                .asSequence()
-                .filter { !it.browseId.isNullOrBlank() }
-                .filter { normalizeArtist(it.name) !in dislikedArtistsNorm }
-                .take(MAX_TASTE_ARTISTS)
-                .forEach { seed ->
-                    youTubeMusicClient.getYouTubeArtistTopTracks(seed.browseId!!, limit = 12)
-                        .onSuccess { tracks -> tracks.forEach { addCandidate(it, CandidateSource.TASTE_ARTIST_TOP) } }
-                        .onFailure { Log.w(TAG, "Home artist top tracks failed for ${seed.name}: ${it.message}") }
-                }
-
-            // 2. Radio of the strongest seed tracks (top-played / recent history).
-            tasteProfile.seedTracks
-                .asSequence()
-                .filter { normalizeArtist(it.artist) !in dislikedArtistsNorm && it.id !in combinedDislikedTrackIds }
-                .take(MAX_TASTE_ARTISTS)
-                .forEach { seedTrack ->
-                    val vid = resolveVideoId(seedTrack) ?: return@forEach
-                    youTubeMusicClient.getYouTubeRadio(vid, limit = 15)
-                        .onSuccess { radio -> radio.forEach { addCandidate(it, CandidateSource.TASTE_TRACK_RADIO) } }
-                }
-
-            // 3. Last-resort artist search for the strongest seed track (no global charts).
-            if (candidates.size < count) {
+            // Last-resort artist search for the strongest seed (no global charts).
+            if (pool.size < count) {
                 val fallbackArtist = tasteProfile.seedArtists.firstOrNull { normalizeArtist(it.name) !in dislikedArtistsNorm }
                     ?.name
                     ?: tasteProfile.seedTracks.firstOrNull()?.artist
                 if (!fallbackArtist.isNullOrBlank()) {
                     youTubeMusicClient.searchTracks(fallbackArtist, limit = 20)
-                        .onSuccess { results -> results.forEach { addCandidate(it, CandidateSource.SEARCH_FALLBACK) } }
+                        .onSuccess { pool.addList(it, CandidateSource.SEARCH_FALLBACK) }
                 }
             }
+            val candidates = pool.all
 
             if (candidates.isEmpty()) {
                 Log.w(TAG, "No candidates found for home recommendations")
@@ -307,7 +296,8 @@ class RecommendationEngine(
                 historyTracks = if (historyTracks.isNotEmpty()) historyTracks else tasteProfile.seedTracks,
                 dislikedTrackIds = combinedDislikedTrackIds,
                 dislikedArtists = combinedDislikedArtists,
-                preferredArtists = tasteProfile.seedArtists.map { it.name }.toSet()
+                tasteProfile = tasteProfile,
+                rotation = true
             )
 
             Log.i(TAG, "Generated ${filtered.size} home recommendations")
@@ -316,6 +306,54 @@ class RecommendationEngine(
             Log.e(TAG, "Error generating home recommendations", e)
             emptyList()
         }
+    }
+
+    /**
+     * Fetches every candidate list at once: the seed radio, the liked artists' top tracks and the
+     * strongest tracks' radios. Stronger seeds lend more weight to what they bring.
+     */
+    private suspend fun gather(
+        pool: CandidatePool,
+        seedRadio: String?,
+        tasteProfile: TasteProfile?,
+        skipTrackId: String?,
+        dislikedArtistsNorm: Set<String>,
+        dislikedTrackIds: Set<String>,
+        maxArtists: Int,
+        maxTracks: Int,
+        trackRadioLimit: Int
+    ) = coroutineScope {
+        val lists = mutableListOf<Deferred<Pair<List<Track>, Pair<CandidateSource, Float>>?>>()
+        if (seedRadio != null) {
+            lists += async {
+                youTubeMusicClient.getYouTubeRadio(seedRadio, limit = 50)
+                    .onFailure { Log.w(TAG, "Seed radio query failed: ${it.message}") }
+                    .getOrNull()?.let { it to (CandidateSource.SEED_RADIO to 1f) }
+            }
+        }
+        val artists = tasteProfile?.seedArtists.orEmpty()
+            .filter { !it.browseId.isNullOrBlank() && normalizeArtist(it.name) !in dislikedArtistsNorm }
+            .take(maxArtists)
+        val strongest = artists.maxOfOrNull { it.weight }?.takeIf { it > 0.0 } ?: 1.0
+        artists.forEach { seed ->
+            lists += async {
+                youTubeMusicClient.getYouTubeArtistTopTracks(seed.browseId!!, limit = 12)
+                    .onFailure { Log.w(TAG, "Artist top tracks failed for ${seed.name}: ${it.message}") }
+                    .getOrNull()?.let { it to (CandidateSource.TASTE_ARTIST_TOP to (0.4f + 0.6f * (seed.weight / strongest).toFloat())) }
+            }
+        }
+        tasteProfile?.seedTracks.orEmpty()
+            .filter { it.id != skipTrackId && it.id !in dislikedTrackIds && normalizeArtist(it.artist) !in dislikedArtistsNorm }
+            .take(maxTracks)
+            .forEachIndexed { rank, seedTrack ->
+                lists += async {
+                    val vid = resolveVideoId(seedTrack) ?: return@async null
+                    youTubeMusicClient.getYouTubeRadio(vid, limit = trackRadioLimit)
+                        .getOrNull()?.let { it to (CandidateSource.TASTE_TRACK_RADIO to 1f / (1f + 0.35f * rank)) }
+                }
+            }
+        // Added in a fixed order, so the same answers always give the same ranking.
+        lists.awaitAll().filterNotNull().forEach { (tracks, meta) -> pool.addList(tracks, meta.first, meta.second) }
     }
 
     /**
@@ -352,21 +390,19 @@ class RecommendationEngine(
         historyTracks: List<Track> = emptyList(),
         dislikedTrackIds: Set<String> = emptySet(),
         dislikedArtists: Set<String> = emptySet(),
-        preferredArtists: Set<String> = emptySet()
+        tasteProfile: TasteProfile? = null,
+        rotation: Boolean = false
     ): List<Track> {
         val dislikedArtistsNorm = dislikedArtists
             .map { normalizeArtist(it) }
             .filter { it.isNotBlank() }
             .toSet()
 
-        val preferredArtistsNorm = preferredArtists
-            .map { normalizeArtist(it) }
-            .filter { it.isNotBlank() }
-            .toSet()
-
-        // 1. Strict ID exclusion set
+        // 1. Strict ID exclusion set (with the songs the listener keeps skipping)
         val allExcludedIds = excludedTrackIds + recentlyRecommendedTrackIds + dislikedTrackIds +
+                tasteProfile?.skippedTrackIds.orEmpty() +
                 (if (seedTrack != null) setOf(seedTrack.id) else emptySet())
+        val day = System.currentTimeMillis() / 86_400_000L
 
         // 2. Strict normalized song signature exclusion set (artist::title)
         val excludedSignatures = mutableSetOf<String>()
@@ -415,7 +451,9 @@ class RecommendationEngine(
             seenInCurrentFiltering.add(candidateId)
 
             // --- Multi-dimensional similarity score ---
-            var score = candidateMeta.source.baseScore
+            // Evidence: how many lists led here, how strongly and how high up.
+            var score = candidateMeta.evidence * EVIDENCE_POINTS
+            score += (CONSENSUS_POINTS * (candidateMeta.hits - 1)).coerceIn(0f, MAX_CONSENSUS_POINTS)
 
             // A. Popularity Rank Bonus
             val rank = candidate.rank
@@ -463,9 +501,17 @@ class RecommendationEngine(
                 score += 4f
             }
 
-            // E. User Preferred Artist Affinity (taste profile)
-            if (candArtistNorm in preferredArtistsNorm) {
-                score += 15f
+            // E. Artist affinity, in proportion to how much the listener plays and finishes them.
+            if (tasteProfile != null) {
+                score += (tasteProfile.affinityOf(candidate.artist) * AFFINITY_POINTS).toFloat()
+                if (TasteProfile.artistKey(candidate.artist) in tasteProfile.skippedArtists) {
+                    score -= SKIPPED_ARTIST_PENALTY
+                }
+            }
+
+            // F. The home changes a little every day instead of showing the same picks.
+            if (rotation) {
+                score += Math.floorMod((candidateId + day).hashCode(), DAILY_ROTATION_POINTS + 1)
             }
 
             scoredCandidates.add(ScoredCandidate(candidate, score))
@@ -596,6 +642,9 @@ class RecommendationEngine(
             .replace(Regex("\\s*\\(live.*?\\)", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\s*\\[live.*?\\]", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\s*\\(radio edit\\)", RegexOption.IGNORE_CASE), "")
+            // The same song again: "(2003 Edit)", "[Mono Version]", "- Live at Wembley", "- 2011 Remaster".
+            .replace(Regex("\\s*[(\\[][^)\\]]*\\b(edit|version|remaster(ed)?|live|mono|stereo)\\b[^)\\]]*[)\\]]", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s+[-–]\\s+.*\\b(live|edit|version|remaster(ed)?|mono|stereo)\\b.*$", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\s*\\(deluxe.*?\\)", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\s*\\[deluxe.*?\\]", RegexOption.IGNORE_CASE), "")
             .replace(Regex("[^a-z0-9]"), "")

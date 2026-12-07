@@ -95,6 +95,12 @@ class KugouProvider : LyricsProvider {
         if (lines.isEmpty()) return emptyList()
         dropIntroCard(lines, title, artist)
         if (lines.isEmpty()) return emptyList()
+        // KuGou's card for a track without words ("纯音乐，请欣赏"): an instrumental, not lyrics.
+        val instrumental = isInstrumentalCard(lines)
+        if (instrumental) {
+            Log.i(tag, "instrumental card for '$songName'")
+            lines.clear()
+        }
         // KRC is already word-aligned and clean; the LRC normalizer can rewrite spacing/text and
         // break the word/token mapping the UI relies on, so it is deliberately not applied.
         Log.i(tag, "word-level sheet: ${lines.size} lines '${songName}'")
@@ -104,7 +110,7 @@ class KugouProvider : LyricsProvider {
                 source = name,
                 trust = 25,
                 lyrics = Sheet.Synced(lines),
-                instrumental = false,
+                instrumental = instrumental,
                 title = songName,
                 artist = singer,
                 album = album,
@@ -227,6 +233,10 @@ class KugouProvider : LyricsProvider {
         val artistLike = normalized(artist).isNotEmpty() && text.contains(normalized(artist))
         if (first.text.contains(" - ") && (titleLike || artistLike)) lines.removeAt(0)
     }
+
+    /** True when every line is blank or KuGou's "pure music" notice ("纯音乐，请欣赏", "此歌曲为没有填词的纯音乐…"). */
+    internal fun isInstrumentalCard(lines: List<SheetLine>): Boolean =
+        lines.all { it.text.isBlank() || it.text.contains("纯音乐") }
 
     private fun normalized(text: String): String =
         text.lowercase().filter { it.isLetterOrDigit() }

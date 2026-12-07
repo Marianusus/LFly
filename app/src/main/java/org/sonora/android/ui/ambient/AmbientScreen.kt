@@ -8,17 +8,13 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntOffsetAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -53,26 +49,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -82,7 +73,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -94,7 +84,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import kotlinx.coroutines.delay
 import org.sonora.android.R
 import org.sonora.android.api.HighlightMode
@@ -102,8 +91,14 @@ import org.sonora.android.api.LyricLine
 import org.sonora.android.api.Lyrics
 import org.sonora.android.api.LyricsTiming
 import org.sonora.android.api.activeLineIndex
+import org.sonora.android.ui.Spicy
+import org.sonora.android.ui.SpicyBackground
+import org.sonora.android.ui.SpicyInterlude
+import org.sonora.android.ui.SpicyLine
+import org.sonora.android.ui.SpicyState
+import org.sonora.android.ui.rememberLivePositionMs
+import org.sonora.android.ui.spicyWords
 import org.sonora.android.playback.PlaybackState
-import org.sonora.android.ui.theme.LocalBackgroundScheme
 import org.sonora.android.ui.theme.sonoraMotion
 
 private val AmbientBlack = Color(0xFF000000)
@@ -121,7 +116,6 @@ private const val MINUTE_MS = 60_000L
 private const val CLOCK_WIDEST_TEXT = "00:00"
 
 /** 3:1 on the darkest part of the scrim over a white cover. */
-private const val MIN_LYRIC_ACCENT_LUMINANCE = 0.29f
 
 private val ClockStyle = TextStyle(
     color = AmbientInk,
@@ -131,7 +125,9 @@ private val ClockStyle = TextStyle(
 )
 private val TitleStyle = TextStyle(color = AmbientInk, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
 private val ArtistStyle = TextStyle(color = AmbientInkSecondary, fontSize = 18.sp, fontWeight = FontWeight.Normal)
-private val LyricStyle = TextStyle(color = AmbientInk, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+private val LyricStyle = TextStyle(color = AmbientInk, fontSize = 30.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold)
+private val NextLyricStyle = TextStyle(color = AmbientInk, fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
+private const val SPICY_INTRO_MS = 3_000L
 
 /** StandBy-style bedside clock for the full player: the time and the song, on true black. */
 @Composable
@@ -241,6 +237,7 @@ internal fun AmbientScreen(
                         artist = track?.artist.orEmpty(),
                         lyricLines = lyrics?.lines.orEmpty(),
                         highlightMode = highlightMode,
+                        isPlaying = playbackState.isPlaying,
                         readPositionMs = readPositionMs,
                         modifier = Modifier
                             .fillMaxSize()
@@ -349,6 +346,7 @@ private fun NowPlayingColumn(
     artist: String,
     lyricLines: List<LyricLine>,
     highlightMode: HighlightMode,
+    isPlaying: Boolean,
     readPositionMs: () -> Long,
     modifier: Modifier = Modifier
 ) {
@@ -365,9 +363,10 @@ private fun NowPlayingColumn(
         Text(text = artist, style = ArtistStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (lyricLines.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
-            ActiveLyric(
+            SpicyAmbientLyric(
                 lines = lyricLines,
                 highlightMode = highlightMode,
+                isPlaying = isPlaying,
                 readPositionMs = readPositionMs,
             )
         }
@@ -418,159 +417,99 @@ private fun formatClock(context: Context): String {
 }
 
 /**
- * The current line animates as in the full player: it slides in, and the accent fills it word by
- * word. Two lines are always reserved so the column does not jump.
+ * Spicy Lyrics, StandBy-sized: the sung line lifts and glows word by word, the next one waits
+ * blurred below, and pauses breathe as three dots. A new line slides up into place.
  */
 @Composable
-private fun ActiveLyric(
+private fun SpicyAmbientLyric(
     lines: List<LyricLine>,
     highlightMode: HighlightMode,
+    isPlaying: Boolean,
     readPositionMs: () -> Long,
     modifier: Modifier = Modifier
 ) {
     val motion = sonoraMotion()
-    val schemeAccent = LocalBackgroundScheme.current.accent
-    val accent = remember(schemeAccent) {
-        schemeAccent.takeIf { it.luminance() >= MIN_LYRIC_ACCENT_LUMINANCE } ?: AmbientInk
-    }
-    val index by remember(lines) { derivedStateOf { activeLineIndex(lines, readPositionMs()) } }
-    val activeLine = lines.getOrNull(index)
-    val nextLineStart = lines.getOrNull(index + 1)?.timeMs
-    val shown = activeLine?.text.orEmpty()
-    val timed = shown.isNotBlank()
-    val words = remember(activeLine, nextLineStart, highlightMode) {
-        if (activeLine != null && timed && highlightMode != HighlightMode.LINE) {
-            LyricsTiming.wordTimingsForLine(activeLine, nextLineStart)
-        } else {
-            emptyList()
-        }
-    }
-    val sweepTarget by remember(timed, words) {
-        derivedStateOf {
-            when {
-                !timed -> 0f
-                words.size < 2 -> 1f
-                else -> LyricsTiming.wordProgress(words, readPositionMs())
-            }
-        }
-    }
-    val sweep = remember(activeLine?.timeMs) { Animatable(if (sweepTarget >= 1f) 1f else 0f) }
-    LaunchedEffect(activeLine?.timeMs, sweepTarget, motion.reduceMotion) {
-        if (motion.reduceMotion) {
-            sweep.snapTo(sweepTarget)
-        } else {
-            sweep.animateTo(sweepTarget, tween(160, easing = LinearEasing))
-        }
-    }
-
+    val positionMs = rememberLivePositionMs(readPositionMs(), isPlaying)
+    val current = activeLineIndex(lines, positionMs)
+    // Before a late first line: the intro dots (as on the lyrics page), else the first line waits.
+    val introMs = lines.firstOrNull()?.timeMs ?: 0L
+    val shown = if (current < 0 && introMs < SPICY_INTRO_MS) 0 else current
     AnimatedContent(
         targetState = shown,
         transitionSpec = {
-            val ms = if (motion.reduceMotion) 0 else 300
-            val enter = slideInVertically(tween(ms, easing = FastOutSlowInEasing)) { it / 2 } +
-                fadeIn(tween(if (motion.reduceMotion) 0 else 180)) +
-                scaleIn(tween(ms), initialScale = 0.97f)
-            val exit = slideOutVertically(tween(if (motion.reduceMotion) 0 else 240)) { -it / 3 } +
-                fadeOut(tween(if (motion.reduceMotion) 0 else 140)) +
-                scaleOut(tween(if (motion.reduceMotion) 0 else 240), targetScale = 1.01f)
+            val ms = if (motion.reduceMotion) 0 else 420
+            val enter = slideInVertically(tween(ms, easing = FastOutSlowInEasing)) { it / 3 } + fadeIn(tween(ms))
+            val exit = slideOutVertically(tween(ms, easing = FastOutSlowInEasing)) { -it / 3 } + fadeOut(tween(ms / 2))
             ContentTransform(enter, exit, sizeTransform = SizeTransform(clip = false))
         },
-        contentAlignment = Alignment.CenterStart,
-        label = "ambientLyric",
+        contentAlignment = Alignment.TopStart,
+        label = "ambientSpicy",
         modifier = modifier
-    ) { line ->
-        LyricSweepText(line = line, accent = accent, readReveal = { sweep.value })
-    }
-}
-
-/** The player's sweep runs along one line; here it continues from the first row to the second. */
-@Composable
-private fun LyricSweepText(line: String, accent: Color, readReveal: () -> Float) {
-    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    Box(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = line,
-            style = LyricStyle,
-            color = AmbientInk.copy(alpha = 0.64f),
-            minLines = 2,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            onTextLayout = { layout = it }
-        )
-        if (line.isNotBlank()) {
-            Text(
-                text = line,
-                style = LyricStyle.copy(
-                    shadow = Shadow(
-                        color = accent.copy(alpha = 0.55f),
-                        offset = Offset.Zero,
-                        blurRadius = 14f
-                    )
-                ),
-                color = accent,
-                minLines = 2,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .matchParentSize()
-                    .drawWithContent {
-                        val text = layout ?: return@drawWithContent
-                        val widths = List(text.lineCount) { text.getLineRight(it) - text.getLineLeft(it) }
-                        lyricRevealRows(widths, readReveal()).forEachIndexed { row, shown ->
-                            if (shown > 0f) {
-                                clipRect(
-                                    top = text.getLineTop(row),
-                                    right = text.getLineLeft(row) + widths[row] * shown,
-                                    bottom = text.getLineBottom(row)
-                                ) {
-                                    this@drawWithContent.drawContent()
-                                }
-                            }
-                        }
-                    }
-            )
+    ) { index ->
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (index < 0) {
+                SpicyInterlude(0L, introMs, positionMs, active = true, reduceMotion = motion.reduceMotion)
+            } else {
+                AmbientLine(lines, index, positionMs, highlightMode, if (index <= current) SpicyState.Active else SpicyState.NotSung, motion.reduceMotion)
+            }
+            val next = index + 1
+            if (next < lines.size && lines[next].text.isNotBlank()) {
+                val blur = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Spicy.blur(1) else 0.dp
+                Box(Modifier.blur(blur)) {
+                    AmbientLine(lines, next, positionMs, highlightMode, SpicyState.NotSung, motion.reduceMotion, small = true)
+                }
+            }
         }
     }
 }
 
-private const val AMBIENT_BLUR_FALLBACK_PX = 24
+@Composable
+private fun AmbientLine(
+    lines: List<LyricLine>,
+    index: Int,
+    positionMs: Long,
+    highlightMode: HighlightMode,
+    state: SpicyState,
+    reduceMotion: Boolean,
+    small: Boolean = false
+) {
+    val line = lines[index]
+    val nextStart = lines.getOrNull(index + 1)?.timeMs
+    if (line.text.isBlank()) {
+        SpicyInterlude(line.timeMs, nextStart ?: (line.timeMs + 4_000L), positionMs, active = state == SpicyState.Active, reduceMotion = reduceMotion)
+        return
+    }
+    val timed = remember(line, nextStart) { LyricsTiming.wordTimingsForLine(line, nextStart) }
+    val words = remember(timed, highlightMode) { spicyWords(line, timed, highlightMode) }
+    // A line already sung (the one sliding away) stays lit.
+    val shownState = if (state == SpicyState.Active && nextStart != null && positionMs >= nextStart) SpicyState.Sung else state
+    SpicyLine(
+        text = line.text,
+        words = words,
+        lineStartMs = line.timeMs,
+        lineEndMs = timed.lastOrNull()?.endMs ?: (nextStart ?: (line.timeMs + 4_000L)),
+        position = { positionMs },
+        state = shownState,
+        style = if (small) NextLyricStyle else LyricStyle,
+        reduceMotion = reduceMotion,
+    )
+}
 
 /**
- * The song fills the screen, as in the full player. The scrim keeps the text side readable on any
- * cover: on a pure white one the ink stays above 8:1 and the secondary ink above 5:1.
+ * Spicy's background: the cover twice, turning slowly, blurred and saturated. Its slow motion
+ * also keeps the panel from holding one image. The scrim keeps the text side readable.
  */
 @Composable
 private fun AmbientHeroBackground(artworkUrl: String?) {
-    if (org.sonora.android.ui.theme.LocalAppearanceMode.current == org.sonora.android.ui.theme.AppearanceMode.DYNAMIC_COVER) {
-        // The Dynamic cover look: the same moving artwork as the app, under the readability scrim.
-        org.sonora.android.ui.theme.DynamicCoverBackdrop(artworkUrl, veil = false)
-    } else if (!artworkUrl.isNullOrBlank()) {
-        val context = LocalContext.current
-        // Modifier.blur does nothing before Android 12: a tiny image scaled up gives the same wash.
-        val model: Any = remember(artworkUrl) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                artworkUrl
-            } else {
-                ImageRequest.Builder(context).data(artworkUrl).size(AMBIENT_BLUR_FALLBACK_PX).build()
-            }
-        }
-        AsyncImage(
-            model = model,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
-                .blur(64.dp)
-        )
-    }
+    SpicyBackground(artworkUrl, reduceMotion = sonoraMotion().reduceMotion)
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.horizontalGradient(
-                    0f to Color.Black.copy(alpha = 0.30f),
-                    0.40f to Color.Black.copy(alpha = 0.72f),
-                    1f to Color.Black.copy(alpha = 0.72f)
+                    0f to Color.Black.copy(alpha = 0.10f),
+                    0.45f to Color.Black.copy(alpha = 0.30f),
+                    1f to Color.Black.copy(alpha = 0.38f)
                 )
             )
     )

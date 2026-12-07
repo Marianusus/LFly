@@ -213,7 +213,7 @@ private fun HomeMixCard(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HomeTrackCard(
+internal fun HomeTrackCard(
     track: Track,
     isCurrent: Boolean,
     isPlaying: Boolean,

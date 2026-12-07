@@ -76,6 +76,34 @@ class SpotifyMatchTest {
     }
 
     @Test
+    fun remixWithinEightSecondsRejected() {
+        val matched = youtubeCandidateMatches(
+            wantTitle = normalizeMatchText("Saint Tropez"),
+            wantArtist = normalizeMatchText("Florin Salam"),
+            wantDurationMs = 210_808L,
+            candidateId = "yt_abcdefghijk",
+            candidateTitle = "Florin Salam x Zaksyx Music - Saint Tropez (Remix Nebun)",
+            candidateArtist = "Florin Salam",
+            candidateDurationMs = 206_000L
+        )
+        assertFalse("A remix the wanted title does not name is another recording", matched)
+    }
+
+    @Test
+    fun unknownLengthNeedsTheSameTitle() {
+        val matched = youtubeCandidateMatches(
+            wantTitle = normalizeMatchText("Sorry"),
+            wantArtist = normalizeMatchText("Justin Bieber"),
+            wantDurationMs = 0L,
+            candidateId = "yt_abcdefghijk",
+            candidateTitle = "Sorry Not Sorry",
+            candidateArtist = "Justin Bieber",
+            candidateDurationMs = 0L
+        )
+        assertFalse(matched)
+    }
+
+    @Test
     fun reliableMatchAccepted() {
         val matched = youtubeCandidateMatches(
             wantTitle = normalizeMatchText("O Sticla Doua Trei"),
@@ -87,5 +115,39 @@ class SpotifyMatchTest {
             candidateDurationMs = 246_196L
         )
         assertTrue("Compatible title/artist and ±8s duration must match", matched)
+    }
+
+    @Test
+    fun titleThatOnlyContainsTheWantedOneIsAnotherSong() {
+        val matched = youtubeCandidateMatches(
+            wantTitle = "Hotel",
+            wantArtist = normalizeMatchText("DJ Project"),
+            wantDurationMs = 200_000L,
+            candidateId = "yt_abcdefghijk",
+            candidateTitle = "Hotel Room Service",
+            candidateArtist = "DJ Project",
+            candidateDurationMs = 203_000L
+        )
+        assertFalse(matched)
+    }
+
+    @Test
+    fun videoTitleWithArtistAndExtrasStillMatches() {
+        val matched = youtubeCandidateMatches(
+            wantTitle = "Raul Railor",
+            wantArtist = normalizeMatchText("Costi, Florin Salam"),
+            wantDurationMs = 211_000L,
+            candidateId = "yt_abcdefghijk",
+            candidateTitle = "Costi & Florin Salam - Raul Railor (Official Video)",
+            candidateArtist = "Costi",
+            candidateDurationMs = 213_000L
+        )
+        assertTrue(matched)
+    }
+
+    @Test
+    fun storeSuffixAfterADashKeepsTheSong() {
+        assertTrue(sameSongTitle("Distraction - From the film", "Distraction", listOf("Kehlani")))
+        assertFalse(sameSongTitle("Of", "Of ce dor", listOf("Florin Salam")))
     }
 }

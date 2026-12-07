@@ -3,6 +3,7 @@ package org.sonora.android.playback.automix
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.floor
+import kotlin.math.max
 
 /**
  * Beats and downbeats of a stretch of a song, in seconds on the song's own timeline.
@@ -62,7 +63,38 @@ internal class BeatGrid(
         return floorMod(position - anchor, beatsPerBar.toDouble())
     }
 
+    /**
+     * This grid at the tempo of [reference], a grid of part of the same song. Over a whole song the
+     * model sometimes settles on half the tempo it hears in a minute of it (84 BPM for 168): every
+     * beat is then split in two and every bar too, so the beats line up with the mix windows'
+     * beats. Null when the whole song read twice as fast: which half is the beat cannot be told
+     * safely, so the mix keeps the window's grid. Otherwise unchanged.
+     */
+    fun atTempoOf(reference: BeatGrid?): BeatGrid? {
+        if (reference == null) return this
+        val ratio = reference.bpm / bpm
+        return when {
+            abs(ratio - 2.0) < 0.1 -> BeatGrid(split(beats, beatSeconds), split(downbeats, beatSeconds * 4), bpm * 2, confidence)
+            abs(ratio - 0.5) < 0.025 -> null
+            else -> this
+        }
+    }
+
     companion object {
+        /** Each gap cut in two, the missed steps of [step] inside it too. */
+        private fun split(times: DoubleArray, step: Double): DoubleArray {
+            if (times.size < 2) return times
+            val out = ArrayList<Double>(times.size * 2)
+            for (index in 0 until times.size - 1) {
+                val from = times[index]
+                val gap = times[index + 1] - from
+                val parts = 2 * max(1L, Math.round(gap / step)).toInt()
+                for (part in 0 until parts) out.add(from + gap * part / parts)
+            }
+            out.add(times.last())
+            return out.toDoubleArray()
+        }
+
         /** A frame is a beat when it tops a seven-frame window and the model leans towards yes. */
         private const val PEAK_WINDOW = 7
         const val MIN_BEATS = 8
