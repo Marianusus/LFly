@@ -465,6 +465,9 @@ class SonoraViewModel @JvmOverloads constructor(
     val lyricsProviderStates: StateFlow<Map<LyricsSource, LyricsProviderState>> =
         _lyricsProviderStates.asStateFlow()
 
+    private val _activeLyricsOffsetMs = MutableStateFlow(0L)
+    val activeLyricsOffsetMs: StateFlow<Long> = _activeLyricsOffsetMs.asStateFlow()
+
     // Extra provider metadata for the current track, loaded lazily and kept by id.
     private val _trackMetadata = MutableStateFlow<Map<String, TrackMetadata>>(emptyMap())
     val trackMetadata: StateFlow<Map<String, TrackMetadata>> = _trackMetadata.asStateFlow()
@@ -1840,23 +1843,37 @@ class SonoraViewModel @JvmOverloads constructor(
         track: Track,
         forced: LyricsSource? = null,
         ignoreOffline: Boolean = false,
+        respectPerTrackOverride: Boolean = true,
     ) {
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
             _isLoadingLyrics.value = true
-            _activeLyricsSource.value = forced
             val canonical = DownloadManager.canonicalTrackFor(track) ?: track
+            _activeLyricsOffsetMs.value = musicRepository.lyricsOffsetFor(canonical.id)
+            val effectiveForced = forced ?: if (respectPerTrackOverride) {
+                musicRepository.lyricsSourceFor(canonical.id)
+            } else {
+                null
+            }
+            _activeLyricsSource.value = effectiveForced
+            val online = NetworkMonitor.isOnline.value
+            val enabledSources = musicRepository.lyricsSources.value
             if (!ignoreOffline && forced == null) {
                 val offline = DownloadManager.lyricsFor(canonical)
                 if (offline != null) {
-                    if (offline.lyrics != null) {
+                    val savedSource = offline.source?.let(LyricsSource::fromName)
+                    val configStale = online && offline.fetchedAt < musicRepository.lyricsConfigVersion
+                    val sourceDisabled = online && savedSource != null && savedSource !in enabledSources
+                    val overrideMismatch = online && effectiveForced != null && savedSource != effectiveForced
+                    val useSavedOffline = !online || (!configStale && !sourceDisabled && !overrideMismatch)
+                    if (offline.lyrics != null && useSavedOffline) {
                         _lyrics.value = offline.lyrics
-                        _activeLyricsSource.value = offline.source?.let(LyricsSource::fromName)
+                        _activeLyricsSource.value = savedSource
                         _isLoadingLyrics.value = false
                         translateActiveLyrics()
                         return@launch
                     }
-                    if (!NetworkMonitor.isOnline.value) {
+                    if (!online) {
                         _lyrics.value = null
                         _activeLyricsSource.value = null
                         _isLoadingLyrics.value = false
@@ -1864,8 +1881,8 @@ class SonoraViewModel @JvmOverloads constructor(
                     }
                 }
             }
-            val sources = forced?.let { setOf(it) } ?: musicRepository.lyricsSources.value
-            val order = forced?.let { listOf(it) } ?: musicRepository.lyricsSourceOrder.value
+            val sources = effectiveForced?.let { setOf(it) } ?: enabledSources
+            val order = effectiveForced?.let { listOf(it) } ?: musicRepository.lyricsSourceOrder.value
             val initialStates = sources.associateWith { LyricsProviderState.NOT_FETCHED }
             _lyricsProviderStates.value = initialStates
 
@@ -1874,13 +1891,16 @@ class SonoraViewModel @JvmOverloads constructor(
                 canonical.title,
                 canonical.artist,
             )
+            // Use the actual decoded/local audio file duration whenever available so offline downloads
+            // (e.g. Monochrome FLAC vs YouTube edit) match the exact recording timing.
+            val effectiveDurationMs = resolveEffectiveDurationMs(track, canonical)
 
             val result = runCatching {
                 LyricsRepository.lookup(
                     title = title,
                     artist = artist,
                     album = canonical.album,
-                    durationMs = canonical.durationMs,
+                    durationMs = effectiveDurationMs,
                     videoId = videoId,
                     sources = sources,
                     order = order,
@@ -1896,6 +1916,15 @@ class SonoraViewModel @JvmOverloads constructor(
             }.getOrNull()
 
             if (result == null) {
+                // If an online refresh failed while offline copy existed, fall back cleanly instead of blanking out.
+                val fallbackOffline = DownloadManager.lyricsFor(canonical)
+                if (fallbackOffline?.lyrics != null) {
+                    _lyrics.value = fallbackOffline.lyrics
+                    _activeLyricsSource.value = fallbackOffline.source?.let(LyricsSource::fromName)
+                    translateActiveLyrics()
+                    _isLoadingLyrics.value = false
+                    return@launch
+                }
                 Log.i(LYRICS_TAG, "no lyrics '${canonical.title}' - '${canonical.artist}'")
                 _lyrics.value = null
                 _activeLyricsSource.value = null
@@ -1927,11 +1956,39 @@ class SonoraViewModel @JvmOverloads constructor(
         }
     }
 
+    private suspend fun resolveEffectiveDurationMs(track: Track, canonical: Track): Long {
+        val state = playbackState.value
+        if (state.currentTrack?.id == track.id && state.durationMs > 0L) {
+            return state.durationMs
+        }
+        val localPath = DownloadManager.localPathFor(canonical.id)
+            ?: track.streamUrl?.takeIf { it.startsWith("/") || it.startsWith("file://") }
+                ?.removePrefix("file://")
+        if (!localPath.isNullOrBlank()) {
+            val measured = org.sonora.android.playback.DownloadLyricsFetcher.readLocalDurationMs(localPath)
+            if (measured > 0L) return measured
+        }
+        return canonical.durationMs.takeIf { it > 0L } ?: track.durationMs
+    }
+
     fun selectLyricsSource(source: LyricsSource?) {
         val track = playbackState.value.currentTrack ?: return
         val canonical = DownloadManager.canonicalTrackFor(track) ?: track
         musicRepository.setLyricsSourceFor(canonical.id, source)
-        fetchLyrics(track, forced = source, ignoreOffline = true)
+        fetchLyrics(track, forced = source, ignoreOffline = true, respectPerTrackOverride = source != null)
+    }
+
+    fun adjustLyricsOffset(deltaMs: Long) {
+        val track = playbackState.value.currentTrack ?: return
+        val canonical = DownloadManager.canonicalTrackFor(track) ?: track
+        val next = musicRepository.setLyricsOffsetFor(canonical.id, _activeLyricsOffsetMs.value + deltaMs)
+        _activeLyricsOffsetMs.value = next
+    }
+
+    fun resetLyricsOffset() {
+        val track = playbackState.value.currentTrack ?: return
+        val canonical = DownloadManager.canonicalTrackFor(track) ?: track
+        _activeLyricsOffsetMs.value = musicRepository.setLyricsOffsetFor(canonical.id, 0L)
     }
 
     // ---- Offline lyrics management (Settings → Testi offline) ----
@@ -2018,7 +2075,7 @@ class SonoraViewModel @JvmOverloads constructor(
             delay(250)
             if (playbackState.value.currentTrack?.id == track.id) {
                 Log.i(LYRICS_TAG, "Refreshing lyrics for '${track.title}' after source config change")
-                fetchLyrics(track, ignoreOffline = true)
+                fetchLyrics(track, ignoreOffline = true, respectPerTrackOverride = false)
             }
         }
     }

@@ -79,6 +79,8 @@ class MusicRepository(
         private const val KEY_LYRICS_PRIORITIZE_SYLLABLE = "lyrics_prioritize_syllable"
         private const val KEY_PAXSENIX_API_KEY = "paxsenix_api_key"
         private const val KEY_LYRICS_SOURCE_PREFIX = "lyrics_source_"
+        private const val KEY_LYRICS_OFFSET_PREFIX = "lyrics_offset_"
+        private const val KEY_LYRICS_CONFIG_VERSION = "lyrics_config_version"
         private const val MAX_HISTORY_SIZE = 100
         private const val COMPLETION_THRESHOLD = 0.85
         const val PLAYLIST_DOWNLOADED_ID = "playlist_downloaded_ytdlp"
@@ -353,10 +355,21 @@ class MusicRepository(
     private val _lyricsSourceOrder = MutableStateFlow(initialLyricsOrder())
     val lyricsSourceOrder: StateFlow<List<LyricsSource>> = _lyricsSourceOrder.asStateFlow()
 
+    private var _lyricsConfigVersion: Long =
+        prefs?.getLong(KEY_LYRICS_CONFIG_VERSION, 0L) ?: 0L
+    val lyricsConfigVersion: Long get() = _lyricsConfigVersion
+
+    private fun bumpLyricsConfigVersion() {
+        val now = System.currentTimeMillis()
+        _lyricsConfigVersion = now
+        prefs?.edit()?.putLong(KEY_LYRICS_CONFIG_VERSION, now)?.apply()
+    }
+
     fun setLyricsSources(sources: Set<LyricsSource>) {
         val allowed = sources.filterNot { it.hidden }.toSet().ifEmpty { setOf(LyricsSource.LRCLIB) }
         _lyricsSources.value = allowed
         prefs?.edit()?.putStringSet(KEY_LYRICS_SOURCES, allowed.map { it.name }.toSet())?.apply()
+        bumpLyricsConfigVersion()
     }
 
     fun setLyricsSourceEnabled(source: LyricsSource, enabled: Boolean) {
@@ -370,6 +383,7 @@ class MusicRepository(
         val normalized = LyricsSource.ordered(order)
         _lyricsSourceOrder.value = normalized
         prefs?.edit()?.putString(KEY_LYRICS_SOURCE_ORDER, normalized.joinToString(",") { it.name })?.apply()
+        bumpLyricsConfigVersion()
     }
 
     fun resetLyricsSources() {
@@ -379,6 +393,7 @@ class MusicRepository(
             ?.putStringSet(KEY_LYRICS_SOURCES, LyricsSource.offered.map { it.name }.toSet())
             ?.putString(KEY_LYRICS_SOURCE_ORDER, LyricsSource.entries.joinToString(",") { it.name })
             ?.apply()
+        bumpLyricsConfigVersion()
     }
 
     private val _prioritizeSyllableSync =
@@ -388,6 +403,7 @@ class MusicRepository(
     fun setPrioritizeSyllableSync(enabled: Boolean) {
         _prioritizeSyllableSync.value = enabled
         prefs?.edit()?.putBoolean(KEY_LYRICS_PRIORITIZE_SYLLABLE, enabled)?.apply()
+        bumpLyricsConfigVersion()
     }
 
     private val _paxsenixApiKey =
@@ -411,6 +427,21 @@ class MusicRepository(
         } else {
             editor.putString(KEY_LYRICS_SOURCE_PREFIX + trackId, source.name).apply()
         }
+    }
+
+    /** Per-track lyrics sync offset in milliseconds (positive = lyrics earlier, negative = later). */
+    fun lyricsOffsetFor(trackId: String): Long =
+        prefs?.getLong(KEY_LYRICS_OFFSET_PREFIX + trackId, 0L) ?: 0L
+
+    fun setLyricsOffsetFor(trackId: String, offsetMs: Long): Long {
+        val clamped = offsetMs.coerceIn(-15_000L, 15_000L)
+        val editor = prefs?.edit() ?: return clamped
+        if (clamped == 0L) {
+            editor.remove(KEY_LYRICS_OFFSET_PREFIX + trackId).apply()
+        } else {
+            editor.putLong(KEY_LYRICS_OFFSET_PREFIX + trackId, clamped).apply()
+        }
+        return clamped
     }
 
     init {

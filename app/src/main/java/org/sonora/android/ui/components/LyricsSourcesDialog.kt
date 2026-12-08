@@ -17,10 +17,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -63,12 +66,12 @@ fun LyricsSourcesDialog(
     onApply: (Set<LyricsSource>, List<LyricsSource>, Boolean, String) -> Unit,
     onReset: () -> Unit,
 ) {
-    val rows = remember(order, sources) {
+    val rows = remember {
         mutableStateListOf<LyricsSource>().apply {
             addAll(LyricsSource.ordered(order).filterNot { it.hidden })
         }
     }
-    val enabled = remember(sources) {
+    val enabled = remember {
         mutableStateMapOf<LyricsSource, Boolean>().apply {
             LyricsSource.offered.forEach { put(it, it in sources) }
         }
@@ -178,15 +181,50 @@ fun LyricsSourcesDialog(
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         color = SonoraTextTertiary
                                     ),
-                                    modifier = Modifier.padding(horizontal = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 4.dp),
                                 )
+                                IconButton(
+                                    onClick = {
+                                        if (index > 0) {
+                                            val item = rows.removeAt(index)
+                                            rows.add(index - 1, item)
+                                        }
+                                    },
+                                    enabled = index > 0,
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowUp,
+                                        contentDescription = null,
+                                        tint = if (index > 0) SonoraTextSecondary else SonoraTextTertiary.copy(alpha = 0.3f),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (index < rows.lastIndex) {
+                                            val item = rows.removeAt(index)
+                                            rows.add(index + 1, item)
+                                        }
+                                    },
+                                    enabled = index < rows.lastIndex,
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        tint = if (index < rows.lastIndex) SonoraTextSecondary else SonoraTextTertiary.copy(alpha = 0.3f),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                                 Icon(
                                     imageVector = Icons.Default.DragHandle,
                                     contentDescription = null,
-                                    tint = SonoraTextTertiary,
+                                    tint = SonoraTextSecondary,
                                     modifier = Modifier
-                                        .size(26.dp)
-                                        .longPressDraggableHandle(),
+                                        .padding(start = 2.dp)
+                                        .size(30.dp)
+                                        .draggableHandle(),
                                 )
                             }
                         }

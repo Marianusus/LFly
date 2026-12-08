@@ -450,6 +450,7 @@ fun MainScreen(
     val paxsenixApiKey by viewModel.paxsenixApiKey.collectAsState()
     val activeLyricsSource by viewModel.activeLyricsSource.collectAsState()
     val lyricsProviderStates by viewModel.lyricsProviderStates.collectAsState()
+    val activeLyricsOffsetMs by viewModel.activeLyricsOffsetMs.collectAsState()
 
     // The chat listens from the start when signed in: the Chat tab shows unread messages, and
     // what is playing reaches friends (if shared) without opening the tab first.
@@ -1800,8 +1801,12 @@ fun MainScreen(
                     lrclibEnabled = lyricsProviderLrclib,
                     onToggleLrclib = { e -> viewModel.setLyricsProviderLrclib(e) },
                     activeLyricsSource = activeLyricsSource,
+                    lyricsSourceOrder = lyricsSourceOrder,
                     lyricsProviderStates = lyricsProviderStates,
                     onSelectLyricsSource = { source -> viewModel.selectLyricsSource(source) },
+                    lyricsOffsetMs = activeLyricsOffsetMs,
+                    onAdjustLyricsOffset = { delta -> viewModel.adjustLyricsOffset(delta) },
+                    onResetLyricsOffset = { viewModel.resetLyricsOffset() },
                     onAddToQueue = { viewModel.addToQueue(it) },
                     onPlayNextTrack = { viewModel.addToQueueNext(it) },
                     onQueueTrackClick = { index -> viewModel.playFromQueueIndex(index) },

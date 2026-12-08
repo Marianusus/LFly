@@ -153,5 +153,16 @@ service cloud.firestore {
         }
       }
     }
+
+    // Anonymous active-install counter (write-only from app; readable only from Firebase Console/Admin).
+    match /telemetry/{installId} {
+      allow read: if false;
+      allow create, update: if installId.matches('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+        && request.resource.data.keys().hasOnly(['v', 'p', 'at'])
+        && request.resource.data.v is string && request.resource.data.v.size() <= 24
+        && request.resource.data.p in ['android', 'desktop']
+        && request.resource.data.at == request.time;
+      allow delete: if false;
+    }
   }
 }

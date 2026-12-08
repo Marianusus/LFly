@@ -44,6 +44,8 @@
     <string name="lyrics_source_requires_key">Cheie API necesară</string>
     <string name="lyrics_source_skipped">Omisă</string>
     <string name="lyrics_source_format">Sursă: %1$s</string>
+    <string name="lyrics_sync_offset">Sincronizare versuri</string>
+    <string name="lyrics_sync_offset_format">Sincronizare versuri: %1$s</string>
     <string name="audio_output_title">Redă pe</string>
     <string name="audio_output_subtitle">Alege unde iese sunetul</string>
     <string name="audio_output_active">Se redă</string>

@@ -46,9 +46,11 @@ import org.sonora.android.ui.theme.SonoraTextTertiary
 fun LyricsProviderSheet(
     states: Map<LyricsSource, LyricsProviderState>,
     active: LyricsSource?,
+    order: List<LyricsSource> = LyricsSource.offered,
     onSelect: (LyricsSource?) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val orderedSources = LyricsSource.ordered(order)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -85,7 +87,7 @@ fun LyricsProviderSheet(
                         onClick = { onSelect(null) },
                     )
                 }
-                items(LyricsSource.offered, key = { it.name }) { source ->
+                items(orderedSources, key = { it.name }) { source ->
                     ProviderRow(
                         title = source.label,
                         detail = source.detail,

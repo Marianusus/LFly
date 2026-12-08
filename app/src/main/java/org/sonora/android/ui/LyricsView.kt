@@ -1,6 +1,11 @@
 package org.sonora.android.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -10,6 +15,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -42,11 +48,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -135,8 +143,12 @@ fun LyricsView(
     lrclibEnabled: Boolean = true,
     onToggleLrclib: (Boolean) -> Unit = {},
     activeSource: LyricsSource? = null,
+    sourceOrder: List<LyricsSource> = LyricsSource.offered,
     providerStates: Map<LyricsSource, LyricsProviderState> = emptyMap(),
     onSelectLyricsSource: (LyricsSource?) -> Unit = {},
+    lyricsOffsetMs: Long = 0L,
+    onAdjustLyricsOffset: (Long) -> Unit = {},
+    onResetLyricsOffset: () -> Unit = {},
     onSeekTo: (Long) -> Unit,
     onPlayPause: () -> Unit,
     onPlayPrevious: () -> Unit,
@@ -148,13 +160,18 @@ fun LyricsView(
     val scheme = LocalBackgroundScheme.current
     // Frame-rate live position (see LyricsClock). Kept as state: only the sung line reads it.
     val livePosition = rememberLivePosition(playbackState.positionMs, playbackState.isPlaying)
+    val effectivePosition = remember(livePosition, lyricsOffsetMs) {
+        derivedStateOf { (livePosition.value + lyricsOffsetMs).coerceAtLeast(0L) }
+    }
 
     var languageDialogOpen by remember { mutableStateOf(false) }
     var sourceSheetOpen by remember { mutableStateOf(false) }
+    var syncBarOpen by remember(track?.id) { mutableStateOf(false) }
     if (sourceSheetOpen) {
         LyricsProviderSheet(
             states = providerStates,
             active = activeSource,
+            order = sourceOrder,
             onSelect = { source ->
                 sourceSheetOpen = false
                 onSelectLyricsSource(source)
@@ -246,7 +263,36 @@ fun LyricsView(
                     )
                 }
 
-                Spacer(modifier = Modifier.size(42.dp))
+                if (lyrics?.hasSynced == true) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (syncBarOpen || lyricsOffsetMs != 0L) Color.White.copy(alpha = 0.2f)
+                                else Color.Transparent
+                            )
+                            .clickable { syncBarOpen = !syncBarOpen }
+                            .padding(horizontal = if (lyricsOffsetMs != 0L) 10.dp else 9.dp, vertical = 7.dp)
+                    ) {
+                        if (lyricsOffsetMs != 0L) {
+                            Text(
+                                text = formatLyricsOffset(lyricsOffsetMs),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = SonoraEmerald,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = stringResource(R.string.lyrics_sync_offset),
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(modifier = Modifier.size(42.dp))
+                }
             }
 
             // ── Body ───────────────────────────────────────────────────────────────────────────
@@ -303,14 +349,16 @@ fun LyricsView(
                     lyrics.hasSynced -> {
                         SyncedLyricsList(
                             lyrics = lyrics,
-                            position = livePosition,
+                            position = effectivePosition,
                             durationMs = playbackState.durationMs,
                             highlightMode = highlightMode,
                             activeColor = activeLineColor,
                             accentColor = scheme.accent,
                             pastColor = inactiveLineColor,
                             futureColor = futureLineColor,
-                            onSeekTo = onSeekTo
+                            onSeekTo = { lineTimeMs ->
+                                onSeekTo((lineTimeMs - lyricsOffsetMs).coerceAtLeast(0L))
+                            }
                         )
                     }
 
@@ -335,6 +383,20 @@ fun LyricsView(
                 }
             }
 
+            // Live Per-Track Lyrics Sync Offset Bar (adjusts timing live over the playing lyrics)
+            AnimatedVisibility(
+                visible = syncBarOpen && lyrics?.hasSynced == true,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                LyricsSyncOffsetBar(
+                    offsetMs = lyricsOffsetMs,
+                    onAdjust = onAdjustLyricsOffset,
+                    onReset = onResetLyricsOffset,
+                    onClose = { syncBarOpen = false },
+                )
+            }
+
             // ── Footer: thin seek bar + time + controls ────────────────────────────────────────
             LyricsFooter(
                 playbackState = playbackState,
@@ -352,6 +414,9 @@ fun LyricsView(
                 onToggleLrclib = onToggleLrclib,
                 activeSource = activeSource,
                 onOpenSourcePicker = { sourceSheetOpen = true },
+                lyricsOffsetMs = lyricsOffsetMs,
+                hasSyncedLyrics = lyrics?.hasSynced == true,
+                onOpenSyncBar = { syncBarOpen = true },
                 onSeekTo = onSeekTo,
                 onPlayPause = onPlayPause,
                 onPlayPrevious = onPlayPrevious,
@@ -594,6 +659,9 @@ private fun LyricsFooter(
     onToggleLrclib: (Boolean) -> Unit,
     activeSource: LyricsSource?,
     onOpenSourcePicker: () -> Unit,
+    lyricsOffsetMs: Long = 0L,
+    hasSyncedLyrics: Boolean = false,
+    onOpenSyncBar: () -> Unit = {},
     onSeekTo: (Long) -> Unit,
     onPlayPause: () -> Unit,
     onPlayPrevious: () -> Unit,
@@ -844,6 +912,30 @@ private fun LyricsFooter(
                             onOpenSourcePicker()
                         }
                     )
+                    if (hasSyncedLyrics) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = stringResource(
+                                        R.string.lyrics_sync_offset_format,
+                                        formatLyricsOffset(lyricsOffsetMs),
+                                    ),
+                                    color = SonoraTextPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = null,
+                                    tint = if (lyricsOffsetMs != 0L) SonoraEmerald else SonoraTextSecondary
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenSyncBar()
+                            }
+                        )
+                    }
                     HorizontalDivider(color = SonoraTheme.colors.cardBorder)
                     listOf(
                         HighlightMode.AUTO to stringResource(R.string.lyrics_highlight_auto),
@@ -888,4 +980,75 @@ private fun formatLyricsTime(millis: Long): String {
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60
     return String.format("%d:%02d", minutes, seconds)
+}
+
+private fun formatLyricsOffset(offsetMs: Long): String {
+    val sec = offsetMs / 1000.0
+    val sign = if (offsetMs > 0L) "+" else ""
+    return String.format(java.util.Locale.US, "%s%.1fs", sign, sec)
+}
+
+@Composable
+private fun LyricsSyncOffsetBar(
+    offsetMs: Long,
+    onAdjust: (Long) -> Unit,
+    onReset: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color.Black.copy(alpha = 0.52f))
+            .border(0.8.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 5.dp)
+    ) {
+        SyncStepChip("-0.5s") { onAdjust(-500L) }
+        SyncStepChip("-0.1s") { onAdjust(-100L) }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(if (offsetMs != 0L) SonoraEmerald.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f))
+                .clickable(onClick = onReset)
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = formatLyricsOffset(offsetMs),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = if (offsetMs != 0L) SonoraEmerald else Color.White,
+            )
+        }
+        SyncStepChip("+0.1s") { onAdjust(100L) }
+        SyncStepChip("+0.5s") { onAdjust(500L) }
+        IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.7f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SyncStepChip(label: String, onClick: () -> Unit) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.White.copy(alpha = 0.12f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = Color.White,
+        )
+    }
 }

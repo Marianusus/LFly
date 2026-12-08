@@ -1,12 +1,16 @@
 package org.sonora.android.playback
 
+import android.media.MediaMetadataRetriever
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.sonora.android.api.Track
 import org.sonora.android.api.YouTubeMusicClient
 import org.sonora.android.api.lyrics.LyricsBridge
 import org.sonora.android.api.lyrics.LyricsRepository
 import org.sonora.android.api.lyrics.LyricsText
 import org.sonora.android.api.lyrics.sources.LyricsSource
+import java.io.File
 
 /**
  * Network-only lyrics resolution for offline downloads.
@@ -20,6 +24,21 @@ import org.sonora.android.api.lyrics.sources.LyricsSource
  */
 object DownloadLyricsFetcher {
 
+    /** Reads the actual decoded audio duration of a local file, or 0L if unavailable. */
+    suspend fun readLocalDurationMs(path: String): Long = withContext(Dispatchers.IO) {
+        val file = File(path.removePrefix("file://"))
+        if (!file.isFile || file.length() <= 0L) return@withContext 0L
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
     suspend fun fetch(
         track: Track,
         sources: Set<LyricsSource>,
@@ -29,11 +48,15 @@ object DownloadLyricsFetcher {
     ): OfflineLyrics? = try {
         val videoId = track.id.removePrefix("yt_").takeIf { YouTubeMusicClient.isValidVideoId(it) }
         val (title, artist) = LyricsText.splitArtistTitle(track.title, track.artist)
+        val localPath = DownloadManager.localPathFor(track.id)
+            ?: track.streamUrl?.takeIf { it.startsWith("/") || it.startsWith("file://") }
+        val fileDurationMs = if (!localPath.isNullOrBlank()) readLocalDurationMs(localPath) else 0L
+        val effectiveDurationMs = fileDurationMs.takeIf { it > 0L } ?: track.durationMs
         val result = LyricsRepository.lookup(
             title = title,
             artist = artist,
             album = track.album,
-            durationMs = track.durationMs,
+            durationMs = effectiveDurationMs,
             videoId = videoId,
             sources = sources,
             order = order,

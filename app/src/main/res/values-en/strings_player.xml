@@ -44,6 +44,8 @@
     <string name="lyrics_source_requires_key">API key required</string>
     <string name="lyrics_source_skipped">Skipped</string>
     <string name="lyrics_source_format">Source: %1$s</string>
+    <string name="lyrics_sync_offset">Lyrics sync</string>
+    <string name="lyrics_sync_offset_format">Lyrics sync: %1$s</string>
     <string name="audio_output_title">Play on</string>
     <string name="audio_output_subtitle">Choose where the audio comes out</string>
     <string name="audio_output_active">Playing</string>

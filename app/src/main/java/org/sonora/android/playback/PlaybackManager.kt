@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -2226,33 +2227,29 @@ class PlaybackManager private constructor(private val context: Context) {
                     isOnline = NetworkMonitor.isOnline.value
                 )
 
-                // 0. Check local fast-path (yt-dlp downloaded tracks on device storage)
-                // A downloaded file that has since disappeared is not local any more.
+                // 0. Always discover any valid local/downloaded audio copy FIRST — even when pinnedToStream
+                // is true — so a dead network or stale NET_CAPABILITY_VALIDATED never silences an offline file.
                 val localFileGone = isMissingLocalFile(track.streamUrl)
                 if (localFileGone) Log.w(TAG, "Local file for '${track.title}' is gone (${track.streamUrl}): streaming it instead")
-                val isDirectLocal = !pinnedToStream && !localFileGone && !track.streamUrl.isNullOrBlank() && (
+                val directLocalPath = if (!localFileGone && !track.streamUrl.isNullOrBlank() && (
                     track.provider.equals("Local", ignoreCase = true) ||
                     track.streamUrl.startsWith("/") ||
                     track.streamUrl.startsWith("file://") ||
                     File(track.streamUrl).exists()
-                )
+                )) track.streamUrl else null
 
                 // Exact offline download mapping (independent of fuzzy title/artist matching).
                 // When an exact download exists we skip the fuzzy scan: the download already
                 // owns the audio file and the catalog identity must not be replaced.
-                val downloadedPath = if (isDirectLocal || pinnedToStream) null else DownloadManager.localPathFor(track.id)
-                val localTrackMatch = if (!isDirectLocal && !pinnedToStream && downloadedPath == null) {
+                val downloadedPath = if (directLocalPath != null) null else DownloadManager.localPathFor(track.id)
+                val localTrackMatch = if (directLocalPath == null && downloadedPath == null) {
                     musicRepository.findLocalTrack(track.title, track.artist)
                         ?.takeUnless { isMissingLocalFile(it.streamUrl) }
                 } else null
                 val rememberedStreamUrl = track.streamUrl.takeUnless { (pinnedToStream && isLocalStreamUrl(it)) || isMissingLocalFile(it) }
 
-                val localAudioPath = when {
-                    isDirectLocal -> track.streamUrl
-                    downloadedPath != null -> downloadedPath
-                    localTrackMatch != null -> localTrackMatch.streamUrl
-                    else -> null
-                }
+                val anyLocalAudioPath = directLocalPath ?: downloadedPath ?: localTrackMatch?.streamUrl
+                val localAudioPath = if (pinnedToStream) null else anyLocalAudioPath
 
                 // 1. Resolve audio stream URL via multi-tier StreamResolver or local fast-path
                 // Never play 30s Deezer preview directly; always resolve full-length stream through StreamResolver
@@ -2260,7 +2257,7 @@ class PlaybackManager private constructor(private val context: Context) {
                         track.provider.equals("Deezer", ignoreCase = true)
                 var resolvedCoverUrl: String? = null
                 var resolvedProvider: String? = null
-                val streamUrl = if (localAudioPath != null) {
+                val resolvedOnlineUrl = if (localAudioPath != null) {
                     Log.i(TAG, "Using local fast-path for '${track.title}': $localAudioPath")
                     localAudioPath
                 } else if (!forceRefresh && !rememberedStreamUrl.isNullOrBlank() && !isDeezerPreview) {
@@ -2288,13 +2285,29 @@ class PlaybackManager private constructor(private val context: Context) {
                         if (forceRefresh) {
                             streamResolver.invalidateCache(track.id, track.title, track.artist)
                         }
-                        withContext(Dispatchers.IO) {
-                            val resolved = streamResolver.resolveStream(track, forceSource)
-                            resolvedCoverUrl = resolved?.resolvedCoverUrl
-                            resolvedProvider = resolved?.provider
-                            resolved?.url
+                        val resolveOnline: suspend () -> String? = {
+                            withContext(Dispatchers.IO) {
+                                val resolved = streamResolver.resolveStream(track, forceSource)
+                                resolvedCoverUrl = resolved?.resolvedCoverUrl
+                                resolvedProvider = resolved?.provider
+                                resolved?.url
+                            }
+                        }
+                        // When a local offline copy already exists (pinnedToStream), bound the online
+                        // lookup so a dead/no-DNS network falls back to the local file quickly.
+                        if (anyLocalAudioPath != null) {
+                            withTimeoutOrNull(3_500L) { resolveOnline() }
+                        } else {
+                            resolveOnline()
                         }
                     }
+                }
+                val streamUrl = if ((resolvedOnlineUrl.isNullOrBlank() || isPreviewUrl(resolvedOnlineUrl)) && anyLocalAudioPath != null) {
+                    Log.w(TAG, "Online stream unavailable for '${track.title}'; falling back to local copy: $anyLocalAudioPath")
+                    resolvedProvider = null
+                    anyLocalAudioPath
+                } else {
+                    resolvedOnlineUrl
                 }
 
                 // Discard a resolution that finished after the user switched track.
@@ -2341,7 +2354,7 @@ class PlaybackManager private constructor(private val context: Context) {
                     return@launch
                 }
 
-                val isResolvedLocal = localAudioPath != null || streamUrl.startsWith("/") || streamUrl.startsWith("file://")
+                val isResolvedLocal = streamUrl == anyLocalAudioPath || streamUrl.startsWith("/") || streamUrl.startsWith("file://")
                 val localCoverUrl = localCoverPath?.let { "file://$it" }
                 // Keep the catalog identity even when a local file supplied the audio. Adopting
                 // the local track's id made the player heart check a different id from the one
@@ -2356,7 +2369,7 @@ class PlaybackManager private constructor(private val context: Context) {
                 ).let { playable ->
                     // Leaving a local copy: the track must stop presenting itself as Local.
                     val streamedProvider = resolvedProvider
-                    if (pinnedToStream && streamedProvider != null) {
+                    if (pinnedToStream && !isResolvedLocal && streamedProvider != null) {
                         playable.copy(provider = streamedProvider)
                     } else {
                         playable
@@ -2375,7 +2388,10 @@ class PlaybackManager private constructor(private val context: Context) {
                     )
                 }
 
-                var artworkBytes = runCatching { artworkDeferred.await() }.getOrNull()
+                // Never let remote artwork fetch stall local/offline playback on a dead network.
+                var artworkBytes = runCatching {
+                    withTimeoutOrNull(if (isResolvedLocal) 500L else 1_500L) { artworkDeferred.await() }
+                }.getOrNull()
                 if (artworkBytes == null && isResolvedLocal) {
                     artworkBytes = runCatching {
                         val path = if (streamUrl.startsWith("file://")) streamUrl.removePrefix("file://") else streamUrl
