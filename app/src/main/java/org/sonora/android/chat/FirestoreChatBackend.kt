@@ -151,7 +151,7 @@ class FirestoreChatBackend(
                 all = false
                 continue
             }
-            waiting.forEach { send(added.id, it.text, it.track) }
+            waiting.forEach { send(added.id, it.text, it.track, it.replyTo, it.image, it.playlist, it.audio, it.audioDurationMs) }
         }
         if (all) local.clearHandedOver()
     }
@@ -184,9 +184,18 @@ class FirestoreChatBackend(
         publish()
     }
 
-    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?, image: String?, playlist: SharedPlaylist?) {
+    override fun send(
+        friendId: String,
+        text: String,
+        track: Track?,
+        replyTo: ChatReply?,
+        image: String?,
+        playlist: SharedPlaylist?,
+        audio: String?,
+        audioDurationMs: Long,
+    ) {
         val words = text.trim()
-        if (words.isEmpty() && track == null && image == null && playlist == null) return
+        if (words.isEmpty() && track == null && image == null && playlist == null && audio == null) return
         val chat = db.collection("chats").document(friendId)
         val message = mutableMapOf<String, Any?>(
             "from" to me.uid,
@@ -196,6 +205,10 @@ class FirestoreChatBackend(
         track?.let { message["track"] = trackToMap(it) }
         image?.takeIf { it.startsWith("data:image/") }?.let { message["image"] = it }
         playlist?.let { message["playlist"] = playlistToMap(it) }
+        audio?.takeIf { it.startsWith("data:audio/") }?.let {
+            message["audio"] = it
+            message["audioMs"] = audioDurationMs.coerceIn(0L, 60_000L)
+        }
         replyTo?.let { r ->
             val other = chats[friendId]?.other.orEmpty()
             message["replyTo"] = mapOf("id" to r.id, "text" to r.text.take(200), "from" to if (r.fromMe) me.uid else other)
@@ -204,6 +217,7 @@ class FirestoreChatBackend(
         val updates = mutableMapOf<FieldPath, Any>(
             FieldPath.of("last") to mapOf("text" to (words.ifBlank {
                 when {
+                    audio != null -> "🎤"
                     image != null -> "📷"
                     playlist != null -> "🎵 " + playlist.name
                     else -> "♪ " + (track?.title ?: "")
@@ -243,9 +257,40 @@ class FirestoreChatBackend(
 
     override fun toggleHeart(friendId: String, messageId: String) {
         val message = messages[friendId]?.firstOrNull { it.id == messageId } ?: return
+        val next = if (message.effectiveMyReaction == "❤️") null else "❤️"
+        setReaction(friendId, messageId, next)
+    }
+
+    override fun setReaction(friendId: String, messageId: String, emoji: String?) {
+        val message = messages[friendId]?.firstOrNull { it.id == messageId } ?: return
+        val clean = emoji?.trim()?.take(16)?.takeIf { it.isNotEmpty() }
+        val next = if (clean != null && message.effectiveMyReaction == clean) null else clean
         val ref = db.collection("chats").document(friendId).collection("messages").document(messageId)
-        ref.update("hearts", if (message.heartByMe) FieldValue.arrayRemove(me.uid) else FieldValue.arrayUnion(me.uid))
-            .addOnFailureListener { Log.w(TAG, "heart: ${it.message}") }
+        // Keep legacy `hearts` array in sync for ❤️ so older clients and pre-migration rules stay compatible.
+        val heartOp = if (next == "❤️") FieldValue.arrayUnion(me.uid) else FieldValue.arrayRemove(me.uid)
+        val reactionOp: Any = next ?: FieldValue.delete()
+        if ((next == "❤️" || next == null) && message.myReaction == null) {
+            // Legacy heart-only path works even before deploying the extended reactions rule.
+            ref.update("hearts", heartOp)
+                .addOnFailureListener { Log.w(TAG, "heart: ${it.message}") }
+        } else {
+            ref.update(FieldPath.of("hearts"), heartOp, FieldPath.of("reactions", me.uid), reactionOp)
+                .addOnFailureListener { err ->
+                    Log.w(TAG, "reaction: ${err.message}")
+                    if (next == "❤️" || next == null) {
+                        ref.update("hearts", heartOp)
+                            .addOnFailureListener { Log.w(TAG, "heart fallback: ${it.message}") }
+                    }
+                }
+        }
+    }
+
+    override fun deleteMessage(friendId: String, messageId: String) {
+        val list = messages[friendId] ?: return
+        val message = list.firstOrNull { it.id == messageId } ?: return
+        if (!message.fromMe) return
+        val ref = db.collection("chats").document(friendId).collection("messages").document(messageId)
+        ref.delete().addOnFailureListener { Log.w(TAG, "deleteMessage: ${it.message}") }
     }
 
     private fun updateChat(chatId: String, fields: Map<FieldPath, Any>) {
@@ -323,6 +368,10 @@ class FirestoreChatBackend(
         }
         @Suppress("UNCHECKED_CAST")
         val hearts = doc.get("hearts") as? List<String> ?: emptyList()
+        @Suppress("UNCHECKED_CAST")
+        val reactions = doc.get("reactions") as? Map<String, Any?> ?: emptyMap()
+        val myReaction = (reactions[me.uid] as? String)?.takeIf { it.isNotBlank() }
+        val friendReaction = (reactions[other] as? String)?.takeIf { it.isNotBlank() }
         return ChatMessage(
             id = doc.id,
             friendId = chatId,
@@ -336,6 +385,10 @@ class FirestoreChatBackend(
             heartByFriend = other in hearts,
             image = doc.getString("image")?.takeIf { it.startsWith("data:image/") },
             playlist = (doc.get("playlist") as? Map<String, Any?>)?.let { mapToPlaylist(it) },
+            myReaction = myReaction,
+            friendReaction = friendReaction,
+            audio = doc.getString("audio")?.takeIf { it.startsWith("data:audio/") },
+            audioDurationMs = doc.getLong("audioMs")?.coerceAtLeast(0L) ?: 0L,
         )
     }
 
@@ -368,6 +421,10 @@ class FirestoreChatBackend(
             }
             .sortedByDescending { it.lastActivity }
         ChatHub.unread.value = _threads.value.count { it.unread }
+        val displayName = ProfileStore.me.value?.name?.takeIf { it.isNotBlank() } ?: me.name
+        val myPhoto = ProfileStore.me.value?.photoUrl ?: me.photoUrl
+        ChatJamManager.watchChats(context, me.uid, displayName, _threads.value)
+        ChatCallManager.watchChats(context, me.uid, displayName, myPhoto, _threads.value)
     }
 
     private fun hidden(): Set<String> = hiddenPrefs.getStringSet(KEY_HIDDEN, emptySet()).orEmpty()
@@ -471,6 +528,10 @@ object ChatHub {
         online?.let { ChatNotifier.watch(context, it.threads) } ?: ChatNotifier.stop(context.applicationContext)
     }
 
+    /** Currently active backend (demo, signed-in Firestore, or local fallback) for background actions like notification direct-reply. */
+    fun activeBackend(context: Context): ChatBackend =
+        DemoChat.active.value ?: online ?: LocalChatStore.getInstance(context.applicationContext)
+
     fun backend(context: Context, user: LFlyUser?): ChatBackend {
         val app = context.applicationContext
         if (user == null) {
@@ -480,6 +541,8 @@ object ChatHub {
                 online = null
                 onlineUid = null
                 ProfileStore.stop()
+                ChatJamManager.stopWatching()
+                ChatCallManager.stopWatching()
                 unread.value = 0
                 ChatNotifier.stop(app)
             }

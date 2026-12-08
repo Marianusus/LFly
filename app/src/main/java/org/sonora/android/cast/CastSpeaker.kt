@@ -8,6 +8,8 @@ import android.util.Log
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata
+import com.google.android.gms.cast.MediaQueueData
+import com.google.android.gms.cast.MediaQueueItem
 import com.google.android.gms.cast.MediaSeekOptions
 import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.framework.CastContext
@@ -22,10 +24,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import org.sonora.android.api.Track
 import org.sonora.android.connect.ConnectManager
+import org.sonora.android.playback.DownloadManager
 import org.sonora.android.playback.PartyTransportAction
 import org.sonora.android.playback.PlaybackManager
+import org.sonora.android.playback.RepeatMode
 import org.sonora.android.playback.SongBytes
 import org.sonora.android.wear.WatchSpeaker
 
@@ -61,6 +66,17 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
     private var wantsPlay = false
     private var endHandled = false
     private var retried = false
+
+    /** Rolling 3-item Cast queue ([prev, current, next]) so Google Assistant voice skip works. */
+    private enum class Role { PREV, CURRENT, NEXT }
+    private data class QueueSlot(val slotId: Long, val track: Track, var role: Role)
+
+    private var nextSlotId = 0L
+    private val activeSlots = LinkedHashMap<Long, QueueSlot>()
+    private var currentSlotId: Long = -1L
+    private var pendingPrevTrackId: String? = null
+    private var pendingNextTrackId: String? = null
+    private var lastRepeatMode: Int = MediaStatus.REPEAT_MODE_REPEAT_OFF
 
     private val manager: PlaybackManager
         get() = PlaybackManager.getInstance(context!!)
@@ -148,6 +164,10 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
         session = null
         client = null
         loaded = null
+        activeSlots.clear()
+        currentSlotId = -1L
+        pendingPrevTrackId = null
+        pendingNextTrackId = null
         CastStreamServer.stop()
         CastDiscovery.refresh()
         manager.detachExternalSpeaker(this, if (resume) position else null, play)
@@ -173,7 +193,7 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
             PartyTransportAction.PAUSE -> pause(remote)
             PartyTransportAction.SEEK -> {
                 remote.seek(MediaSeekOptions.Builder().setPosition(positionMs.coerceAtLeast(0L)).build())
-                manager.showExternalState(wantsPlay, wantsPlay, positionMs)
+                manager.showExternalState(wantsPlay, wantsPlay, positionMs, forcePosition = true)
             }
             // The queue lives here: the phone picks the song and loads it.
             PartyTransportAction.NEXT, PartyTransportAction.PREVIOUS -> return false
@@ -188,6 +208,15 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
         return remote.approximateStreamPosition.coerceAtLeast(0L)
     }
 
+    override fun onQueueChanged() {
+        val remote = client ?: return
+        val s = remote.mediaStatus ?: return
+        if (loaded == null || currentSlotId <= 0L) return
+        val activeSlot = activeSlotIdOf(s)
+        if (activeSlot != currentSlotId) return
+        syncLiveQueueWindow(remote, s)
+    }
+
     private fun play() {
         val remote = client ?: return
         val track = manager.playbackState.value.currentTrack ?: return
@@ -198,13 +227,13 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
         }
         wantsPlay = true
         remote.play()
-        manager.showExternalState(true, true, positionMs())
+        manager.showExternalState(true, true, positionMs(), forcePosition = true)
     }
 
     private fun pause(remote: RemoteMediaClient) {
         wantsPlay = false
         remote.pause()
-        manager.showExternalState(false, false, positionMs())
+        manager.showExternalState(false, false, positionMs(), forcePosition = true)
     }
 
     private fun load(track: Track, positionMs: Long, play: Boolean) {
@@ -215,8 +244,17 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
         loaded = track
         wantsPlay = play
         endHandled = false
-        CastStreamServer.allowed = track
-        manager.showExternalState(play, play, positionMs)
+        pendingPrevTrackId = null
+        pendingNextTrackId = null
+        val prev = manager.peekPreviousTrackForExternal()
+        val next = manager.peekNextTrackForExternal()
+        activeSlots.clear()
+        val prevSlot = prev?.let { allocSlot(it, Role.PREV) }
+        val curSlot = allocSlot(track, Role.CURRENT)
+        val nextSlot = next?.let { allocSlot(it, Role.NEXT) }
+        currentSlotId = curSlot.slotId
+        refreshAllowedTracks()
+        manager.showExternalState(play, play, positionMs, durationMs = track.durationMs, forcePosition = true)
         loading?.cancel()
         loading = scope.launch {
             // The content type must be known up front; opening the song also warms the cache.
@@ -229,31 +267,189 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
                 manager.playNext()
                 return@launch
             }
-            val url = CastStreamServer.urlFor(app, track, mine) ?: run {
+            val items = ArrayList<MediaQueueItem>(3)
+            var startIndex = 0
+            if (prevSlot != null) {
+                buildQueueItem(app, prevSlot.track, mine, prevSlot.slotId, guessMime(prevSlot.track))?.let {
+                    items.add(it)
+                    startIndex = 1
+                }
+            }
+            val currentItem = buildQueueItem(app, track, mine, curSlot.slotId, mime) ?: run {
                 Log.w(TAG, "This phone has no address on the local network")
                 finish(resume = true, play = play)
                 return@launch
             }
-            val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MUSIC_TRACK).apply {
-                putString(MediaMetadata.KEY_TITLE, track.title)
-                putString(MediaMetadata.KEY_ARTIST, track.artist)
-                track.album?.takeIf { it.isNotBlank() }?.let { putString(MediaMetadata.KEY_ALBUM_TITLE, it) }
-                track.coverUrl?.takeIf { it.startsWith("http") }?.let { addImage(WebImage(Uri.parse(it))) }
+            items.add(currentItem)
+            if (nextSlot != null) {
+                buildQueueItem(app, nextSlot.track, mine, nextSlot.slotId, guessMime(nextSlot.track))?.let {
+                    items.add(it)
+                }
             }
-            val info = MediaInfo.Builder(url)
-                .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
-                .setContentType(mime.ifBlank { "audio/mp4" })
-                .setMetadata(metadata)
-                .apply { if (track.durationMs > 0) setStreamDuration(track.durationMs) }
+            val repeatMode = castRepeatMode()
+            lastRepeatMode = repeatMode
+            val queueData = MediaQueueData.Builder()
+                .setItems(items)
+                .setStartIndex(startIndex)
+                .setStartTime(positionMs.coerceAtLeast(0L))
+                .setRepeatMode(repeatMode)
                 .build()
             val request = MediaLoadRequestData.Builder()
-                .setMediaInfo(info)
+                .setQueueData(queueData)
                 .setAutoplay(play)
                 .setCurrentTime(positionMs.coerceAtLeast(0L))
                 .build()
-            Log.i(TAG, "Casting '${track.title}' ($mime) from ${positionMs}ms")
+            Log.i(TAG, "Casting '${track.title}' ($mime) from ${positionMs}ms (queue=${items.size}, start=$startIndex)")
             remote.load(request)
         }
+    }
+
+    private fun allocSlot(track: Track, role: Role): QueueSlot {
+        val id = ++nextSlotId
+        return QueueSlot(id, track, role).also { activeSlots[id] = it }
+    }
+
+    private fun refreshAllowedTracks() {
+        val map = LinkedHashMap<String, Track>()
+        loaded?.let { map[it.id] = it }
+        activeSlots.values.forEach { map[it.track.id] = it.track }
+        CastStreamServer.allowedTracks = map
+    }
+
+    private fun castRepeatMode(): Int =
+        if (manager.playbackState.value.repeatMode == RepeatMode.ONE) {
+            MediaStatus.REPEAT_MODE_REPEAT_SINGLE
+        } else {
+            MediaStatus.REPEAT_MODE_REPEAT_OFF
+        }
+
+    private fun guessMime(track: Track): String {
+        val local = DownloadManager.localPathFor(track.id)?.lowercase().orEmpty()
+        return when {
+            local.endsWith(".flac") -> "audio/flac"
+            local.endsWith(".webm") || local.endsWith(".opus") -> "audio/webm"
+            local.endsWith(".mp3") -> "audio/mpeg"
+            local.endsWith(".ogg") -> "audio/ogg"
+            local.endsWith(".wav") -> "audio/wav"
+            else -> "audio/mp4"
+        }
+    }
+
+    private fun buildQueueItem(app: Context, track: Track, seqNum: Int, slotId: Long, mime: String): MediaQueueItem? {
+        val url = CastStreamServer.urlFor(app, track, seqNum) ?: return null
+        val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MUSIC_TRACK).apply {
+            putString(MediaMetadata.KEY_TITLE, track.title)
+            putString(MediaMetadata.KEY_ARTIST, track.artist)
+            track.album?.takeIf { it.isNotBlank() }?.let { putString(MediaMetadata.KEY_ALBUM_TITLE, it) }
+            track.coverUrl?.takeIf { it.startsWith("http") }?.let { addImage(WebImage(Uri.parse(it))) }
+        }
+        val info = MediaInfo.Builder(url)
+            .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
+            .setContentType(mime.ifBlank { "audio/mp4" })
+            .setMetadata(metadata)
+            .apply { if (track.durationMs > 0) setStreamDuration(track.durationMs) }
+            .build()
+        val custom = JSONObject()
+            .put("trackId", track.id)
+            .put("slot", slotId)
+        return MediaQueueItem.Builder(info)
+            .setAutoplay(true)
+            .setCustomData(custom)
+            .build()
+    }
+
+    private fun activeSlotIdOf(s: MediaStatus): Long {
+        val item = s.getQueueItemById(s.currentItemId)
+        return item?.customData?.optLong("slot", -1L) ?: -1L
+    }
+
+    /**
+     * Keeps the live Cast queue stocked as a rolling `[prev, current, next]` window without
+     * interrupting the currently playing item, so repeated voice skips work in either direction.
+     */
+    private fun syncLiveQueueWindow(remote: RemoteMediaClient, s: MediaStatus) {
+        val app = context ?: return
+        val items = s.queueItems
+        if (items.isEmpty()) return
+        val curIdx = items.indexOfFirst { it.itemId == s.currentItemId }
+        if (curIdx < 0) return
+
+        val wantPrev = manager.peekPreviousTrackForExternal()
+        val wantNext = manager.peekNextTrackForExternal()
+
+        // Ensure current slot is tagged as CURRENT
+        activeSlots[currentSlotId]?.role = Role.CURRENT
+
+        val toRemove = ArrayList<Int>()
+        val removeSlots = ArrayList<Long>()
+
+        // --- Trailing window (next) ---
+        val after = items.getOrNull(curIdx + 1)
+        val afterTrackId = after?.customData?.optString("trackId")
+        val afterSlotId = after?.customData?.optLong("slot", -1L) ?: -1L
+        if (wantNext != null && afterTrackId == wantNext.id) {
+            pendingNextTrackId = null
+            if (afterSlotId > 0L) activeSlots[afterSlotId]?.role = Role.NEXT
+            for (i in (curIdx + 2) until items.size) {
+                toRemove.add(items[i].itemId)
+                items[i].customData?.optLong("slot", -1L)?.takeIf { it > 0L }?.let(removeSlots::add)
+            }
+        } else {
+            for (i in (curIdx + 1) until items.size) {
+                toRemove.add(items[i].itemId)
+                items[i].customData?.optLong("slot", -1L)?.takeIf { it > 0L }?.let(removeSlots::add)
+            }
+            if (wantNext == null) {
+                pendingNextTrackId = null
+            } else if (pendingNextTrackId != wantNext.id) {
+                pendingNextTrackId = wantNext.id
+                val slot = allocSlot(wantNext, Role.NEXT)
+                refreshAllowedTracks()
+                buildQueueItem(app, wantNext, seq, slot.slotId, guessMime(wantNext))?.let { item ->
+                    remote.queueAppendItem(item, null)
+                }
+            }
+        }
+
+        // --- Leading window (prev) ---
+        val before = items.getOrNull(curIdx - 1)
+        val beforeTrackId = before?.customData?.optString("trackId")
+        val beforeSlotId = before?.customData?.optLong("slot", -1L) ?: -1L
+        if (wantPrev != null && beforeTrackId == wantPrev.id) {
+            pendingPrevTrackId = null
+            if (beforeSlotId > 0L) activeSlots[beforeSlotId]?.role = Role.PREV
+            for (i in 0 until (curIdx - 1)) {
+                toRemove.add(items[i].itemId)
+                items[i].customData?.optLong("slot", -1L)?.takeIf { it > 0L }?.let(removeSlots::add)
+            }
+        } else {
+            for (i in 0 until curIdx) {
+                toRemove.add(items[i].itemId)
+                items[i].customData?.optLong("slot", -1L)?.takeIf { it > 0L }?.let(removeSlots::add)
+            }
+            if (wantPrev == null) {
+                pendingPrevTrackId = null
+            } else if (pendingPrevTrackId != wantPrev.id) {
+                pendingPrevTrackId = wantPrev.id
+                val slot = allocSlot(wantPrev, Role.PREV)
+                refreshAllowedTracks()
+                buildQueueItem(app, wantPrev, seq, slot.slotId, guessMime(wantPrev))?.let { item ->
+                    remote.queueInsertItems(arrayOf(item), s.currentItemId, null)
+                }
+            }
+        }
+
+        if (toRemove.isNotEmpty()) {
+            remote.queueRemoveItems(toRemove.toIntArray(), null)
+            removeSlots.forEach { activeSlots.remove(it) }
+        }
+
+        val wantRepeat = castRepeatMode()
+        if (wantRepeat != lastRepeatMode) {
+            lastRepeatMode = wantRepeat
+            remote.queueSetRepeatMode(wantRepeat, null)
+        }
+        refreshAllowedTracks()
     }
 
     // ==========================================
@@ -264,17 +460,38 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
         override fun onStatusUpdated() {
             val remote = client ?: return
             val s = remote.mediaStatus ?: return
+            val activeSlot = activeSlotIdOf(s)
+            if (activeSlot > 0L && activeSlot != currentSlotId) {
+                val slot = activeSlots[activeSlot]
+                if (slot != null && (slot.role == Role.NEXT || slot.role == Role.PREV)) {
+                    val direction = if (slot.role == Role.NEXT) +1 else -1
+                    Log.i(TAG, "Cast moved ${if (direction > 0) "next" else "previous"} to '${slot.track.title}'")
+                    currentSlotId = activeSlot
+                    slot.role = Role.CURRENT
+                    loaded = slot.track
+                    wantsPlay = true
+                    retried = false
+                    endHandled = false
+                    pendingPrevTrackId = null
+                    pendingNextTrackId = null
+                    manager.adoptExternalTrackChange(slot.track, direction)
+                    syncLiveQueueWindow(remote, s)
+                }
+            } else if (activeSlot == currentSlotId && activeSlot > 0L) {
+                syncLiveQueueWindow(remote, s)
+            }
+            val duration = s.mediaInfo?.streamDuration?.takeIf { it > 0L } ?: loaded?.durationMs ?: 0L
             when (s.playerState) {
                 MediaStatus.PLAYER_STATE_PLAYING -> {
                     retried = false
-                    manager.showExternalState(true, false, positionMs())
+                    manager.showExternalState(true, false, positionMs(), durationMs = duration, forcePosition = true)
                 }
                 MediaStatus.PLAYER_STATE_BUFFERING, MediaStatus.PLAYER_STATE_LOADING ->
-                    manager.showExternalState(wantsPlay, true, positionMs())
+                    manager.showExternalState(wantsPlay, true, positionMs(), durationMs = duration)
                 MediaStatus.PLAYER_STATE_PAUSED -> {
                     // Paused from the TV's remote or another phone: follow it.
                     wantsPlay = false
-                    manager.showExternalState(false, false, positionMs())
+                    manager.showExternalState(false, false, positionMs(), durationMs = duration, forcePosition = true)
                 }
                 MediaStatus.PLAYER_STATE_IDLE -> onIdle(s.idleReason)
             }
@@ -312,7 +529,8 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
             val remote = client ?: return
             val s = remote.mediaStatus ?: continue
             if (s.playerState == MediaStatus.PLAYER_STATE_PLAYING) {
-                manager.showExternalState(true, false, positionMs())
+                val duration = s.mediaInfo?.streamDuration?.takeIf { it > 0L } ?: loaded?.durationMs ?: 0L
+                manager.showExternalState(true, false, positionMs(), durationMs = duration)
             }
         }
     }

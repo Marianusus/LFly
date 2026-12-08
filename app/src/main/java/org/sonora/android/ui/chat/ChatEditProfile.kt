@@ -346,7 +346,7 @@ private fun UnderlinedField(
                 singleLine = singleLine,
                 maxLines = if (singleLine) 1 else 4,
                 textStyle = TextStyle(color = Color.White, fontSize = 17.sp),
-                cursorBrush = SolidColor(Color(0xFF1ED760)),
+                cursorBrush = SolidColor(ChatPink),
                 modifier = Modifier
                     .weight(1f)
                     .padding(vertical = 6.dp)
@@ -459,7 +459,7 @@ private fun TagArtistsSheet(tagged: List<TaggedArtist>, onToggle: (TaggedArtist)
         Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                 Text(stringResource(R.string.profile_tag_artists), fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.profile_done), color = Color(0xFF1ED760), fontWeight = FontWeight.Bold) }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.profile_done), color = ChatPink, fontWeight = FontWeight.Bold) }
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -479,7 +479,7 @@ private fun TagArtistsSheet(tagged: List<TaggedArtist>, onToggle: (TaggedArtist)
                         onValueChange = { query = it },
                         singleLine = true,
                         textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
-                        cursorBrush = SolidColor(Color(0xFF1ED760)),
+                        cursorBrush = SolidColor(ChatPink),
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(focus)
@@ -511,10 +511,10 @@ private fun TagArtistsSheet(tagged: List<TaggedArtist>, onToggle: (TaggedArtist)
                                 modifier = Modifier
                                     .size(26.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF1ED760)),
+                                    .background(ChatPink),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.Check, contentDescription = stringResource(R.string.profile_tagged), tint = Color.Black, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Check, contentDescription = stringResource(R.string.profile_tagged), tint = Color.White, modifier = Modifier.size(16.dp))
                             }
                         }
                     }

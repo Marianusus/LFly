@@ -111,16 +111,46 @@ service cloud.firestore {
           let after = request.resource.data.get('hearts', []).toSet();
           return after.difference(before).union(before.difference(after)).hasOnly([request.auth.uid]);
         }
+        // An emoji reaction can be set, changed or removed only for this member's own uid.
+        function reactionsOnlyMine() {
+          let before = resource.data.get('reactions', {});
+          let after = request.resource.data.get('reactions', {});
+          let changed = after.diff(before).affectedKeys();
+          return changed.hasOnly([request.auth.uid])
+            && (!(request.auth.uid in after)
+              || (after[request.auth.uid] is string
+                && after[request.auth.uid].size() > 0
+                && after[request.auth.uid].size() <= 16));
+        }
         allow read: if signedIn() && request.auth.uid in members();
         allow create: if signedIn() && request.auth.uid in members()
           && request.resource.data.from == request.auth.uid
           && request.resource.data.text is string && request.resource.data.text.size() <= 4000
           // A photo: a small JPEG kept in the message itself.
           && (!('image' in request.resource.data) || (request.resource.data.image is string && request.resource.data.image.size() <= 400000))
-          && !('hearts' in request.resource.data);
+          // A short voice note: compact M4A/AAC kept in the message itself (<= 30s).
+          && (!('audio' in request.resource.data) || (request.resource.data.audio is string && request.resource.data.audio.size() <= 360000))
+          && (!('audioMs' in request.resource.data) || (request.resource.data.audioMs is int && request.resource.data.audioMs >= 0 && request.resource.data.audioMs <= 60000))
+          && !('hearts' in request.resource.data)
+          && !('reactions' in request.resource.data);
         allow update: if signedIn() && request.auth.uid in members()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hearts'])
-          && heartsOnlyMine();
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hearts', 'reactions'])
+          && heartsOnlyMine()
+          && reactionsOnlyMine();
+        allow delete: if signedIn() && request.auth.uid in members()
+          && resource.data.from == request.auth.uid;
+      }
+
+      // Live Jam (Spotify-style online synchronized listening) & Voice Call (WebRTC signaling).
+      // Strictly restricted to the two members of the conversation.
+      match /live/{doc} {
+        allow read, write: if signedIn() && request.auth.uid in members()
+          && doc in ['jam', 'jam_cmd', 'call'];
+        match /{sub}/{itemId} {
+          allow read, write: if signedIn() && request.auth.uid in members()
+            && doc == 'call'
+            && sub in ['callerCandidates', 'calleeCandidates'];
+        }
       }
     }
   }

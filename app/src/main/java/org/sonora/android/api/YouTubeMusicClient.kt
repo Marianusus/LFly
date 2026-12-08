@@ -1967,24 +1967,116 @@ open class YouTubeMusicClient(
 
     suspend fun getYouTubePlaylistDetail(
         playlistId: String,
-        account: YouTubeAccount? = null
+        account: YouTubeAccount? = null,
+        fallbackTitle: String? = null
     ): Result<YouTubePlaylistDetail> = withContext(Dispatchers.IO) {
         val raw = playlistId.trim()
         if (raw.isBlank()) return@withContext Result.failure(IllegalArgumentException("Blank playlist id"))
-        val browseId = if (raw.startsWith("VL")) raw else "VL$raw"
+        val browseId = when {
+            raw.startsWith("VL") || raw.startsWith("FEmusic_") || raw.startsWith("MPRE") -> raw
+            else -> "VL$raw"
+        }
+        val bareId = raw.removePrefix("VL")
         // A private playlist read as the listener is never cached for everyone.
         if (account == null) playlistDetailCache.get(browseId)?.let { return@withContext Result.success(it) }
         try {
-            val root = fetchBrowseRoot(browseId, account = account)
-                ?: return@withContext Result.failure(IOException("Empty playlist browse response"))
-            val detail = parseYouTubePlaylistDetail(root)
-                ?: return@withContext Result.failure(IllegalStateException("Unparseable playlist detail"))
-            if (account == null) playlistDetailCache.put(browseId, detail)
-            Result.success(detail)
+            var browseError: Throwable? = null
+            val root = if (account != null) {
+                runCatching { fetchBrowseRoot(browseId, account = account) }
+                    .onFailure { browseError = it }
+                    .getOrNull()
+                    ?: runCatching { fetchBrowseRoot(browseId, account = null) }
+                        .onFailure { if (browseError == null) browseError = it }
+                        .getOrNull()
+            } else {
+                runCatching { fetchBrowseRoot(browseId, account = null) }
+                    .onFailure { browseError = it }
+                    .getOrNull()
+            }
+
+            val parsed = root?.let { parseYouTubePlaylistDetail(it, requestedId = browseId, fallbackTitle = fallbackTitle) }
+            if (parsed != null && (parsed.tracks.isNotEmpty() || !bareId.startsWith("RD"))) {
+                if (account == null) playlistDetailCache.put(browseId, parsed)
+                return@withContext Result.success(parsed)
+            }
+
+            // Fallback for Radio / Supermix / Mix playlists (RDAMPL, RDTMAK, RDCLAK, RDEM, ...)
+            // or dynamic playlists that YouTube Music only serves through /next instead of /browse.
+            val nextRoot = fetchPlaylistNextRoot(bareId, account)
+            val nextTracks = nextRoot?.let { parseWatchNextTracks(it, limit = 100) }.orEmpty()
+            if (nextTracks.isNotEmpty()) {
+                val title = parsed?.playlist?.title?.takeIf { it.isNotBlank() }
+                    ?: nextRoot?.let { collectRenderers(it, "playlistPanelRenderer").firstOrNull()?.optString("title") }
+                        ?.takeIf { it.isNotBlank() }
+                    ?: fallbackTitle?.takeIf { it.isNotBlank() }
+                    ?: bareId
+                val thumb = parsed?.playlist?.thumbnailUrl ?: nextTracks.firstOrNull()?.coverUrl
+                val detail = YouTubePlaylistDetail(
+                    playlist = YouTubePlaylist(
+                        playlistId = bareId,
+                        browseId = browseId,
+                        title = title,
+                        author = parsed?.playlist?.author,
+                        trackCount = nextTracks.size,
+                        thumbnailUrl = thumb
+                    ),
+                    tracks = nextTracks,
+                    continuation = null
+                )
+                if (account == null) playlistDetailCache.put(browseId, detail)
+                return@withContext Result.success(detail)
+            }
+
+            if (parsed != null) {
+                if (account == null) playlistDetailCache.put(browseId, parsed)
+                return@withContext Result.success(parsed)
+            }
+
+            val reason = browseError ?: if (root == null) {
+                IOException("Empty playlist browse response")
+            } else {
+                IllegalStateException("Unparseable playlist detail")
+            }
+            Log.w(TAG, "getYouTubePlaylistDetail failed for '$browseId': ${reason.message}")
+            Result.failure(reason)
         } catch (e: Throwable) {
             Log.w(TAG, "getYouTubePlaylistDetail failed for '$browseId': ${e.message}")
             Result.failure(e)
         }
+    }
+
+    private fun fetchPlaylistNextRoot(playlistId: String, account: YouTubeAccount?): JsonObject? {
+        if (playlistId.isBlank() || playlistId.startsWith("FEmusic_")) return null
+        if (account != null) {
+            runCatching {
+                postSigned("next", account) {
+                    addProperty("playlistId", playlistId)
+                    addProperty("isAudioOnly", true)
+                }
+            }.getOrNull()?.let { return it }
+        }
+        return runCatching {
+            val payloadObj = JsonObject().apply {
+                add("context", webRemixContext())
+                addProperty("playlistId", playlistId)
+                addProperty("isAudioOnly", true)
+            }
+            val request = Request.Builder()
+                .url(NEXT_URL)
+                .post(payloadObj.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .addHeader("Content-Type", "application/json")
+                .addHeader("User-Agent", DESKTOP_UA)
+                .addHeader("Origin", "https://music.youtube.com")
+                .addHeader("Referer", "https://music.youtube.com/")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank()) return@use null
+                val parsed = JsonParser.parseString(body)
+                if (parsed.isJsonObject) parsed.asJsonObject else null
+            }
+        }.getOrNull()
     }
 
     /**
@@ -2541,25 +2633,50 @@ open class YouTubeMusicClient(
         return YouTubeAlbumDetail(album, tracks)
     }
 
-    internal fun parseYouTubePlaylistDetail(root: JsonElement): YouTubePlaylistDetail? {
+    internal fun parseYouTubePlaylistDetail(
+        root: JsonElement,
+        requestedId: String? = null,
+        fallbackTitle: String? = null
+    ): YouTubePlaylistDetail? {
         val header = collectRenderers(root, "musicDetailHeaderRenderer").firstOrNull()
-            ?: collectRenderers(root, "musicEditablePlaylistDetailHeaderRenderer").firstOrNull()
-                ?.let { collectRenderers(it, "musicDetailHeaderRenderer").firstOrNull() }
+            ?: collectRenderers(root, "musicEditablePlaylistDetailHeaderRenderer").firstOrNull()?.let { editable ->
+                collectRenderers(editable, "musicDetailHeaderRenderer").firstOrNull()
+                    ?: collectRenderers(editable, "musicResponsiveHeaderRenderer").firstOrNull()
+            }
             ?: collectRenderers(root, "musicResponsiveHeaderRenderer").firstOrNull()
-            ?: return null
-        val title = extractRunsText(header.optObject("title")).trim()
-        if (title.isBlank()) return null
+            ?: collectRenderers(root, "musicVisualHeaderRenderer").firstOrNull()
+            ?: collectRenderers(root, "musicImmersiveHeaderRenderer").firstOrNull()
 
-        val subtitle = extractRunsText(header.optObject("subtitle"))
-        val strapline = extractRunsText(header.optObject("straplineTextOne"))
+        val tracks = parsePlaylistTracks(root)
+        val headerTitle = header?.let { extractRunsText(it.optObject("title")).trim() }.orEmpty()
+        val title = headerTitle.ifBlank { fallbackTitle?.trim().orEmpty() }
+        if (title.isBlank() && tracks.isEmpty()) return null
+
+        val subtitle = header?.let { extractRunsText(it.optObject("subtitle")) }.orEmpty()
+        val strapline = header?.let { extractRunsText(it.optObject("straplineTextOne")) }.orEmpty()
+        val facepileAuthor = header?.optObject("facepile")
+            ?.optObject("avatarStackViewModel")
+            ?.optObject("text")
+            ?.optString("content")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
         val segments = subtitle.ifBlank { strapline }.split('•').map { it.trim() }.filter { it.isNotBlank() }
-        val author = strapline.takeIf { it.isNotBlank() } ?: firstMeaningfulSegment(segments)
+        val author = strapline.takeIf { it.isNotBlank() } ?: facepileAuthor ?: firstMeaningfulSegment(segments)
+        val trackCount = header?.let { parseTrackCount(extractRunsText(it.optObject("secondSubtitle"))) }
 
         val watchPlaylist = collectStringField(root, "playlistId").firstOrNull()
-        val browseId = collectStringField(root, "browseId").firstOrNull()
+        val browseId = requestedId ?: collectStringField(root, "browseId").firstOrNull()
         val playlistId = watchPlaylist ?: browseId?.removePrefix("VL")?.takeIf { it.isNotBlank() }
-        val playlist = YouTubePlaylist(playlistId, browseId, title, author, null, extractThumbnail(header))
-        return YouTubePlaylistDetail(playlist, parsePlaylistTracks(root), playlistContinuation(root))
+        val thumb = header?.let { extractThumbnail(it) } ?: tracks.firstOrNull()?.coverUrl
+        val playlist = YouTubePlaylist(
+            playlistId = playlistId,
+            browseId = browseId,
+            title = title.ifBlank { playlistId.orEmpty() },
+            author = author,
+            trackCount = trackCount,
+            thumbnailUrl = thumb
+        )
+        return YouTubePlaylistDetail(playlist, tracks, playlistContinuation(root))
     }
 
     /** Continuation token scoped to the playlist shelf, falling back to a deep search. */

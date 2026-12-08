@@ -25,8 +25,8 @@ android {
         applicationId = "org.sonora.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "1.10.2"
+        versionCode = 20
+        versionName = "1.10.2.1"
 
         if (!abiFilter.isNullOrBlank()) {
             ndk {
@@ -161,6 +161,9 @@ dependencies {
 
     // LFly Connect: each device serves a small WebSocket on the local network (pure Java, also on desktop).
     implementation("org.java-websocket:Java-WebSocket:1.5.7")
+
+    // Chat voice calls: peer-to-peer WebRTC audio with Firestore signaling.
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")

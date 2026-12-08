@@ -934,7 +934,7 @@ class SonoraViewModel @JvmOverloads constructor(
         val dest = ScreenDestination.YouTubePlaylistPage(playlistId.trim(), title)
         navStack.add(dest)
         _currentDestination.value = dest
-        loadYouTubePlaylistDetail(dest.playlistId)
+        loadYouTubePlaylistDetail(dest.playlistId, dest.title)
     }
 
     fun navigateToYouTubeArtistSongs(browseId: String, params: String?, title: String? = null) {
@@ -995,13 +995,17 @@ class SonoraViewModel @JvmOverloads constructor(
         }
     }
 
-    fun loadYouTubePlaylistDetail(playlistId: String) {
+    fun loadYouTubePlaylistDetail(playlistId: String, fallbackTitle: String? = null) {
         val request = ++ytDetailRequest
         _selectedYtPlaylist.value = null
         viewModelScope.launch {
             _isLoadingYtDetail.value = true
             _ytDetailError.value = null
-            val result = youTubeMusicClient.getYouTubePlaylistDetail(playlistId)
+            val result = youTubeMusicClient.getYouTubePlaylistDetail(
+                playlistId = playlistId,
+                account = YouTubeAuth.active,
+                fallbackTitle = fallbackTitle
+            )
             if (request != ytDetailRequest) return@launch
             result.fold(
                 onSuccess = { _selectedYtPlaylist.value = it },
@@ -1074,7 +1078,7 @@ class SonoraViewModel @JvmOverloads constructor(
                 is ScreenDestination.AlbumDetail -> loadAlbumDetail(prev.albumId)
                 is ScreenDestination.YouTubeArtistPage -> loadYouTubeArtistDetail(prev.browseId)
                 is ScreenDestination.YouTubeAlbumPage -> loadYouTubeAlbumDetail(prev.browseId)
-                is ScreenDestination.YouTubePlaylistPage -> loadYouTubePlaylistDetail(prev.playlistId)
+                is ScreenDestination.YouTubePlaylistPage -> loadYouTubePlaylistDetail(prev.playlistId, prev.title)
                 else -> {}
             }
             return true

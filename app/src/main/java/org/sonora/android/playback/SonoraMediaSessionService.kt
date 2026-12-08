@@ -16,10 +16,16 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ForwardingTimeline
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.abs
 import androidx.core.app.NotificationManagerCompat
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -156,101 +162,13 @@ class SonoraMediaSessionService : MediaLibraryService() {
 
         this.player = exoPlayer
 
-        // ForwardingPlayer to seamlessly support Next/Previous queue controls
-        // on Lock Screen, Quick Settings notification, and Bluetooth devices
-        val forwardingPlayer = object : ForwardingPlayer(exoPlayer) {
-            override fun isCommandAvailable(command: Int): Boolean {
-                return when (command) {
-                    Player.COMMAND_SEEK_TO_NEXT,
-                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-                    Player.COMMAND_SEEK_TO_PREVIOUS,
-                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> true
-                    else -> super.isCommandAvailable(command)
-                }
-            }
+        val playbackManager = PlaybackManager.getInstance(this)
 
-            override fun getAvailableCommands(): Player.Commands {
-                return super.getAvailableCommands()
-                    .buildUpon()
-                    .add(Player.COMMAND_SEEK_TO_NEXT)
-                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
-                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                    .build()
-            }
-
-            // Route every play/pause request (notification, lock screen, media button,
-            // Bluetooth, Quick Settings) through PlaybackManager so recovery works and a
-            // Party guest forwards the command to its host instead of acting locally.
-            override fun play() {
-                if (SystemClock.elapsedRealtime() < ignoreSessionPlayUntilMs) {
-                    ignoreSessionPlayUntilMs = 0L
-                    return
-                }
-                val manager = PlaybackManager.getInstance(this@SonoraMediaSessionService)
-                // With the watch as the speaker this player stays paused, so the notification always
-                // offers play: a press there means play or pause, whichever the watch needs.
-                if (manager.externalSpeaker != null) manager.togglePlayPause() else manager.play()
-            }
-
-            override fun pause() {
-                PlaybackManager.getInstance(this@SonoraMediaSessionService).pause()
-            }
-
-            override fun seekTo(positionMs: Long) {
-                PlaybackManager.getInstance(this@SonoraMediaSessionService).seekTo(positionMs)
-            }
-
-            // stop() would drop the notification and demote the foreground service.
-            override fun stop() {
-                PlaybackManager.getInstance(this@SonoraMediaSessionService).pause()
-            }
-
-            // PlaybackManager owns the queue and loads one resolved stream at a time on the raw
-            // ExoPlayer. Items sent by a controller carry only an id, so they must never get there.
-            override fun setMediaItem(mediaItem: MediaItem) = Unit
-            override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) = Unit
-            override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) = Unit
-            override fun setMediaItems(mediaItems: MutableList<MediaItem>) = Unit
-            override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) = Unit
-            override fun setMediaItems(
-                mediaItems: MutableList<MediaItem>,
-                startIndex: Int,
-                startPositionMs: Long
-            ) = Unit
-            override fun clearMediaItems() = Unit
-
-            // Preparing an empty player reports STATE_ENDED, which would skip the track that
-            // PlaybackManager is still resolving for a car selection on a cold start.
-            override fun prepare() {
-                if (mediaItemCount > 0) super.prepare()
-            }
-
-            override fun seekToNext() {
-                PlaybackManager.getInstance(this@SonoraMediaSessionService).playNext()
-            }
-
-            override fun seekToNextMediaItem() {
-                PlaybackManager.getInstance(this@SonoraMediaSessionService).playNext()
-            }
-
-            override fun seekToPrevious() {
-                PlaybackManager.getInstance(this@SonoraMediaSessionService).playPrevious()
-            }
-
-            override fun seekToPreviousMediaItem() {
-                PlaybackManager.getInstance(this@SonoraMediaSessionService).playPrevious()
-            }
-
-            override fun hasNextMediaItem(): Boolean {
-                val state = PlaybackManager.getInstance(this@SonoraMediaSessionService).playbackState.value
-                return state.queue.size > 1 || state.isAutoplayEnabled
-            }
-
-            override fun hasPreviousMediaItem(): Boolean {
-                val state = PlaybackManager.getInstance(this@SonoraMediaSessionService).playbackState.value
-                return state.currentIndex > 0 || state.positionMs > 3000L
-            }
+        // ForwardingPlayer to seamlessly support Next/Previous queue controls AND report live
+        // playback state, duration and playhead while casting to Chromecast or the watch.
+        val forwardingPlayer = ExternalAwareForwardingPlayer(exoPlayer, playbackManager)
+        playbackManager.externalStateObserver = { forcePosition ->
+            forwardingPlayer.syncExternalState(forcePosition)
         }
 
         // Explicit PendingIntent to launch MainActivity when notification or lockscreen widget is tapped
@@ -265,7 +183,6 @@ class SonoraMediaSessionService : MediaLibraryService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val playbackManager = PlaybackManager.getInstance(this)
         val initialTrack = playbackManager.playbackState.value.currentTrack
         val initialIsFav = initialTrack != null && playbackManager.isFavorite(initialTrack.id)
         val initialLayout = buildCustomLayout(initialTrack, initialIsFav)
@@ -297,6 +214,9 @@ class SonoraMediaSessionService : MediaLibraryService() {
 
         // Attach player to PlaybackManager singleton
         playbackManager.attachPlayer(this, exoPlayer, session)
+        if (playbackManager.externalSpeaker != null) {
+            forwardingPlayer.syncExternalState(forcePosition = true)
+        }
 
         // Observe track and favorite changes to update notification custom layout & media buttons dynamically
         serviceScope.launch {
@@ -456,7 +376,10 @@ class SonoraMediaSessionService : MediaLibraryService() {
     override fun onDestroy() {
         Log.i(TAG, "Destroying SonoraMediaSessionService")
         serviceScope.cancel()
-        PlaybackManager.getInstance(this).detachPlayer()
+        PlaybackManager.getInstance(this).apply {
+            externalStateObserver = null
+            detachPlayer()
+        }
 
         mediaSession?.let { session ->
             removeSession(session)
@@ -467,6 +390,350 @@ class SonoraMediaSessionService : MediaLibraryService() {
         player = null
         DjAudio.main = null
         super.onDestroy()
+    }
+
+    /**
+     * Wraps ExoPlayer for the MediaSession so Next/Previous controls always work and, when an
+     * external speaker (Chromecast or Wear OS watch) is playing while ExoPlayer stays paused, the
+     * system live notification / Now Bar / lock screen still shows live PLAYING state, real
+     * duration and an advancing playhead instead of staying frozen at PAUSED 00:00.
+     */
+    @OptIn(UnstableApi::class)
+    private inner class ExternalAwareForwardingPlayer(
+        wrapped: ExoPlayer,
+        private val manager: PlaybackManager,
+    ) : ForwardingPlayer(wrapped) {
+
+        private val sessionListeners = CopyOnWriteArrayList<Player.Listener>()
+
+        private var lastExternal = false
+        private var lastPlaybackState = Player.STATE_IDLE
+        private var lastPlayWhenReady = false
+        private var lastIsPlaying = false
+        private var lastTrackId: String? = null
+        private var lastDurationMs = C.TIME_UNSET
+        private var lastAnchorPosMs = 0L
+        private var lastAnchorRealtimeMs = 0L
+
+        private fun isExternal(): Boolean = manager.externalSpeaker != null
+
+        private fun externalDurationMs(): Long {
+            val s = manager.playbackState.value
+            return s.durationMs.takeIf { it > 0L }
+                ?: s.currentTrack?.durationMs?.takeIf { it > 0L }
+                ?: super.getDuration()
+        }
+
+        private fun externalPositionMs(): Long {
+            val pos = manager.livePositionMs().coerceAtLeast(0L)
+            val dur = externalDurationMs()
+            return if (dur != C.TIME_UNSET && dur > 0L) pos.coerceAtMost(dur) else pos
+        }
+
+        override fun addListener(listener: Player.Listener) {
+            super.addListener(listener)
+            sessionListeners.addIfAbsent(listener)
+        }
+
+        override fun removeListener(listener: Player.Listener) {
+            super.removeListener(listener)
+            sessionListeners.remove(listener)
+        }
+
+        override fun getPlaybackState(): Int {
+            if (!isExternal()) return super.getPlaybackState()
+            val s = manager.playbackState.value
+            return when {
+                s.currentTrack == null -> Player.STATE_IDLE
+                s.isBuffering || s.isLoading -> Player.STATE_BUFFERING
+                else -> Player.STATE_READY
+            }
+        }
+
+        override fun getPlayWhenReady(): Boolean {
+            if (!isExternal()) return super.getPlayWhenReady()
+            return manager.playbackState.value.isPlaying
+        }
+
+        override fun isPlaying(): Boolean {
+            if (!isExternal()) return super.isPlaying()
+            val s = manager.playbackState.value
+            return s.isPlaying && !s.isBuffering && !s.isLoading && s.currentTrack != null
+        }
+
+        override fun isLoading(): Boolean {
+            if (!isExternal()) return super.isLoading()
+            val s = manager.playbackState.value
+            return s.isLoading || s.isBuffering
+        }
+
+        override fun getPlaybackParameters(): PlaybackParameters {
+            if (!isExternal()) return super.getPlaybackParameters()
+            return PlaybackParameters.DEFAULT
+        }
+
+        override fun getCurrentPosition(): Long =
+            if (isExternal()) externalPositionMs() else super.getCurrentPosition()
+
+        override fun getContentPosition(): Long =
+            if (isExternal()) externalPositionMs() else super.getContentPosition()
+
+        override fun getDuration(): Long =
+            if (isExternal()) externalDurationMs() else super.getDuration()
+
+        override fun getContentDuration(): Long =
+            if (isExternal()) externalDurationMs() else super.getContentDuration()
+
+        override fun getBufferedPosition(): Long {
+            if (!isExternal()) return super.getBufferedPosition()
+            val d = externalDurationMs()
+            return if (d != C.TIME_UNSET && d > 0L) d else externalPositionMs()
+        }
+
+        override fun getContentBufferedPosition(): Long =
+            if (isExternal()) getBufferedPosition() else super.getContentBufferedPosition()
+
+        override fun isCurrentMediaItemSeekable(): Boolean {
+            if (!isExternal()) return super.isCurrentMediaItemSeekable()
+            val d = externalDurationMs()
+            return d != C.TIME_UNSET && d > 0L
+        }
+
+        override fun isCurrentMediaItemDynamic(): Boolean =
+            if (isExternal()) false else super.isCurrentMediaItemDynamic()
+
+        override fun isCurrentMediaItemLive(): Boolean =
+            if (isExternal()) false else super.isCurrentMediaItemLive()
+
+        override fun getCurrentTimeline(): Timeline {
+            val base = super.getCurrentTimeline()
+            if (!isExternal() || base.isEmpty) return base
+            val durMs = externalDurationMs()
+            if (durMs == C.TIME_UNSET || durMs <= 0L) return base
+            val durUs = Util.msToUs(durMs)
+            return object : ForwardingTimeline(base) {
+                override fun getWindow(windowIndex: Int, window: Window, defaultPositionProjectionUs: Long): Window {
+                    super.getWindow(windowIndex, window, defaultPositionProjectionUs)
+                    window.durationUs = durUs
+                    window.isSeekable = true
+                    window.isDynamic = false
+                    return window
+                }
+
+                override fun getPeriod(periodIndex: Int, period: Period, setIds: Boolean): Period {
+                    super.getPeriod(periodIndex, period, setIds)
+                    period.durationUs = durUs
+                    return period
+                }
+            }
+        }
+
+        override fun isCommandAvailable(command: Int): Boolean {
+            return when (command) {
+                Player.COMMAND_SEEK_TO_NEXT,
+                Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_PREVIOUS,
+                Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> true
+                Player.COMMAND_PLAY_PAUSE,
+                Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM ->
+                    if (isExternal()) true else super.isCommandAvailable(command)
+                else -> super.isCommandAvailable(command)
+            }
+        }
+
+        override fun getAvailableCommands(): Player.Commands {
+            val builder = super.getAvailableCommands()
+                .buildUpon()
+                .add(Player.COMMAND_SEEK_TO_NEXT)
+                .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            if (isExternal()) {
+                builder.add(Player.COMMAND_PLAY_PAUSE)
+                builder.add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+            }
+            return builder.build()
+        }
+
+        // Route every play/pause request (notification, lock screen, media button,
+        // Bluetooth, Quick Settings) through PlaybackManager so recovery works and a
+        // Party guest / Cast / watch forwards the command instead of acting locally.
+        override fun play() {
+            if (SystemClock.elapsedRealtime() < ignoreSessionPlayUntilMs) {
+                ignoreSessionPlayUntilMs = 0L
+                return
+            }
+            manager.play()
+        }
+
+        override fun pause() {
+            manager.pause()
+        }
+
+        override fun seekTo(positionMs: Long) {
+            manager.seekTo(positionMs)
+        }
+
+        override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+            if (isExternal()) manager.seekTo(positionMs) else super.seekTo(mediaItemIndex, positionMs)
+        }
+
+        override fun seekBack() {
+            if (isExternal()) {
+                manager.seekTo((externalPositionMs() - seekBackIncrement).coerceAtLeast(0L))
+            } else {
+                super.seekBack()
+            }
+        }
+
+        override fun seekForward() {
+            if (isExternal()) {
+                manager.seekTo(externalPositionMs() + seekForwardIncrement)
+            } else {
+                super.seekForward()
+            }
+        }
+
+        // stop() would drop the notification and demote the foreground service.
+        override fun stop() {
+            manager.pause()
+        }
+
+        // PlaybackManager owns the queue and loads one resolved stream at a time on the raw
+        // ExoPlayer. Items sent by a controller carry only an id, so they must never get there.
+        override fun setMediaItem(mediaItem: MediaItem) = Unit
+        override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) = Unit
+        override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) = Unit
+        override fun setMediaItems(mediaItems: MutableList<MediaItem>) = Unit
+        override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) = Unit
+        override fun setMediaItems(
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long
+        ) = Unit
+        override fun clearMediaItems() = Unit
+
+        // Preparing an empty player reports STATE_ENDED, which would skip the track that
+        // PlaybackManager is still resolving for a car selection on a cold start.
+        override fun prepare() {
+            if (mediaItemCount > 0) super.prepare()
+        }
+
+        override fun seekToNext() {
+            manager.playNext()
+        }
+
+        override fun seekToNextMediaItem() {
+            manager.playNext()
+        }
+
+        override fun seekToPrevious() {
+            manager.playPrevious()
+        }
+
+        override fun seekToPreviousMediaItem() {
+            manager.playPrevious()
+        }
+
+        override fun hasNextMediaItem(): Boolean {
+            val state = manager.playbackState.value
+            return state.queue.size > 1 || state.isAutoplayEnabled
+        }
+
+        override fun hasPreviousMediaItem(): Boolean {
+            val state = manager.playbackState.value
+            return state.currentIndex > 0 || state.positionMs > 3000L
+        }
+
+        /**
+         * Pushes live external-speaker state changes into Media3's listeners so the system
+         * notification / Samsung Now Bar ticks in real time without spamming on every 500 ms poll.
+         */
+        fun syncExternalState(forcePosition: Boolean) {
+            val external = isExternal()
+            val pbState = getPlaybackState()
+            val pwr = getPlayWhenReady()
+            val playing = isPlaying()
+            val trackId = manager.playbackState.value.currentTrack?.id
+            val durMs = getDuration()
+            val posMs = getCurrentPosition()
+            val now = SystemClock.elapsedRealtime()
+
+            val elapsed = (now - lastAnchorRealtimeMs).coerceAtLeast(0L)
+            val predictedPos = if (lastIsPlaying) lastAnchorPosMs + elapsed else lastAnchorPosMs
+            val driftMs = abs(posMs - predictedPos)
+
+            val modeChanged = external != lastExternal
+            val stateChanged = pbState != lastPlaybackState
+            val pwrChanged = pwr != lastPlayWhenReady
+            val playingChanged = playing != lastIsPlaying
+            val trackChanged = trackId != lastTrackId
+            val durationChanged = durMs != lastDurationMs
+            val timelineChanged = modeChanged || trackChanged || durationChanged
+            val posJumped = forcePosition || modeChanged || trackChanged || playingChanged ||
+                (external && driftMs > 2_000L)
+
+            if (!modeChanged && !stateChanged && !pwrChanged && !playingChanged && !timelineChanged && !posJumped) {
+                return
+            }
+
+            val oldPosInfo = positionInfo(lastAnchorPosMs)
+            lastExternal = external
+            lastPlaybackState = pbState
+            lastPlayWhenReady = pwr
+            lastIsPlaying = playing
+            lastTrackId = trackId
+            lastDurationMs = durMs
+            lastAnchorPosMs = posMs
+            lastAnchorRealtimeMs = now
+            val newPosInfo = positionInfo(posMs)
+
+            val flags = androidx.media3.common.FlagSet.Builder()
+            if (timelineChanged) flags.add(Player.EVENT_TIMELINE_CHANGED)
+            if (stateChanged) flags.add(Player.EVENT_PLAYBACK_STATE_CHANGED)
+            if (pwrChanged) flags.add(Player.EVENT_PLAY_WHEN_READY_CHANGED)
+            if (playingChanged) flags.add(Player.EVENT_IS_PLAYING_CHANGED)
+            if (posJumped) flags.add(Player.EVENT_POSITION_DISCONTINUITY)
+            if (modeChanged) flags.add(Player.EVENT_AVAILABLE_COMMANDS_CHANGED)
+            val events = Player.Events(flags.build())
+            val timeline = currentTimeline
+            val commands = availableCommands
+
+            for (listener in sessionListeners) {
+                if (timelineChanged) {
+                    listener.onTimelineChanged(timeline, Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE)
+                }
+                if (stateChanged) {
+                    listener.onPlaybackStateChanged(pbState)
+                }
+                if (pwrChanged) {
+                    listener.onPlayWhenReadyChanged(pwr, Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE)
+                }
+                if (playingChanged) {
+                    listener.onIsPlayingChanged(playing)
+                }
+                if (posJumped) {
+                    listener.onPositionDiscontinuity(oldPosInfo, newPosInfo, Player.DISCONTINUITY_REASON_SEEK)
+                }
+                if (modeChanged) {
+                    listener.onAvailableCommandsChanged(commands)
+                }
+                listener.onEvents(this, events)
+            }
+        }
+
+        private fun positionInfo(posMs: Long): Player.PositionInfo =
+            Player.PositionInfo(
+                /* windowUid = */ null,
+                /* mediaItemIndex = */ currentMediaItemIndex,
+                /* mediaItem = */ currentMediaItem,
+                /* periodUid = */ null,
+                /* periodIndex = */ currentPeriodIndex,
+                /* positionMs = */ posMs,
+                /* contentPositionMs = */ posMs,
+                /* adGroupIndex = */ C.INDEX_UNSET,
+                /* adIndexInAdGroup = */ C.INDEX_UNSET,
+            )
     }
 
     private fun createNotificationChannel() {

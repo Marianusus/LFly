@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,8 +31,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -44,7 +48,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -60,6 +66,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -73,7 +80,9 @@ import org.sonora.android.R
 import org.sonora.android.api.Track
 import org.sonora.android.chat.ChatBackend
 import org.sonora.android.chat.ChatMessage
+import org.sonora.android.chat.ChatNotifier
 import org.sonora.android.chat.ChatThread
+import org.sonora.android.chat.SharedPlaylist
 import org.sonora.android.ui.components.LocalBottomChromeInset
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 import org.sonora.android.ui.theme.LocalMotionPreferences
@@ -94,13 +103,22 @@ internal fun ChatInfoScreen(
     onOpenMessage: (String) -> Unit,
     onPlayTrack: (Track) -> Unit,
     onPlayAll: (List<Track>) -> Unit,
+    onPlayList: (List<Track>, Int) -> Unit = { list, _ -> onPlayAll(list) },
+    onSavePlaylist: (SharedPlaylist) -> Unit = {},
     onDeleted: () -> Unit,
 ) {
+    val context = LocalContext.current
     val scheme = LocalBackgroundScheme.current
     val friend = thread.friend
     val now = rememberNow()
+    val mutedIds by ChatNotifier.muted.collectAsState()
+    LaunchedEffect(Unit) { ChatNotifier.loadMuted(context) }
+    val isMuted = friend.id in mutedIds
     var query by rememberSaveable(friend.id) { mutableStateOf("") }
     var searching by rememberSaveable(friend.id) { mutableStateOf(false) }
+    var mediaTab by rememberSaveable(friend.id) { mutableIntStateOf(0) } // 0 = songs, 1 = photos, 2 = playlists
+    var viewingPhoto by remember { mutableStateOf<String?>(null) }
+    var openedPlaylist by remember { mutableStateOf<Pair<SharedPlaylist, Boolean>?>(null) }
     var naming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     val searchFocus = remember { FocusRequester() }
@@ -109,15 +127,24 @@ internal fun ChatInfoScreen(
     val songs = remember(thread.messages) {
         thread.messages.asReversed().mapNotNull { it.track }.distinctBy { it.id }
     }
+    val photos = remember(thread.messages) {
+        thread.messages.asReversed().mapNotNull { it.image }
+    }
+    val sharedPlaylists = remember(thread.messages) {
+        thread.messages.asReversed().mapNotNull { m -> m.playlist?.let { it to m.fromMe } }
+    }
     val found = remember(thread.messages, query) {
         val q = query.trim()
         if (q.length < 2) emptyList()
         else thread.messages.asReversed().filter { m ->
             m.text.contains(q, ignoreCase = true) ||
-                m.track?.let { it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true) } == true
+                m.track?.let { it.title.contains(q, ignoreCase = true) || it.artist.contains(q, ignoreCase = true) } == true ||
+                m.playlist?.name?.contains(q, ignoreCase = true) == true
         }.take(50)
     }
-    val hearts = thread.messages.count { it.heartByMe } + thread.messages.count { it.heartByFriend }
+    val reactionsTotal = remember(thread.messages) {
+        thread.messages.sumOf { m -> m.reactions.sumOf { (_, c) -> c } }
+    }
 
     LaunchedEffect(searching) { if (searching) runCatching { searchFocus.requestFocus() } }
 
@@ -169,10 +196,15 @@ internal fun ChatInfoScreen(
                     )
                 }
                 Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                    if (friend.uid != null) InfoAction(Icons.Default.Person, stringResource(R.string.chat_info_profile), onOpenProfile)
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (friend.uid != null) InfoAction(Icons.Default.Person, stringResource(R.string.chat_info_profile), onClick = onOpenProfile)
                     InfoAction(Icons.Default.Search, stringResource(R.string.chat_info_search)) { searching = !searching }
                     InfoAction(Icons.Default.Edit, stringResource(R.string.chat_info_nickname)) { naming = true }
+                    InfoAction(
+                        icon = if (isMuted) Icons.Default.NotificationsOff else Icons.Default.Notifications,
+                        label = stringResource(if (isMuted) R.string.chat_unmute else R.string.chat_mute),
+                        active = isMuted,
+                    ) { ChatNotifier.setMuted(context, friend.id, !isMuted) }
                 }
             }
         }
@@ -203,6 +235,17 @@ internal fun ChatInfoScreen(
                                     .focusRequester(searchFocus)
                             )
                         }
+                        if (query.isNotEmpty()) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = null,
+                                tint = scheme.onBackgroundSecondary,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .clickable { query = "" }
+                            )
+                        }
                     }
                     if (query.trim().length >= 2 && found.isEmpty()) {
                         Text(
@@ -228,69 +271,187 @@ internal fun ChatInfoScreen(
             ) {
                 InfoStat(thread.messages.size, stringResource(R.string.chat_info_messages))
                 InfoStat(thread.messages.count { it.track != null }, stringResource(R.string.chat_info_songs))
-                InfoStat(hearts, "❤️")
+                InfoStat(reactionsTotal, "❤️")
             }
         }
-        item(key = "songs_title") {
+        item(key = "media_tabs") {
             Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 16.dp, top = 18.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(scheme.onBackground.copy(alpha = 0.06f))
+                    .padding(4.dp)
             ) {
-                Text(
-                    stringResource(R.string.chat_info_shared_songs),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = scheme.onBackground,
-                    modifier = Modifier.weight(1f)
-                )
-                if (songs.isNotEmpty()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                listOf(
+                    "${stringResource(R.string.chat_info_tab_songs)} (${songs.size})",
+                    "${stringResource(R.string.chat_info_tab_photos)} (${photos.size})",
+                    "${stringResource(R.string.chat_info_tab_playlists)} (${sharedPlaylists.size})",
+                ).forEachIndexed { idx, label ->
+                    val on = mediaTab == idx
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(ChatPink)
-                            .clickable { onPlayAll(songs) }
-                            .padding(start = 10.dp, end = 14.dp, top = 6.dp, bottom = 6.dp)
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (on) ChatPink else Color.Transparent)
+                            .clickable { mediaTab = idx }
+                            .padding(vertical = 8.dp, horizontal = 4.dp)
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.chat_info_play_all), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text(
+                            text = label,
+                            color = if (on) Color.White else scheme.onBackgroundSecondary,
+                            fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
         }
-        item(key = "songs") {
-            if (songs.isEmpty()) {
-                Text(
-                    stringResource(R.string.chat_info_no_songs),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.onBackgroundSecondary,
-                    modifier = Modifier.padding(horizontal = 20.dp)
-                )
-            } else {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+        if (mediaTab == 0) {
+            item(key = "songs_title") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 16.dp, top = 6.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(songs, key = { it.id }) { track ->
-                        Column(
+                    Text(
+                        stringResource(R.string.chat_info_shared_songs),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = scheme.onBackground,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (songs.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .width(140.dp)
-                                .clickable { onPlayTrack(track) }
+                                .clip(RoundedCornerShape(50))
+                                .background(ChatPink)
+                                .clickable { onPlayAll(songs) }
+                                .padding(start = 10.dp, end = 14.dp, top = 6.dp, bottom = 6.dp)
                         ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.chat_info_play_all), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+            item(key = "songs") {
+                if (songs.isEmpty()) {
+                    Text(
+                        stringResource(R.string.chat_info_no_songs),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onBackgroundSecondary,
+                        modifier = Modifier.padding(horizontal = 20.dp)
+                    )
+                } else {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(songs, key = { it.id }) { track ->
+                            Column(
+                                modifier = Modifier
+                                    .width(140.dp)
+                                    .clickable { onPlayTrack(track) }
+                            ) {
+                                AsyncImage(
+                                    model = track.artworkUrl,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(140.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(scheme.glassTint)
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(track.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = scheme.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(track.artist, style = MaterialTheme.typography.bodySmall, color = scheme.onBackgroundSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (mediaTab == 1) {
+            if (photos.isEmpty()) {
+                item(key = "no_photos") {
+                    Text(
+                        stringResource(R.string.chat_info_no_photos),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onBackgroundSecondary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                    )
+                }
+            } else {
+                val rowsOfThree = photos.chunked(3)
+                items(rowsOfThree.size, key = { "photo_row_$it" }) { rowIdx ->
+                    val chunk = rowsOfThree[rowIdx]
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 3.dp)
+                    ) {
+                        chunk.forEach { img ->
                             AsyncImage(
-                                model = track.artworkUrl,
-                                contentDescription = null,
+                                model = remember(img) { photoModel(img) },
+                                contentDescription = stringResource(R.string.chat_photo),
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(140.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .weight(1f)
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(scheme.glassTint)
+                                    .clickable { viewingPhoto = img }
                             )
-                            Spacer(Modifier.height(6.dp))
-                            Text(track.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = scheme.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(track.artist, style = MaterialTheme.typography.bodySmall, color = scheme.onBackgroundSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        repeat(3 - chunk.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        } else {
+            if (sharedPlaylists.isEmpty()) {
+                item(key = "no_playlists") {
+                    Text(
+                        stringResource(R.string.chat_info_no_playlists),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onBackgroundSecondary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                    )
+                }
+            } else {
+                items(sharedPlaylists.size, key = { "pl_$it" }) { idx ->
+                    val (pl, mine) = sharedPlaylists[idx]
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { openedPlaylist = pl to mine }
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        PlaylistArt(pl.cover, pl.tracks, 56.dp, 10.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                pl.name,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = scheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                pluralStringResource(R.plurals.chat_playlist_songs, pl.tracks.size, pl.tracks.size),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onBackgroundSecondary,
+                            )
+                        }
+                        IconButton(onClick = { if (pl.tracks.isNotEmpty()) onPlayList(pl.tracks, 0) }) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = stringResource(R.string.chat_playlist_play), tint = ChatPink)
                         }
                     }
                 }
@@ -347,6 +508,18 @@ internal fun ChatInfoScreen(
             dismissButton = { TextButton(onClick = { deleting = false }) { Text(stringResource(R.string.profile_cancel)) } }
         )
     }
+    viewingPhoto?.let { img ->
+        ZoomablePhotoViewer(img, onClose = { viewingPhoto = null })
+    }
+    openedPlaylist?.let { (pl, mine) ->
+        SharedPlaylistSheet(
+            playlist = pl,
+            from = if (mine) null else friend.name,
+            onDismiss = { openedPlaylist = null },
+            onPlay = { i -> onPlayList(pl.tracks, i) },
+            onSave = { onSavePlaylist(pl) },
+        )
+    }
 }
 
 /** The photo grows in with a small bounce when the page opens. */
@@ -359,7 +532,7 @@ internal fun PoppingAvatar(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun InfoAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+private fun InfoAction(icon: ImageVector, label: String, active: Boolean = false, onClick: () -> Unit) {
     val scheme = LocalBackgroundScheme.current
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -372,13 +545,13 @@ private fun InfoAction(icon: ImageVector, label: String, onClick: () -> Unit) {
             modifier = Modifier
                 .size(48.dp)
                 .clip(CircleShape)
-                .background(scheme.onBackground.copy(alpha = 0.1f)),
+                .background(if (active) ChatPink.copy(alpha = 0.22f) else scheme.onBackground.copy(alpha = 0.1f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = scheme.onBackground, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = null, tint = if (active) ChatPink else scheme.onBackground, modifier = Modifier.size(22.dp))
         }
         Spacer(Modifier.height(6.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = scheme.onBackground)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = if (active) ChatPink else scheme.onBackground)
     }
 }
 

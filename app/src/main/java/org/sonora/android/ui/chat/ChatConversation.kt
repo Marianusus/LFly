@@ -1,5 +1,10 @@
 package org.sonora.android.ui.chat
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
@@ -14,7 +19,10 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import org.sonora.android.ui.theme.LocalMotionPreferences
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,15 +58,23 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -66,6 +82,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,30 +100,42 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.sonora.android.R
 import org.sonora.android.api.Track
 import org.sonora.android.chat.ChatBackend
+import org.sonora.android.chat.ChatCallManager
 import org.sonora.android.chat.ChatDelivery
+import org.sonora.android.chat.ChatJamManager
 import org.sonora.android.chat.ChatMessage
 import org.sonora.android.chat.ChatReply
 import org.sonora.android.chat.SharedPlaylist
 import org.sonora.android.chat.ChatThread
+import org.sonora.android.chat.VoiceNotePlayer
+import org.sonora.android.chat.VoiceNoteRecorder
 import org.sonora.android.ui.components.LocalBottomChromeInset
 import org.sonora.android.ui.theme.LocalBackgroundScheme
+import java.text.DateFormat
+import java.util.Date
 import kotlin.math.roundToInt
 
 /** Messages from one side this close together share a group: one photo, tight corners. */
@@ -159,6 +188,9 @@ internal fun ChatConversation(
     val scheme = LocalBackgroundScheme.current
     val reduceMotion = LocalMotionPreferences.current.reduceMotion
     val friendId = thread.friend.id
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val haptics = LocalHapticFeedback.current
     // Messages already here when the conversation opened stay still; new ones pop in.
     val initialIds = remember(friendId) { thread.messages.mapTo(HashSet()) { it.id } }
     var highlight by remember(friendId, focus) { mutableStateOf(focus) }
@@ -168,16 +200,127 @@ internal fun ChatConversation(
     var photo by remember(friendId) { mutableStateOf<String?>(null) }
     var attachList by remember(friendId) { mutableStateOf<SharedPlaylist?>(null) }
     var picking by remember { mutableStateOf(false) }
+    var pickingSong by remember { mutableStateOf(false) }
     var opened by remember { mutableStateOf<Pair<SharedPlaylist, Boolean>?>(null) }
+    var menuMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var expandedTimeId by remember(friendId) { mutableStateOf<String?>(null) }
+    var jamSheetOpen by remember(friendId) { mutableStateOf(false) }
+    val activeJams by ChatJamManager.activeJams.collectAsState()
+    val jamSession by ChatJamManager.session.collectAsState()
+    val callState by ChatCallManager.state.collectAsState()
     val photoLabel = stringResource(R.string.chat_photo)
+    val voiceLabel = stringResource(R.string.chat_voice_label)
     val photoFailed = stringResource(R.string.profile_photo_failed)
+    val copiedToast = stringResource(R.string.chat_copied)
+    val savedPhotoToast = stringResource(R.string.chat_photo_saved)
+    val failedPhotoToast = stringResource(R.string.chat_photo_save_failed)
+    val voiceTooShortToast = stringResource(R.string.chat_voice_too_short)
+    val voicePermissionDenied = stringResource(R.string.chat_voice_permission_needed)
     val toastContext = androidx.compose.ui.platform.LocalContext.current
     val picker = rememberPhotoPicker(
         onPhoto = { photo = it },
-        onFailed = { android.widget.Toast.makeText(toastContext, photoFailed, android.widget.Toast.LENGTH_SHORT).show() }
+        onFailed = { Toast.makeText(toastContext, photoFailed, Toast.LENGTH_SHORT).show() }
     )
-    val listState = rememberLazyListState()
+
+    // Voice note recording state
+    val recorder = remember(friendId) { VoiceNoteRecorder(toastContext) }
+    var recording by remember(friendId) { mutableStateOf(false) }
+    var recElapsedMs by remember(friendId) { mutableLongStateOf(0L) }
+    val recAmps = remember(friendId) { mutableStateListOf<Float>() }
+    val stopAndSendVoice: () -> Unit = {
+        if (recording) {
+            recording = false
+            scope.launch {
+                val encoded = withContext(Dispatchers.IO) { recorder.stopAndEncode() }
+                if (encoded != null) {
+                    backend.send(
+                        friendId = friendId,
+                        text = "",
+                        replyTo = replyTo,
+                        audio = encoded.first,
+                        audioDurationMs = encoded.second
+                    )
+                    replyTo = null
+                } else {
+                    Toast.makeText(toastContext, voiceTooShortToast, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+    val startRecording: () -> Unit = {
+        VoiceNotePlayer.stop()
+        if (recorder.start()) {
+            recElapsedMs = 0L
+            recAmps.clear()
+            recording = true
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startRecording()
+        else Toast.makeText(toastContext, voicePermissionDenied, Toast.LENGTH_SHORT).show()
+    }
+    val launchVoiceCallNow: () -> Unit = {
+        val peerUid = thread.friend.uid
+        if (peerUid != null) {
+            if (callState.isActive && callState.chatId == friendId) {
+                ChatCallManager.setMinimized(false)
+            } else {
+                ChatCallManager.startCall(
+                    context = toastContext,
+                    chatId = friendId,
+                    peerUid = peerUid,
+                    peerName = thread.friend.name,
+                    peerPhoto = thread.friend.photoUrl,
+                )
+            }
+        }
+    }
+    val callMicPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) launchVoiceCallNow()
+        else Toast.makeText(toastContext, voicePermissionDenied, Toast.LENGTH_SHORT).show()
+    }
+    val startVoiceCall: () -> Unit = {
+        if (ContextCompat.checkSelfPermission(toastContext, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            launchVoiceCallNow()
+        } else {
+            callMicPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    LaunchedEffect(recording) {
+        if (!recording) return@LaunchedEffect
+        while (recording) {
+            recElapsedMs = recorder.elapsedMs()
+            recAmps += recorder.amplitude()
+            if (recAmps.size > 24) recAmps.removeAt(0)
+            if (recElapsedMs >= VoiceNoteRecorder.MAX_DURATION_MS) {
+                stopAndSendVoice()
+                break
+            }
+            delay(80L)
+        }
+    }
+
     val rows = remember(thread.messages) { rowsOf(thread.messages) }
+    // Open directly at the newest message (or search target) without sluggish full-history scroll.
+    val initialIndex = remember(friendId, focus) {
+        when {
+            focus != null -> rows.indexOfFirst { it.key == focus }.takeIf { it >= 0 } ?: (rows.size - 1).coerceAtLeast(0)
+            else -> (rows.size - 1).coerceAtLeast(0)
+        }
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    val isNearBottom by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total == 0 || lastVisible >= total - 3
+        }
+    }
+    var unseenBelow by remember(friendId) { mutableIntStateOf(0) }
+    var lastSeenCount by remember(friendId) { mutableIntStateOf(thread.messages.size) }
+    LaunchedEffect(isNearBottom) { if (isNearBottom) unseenBelow = 0 }
+
     val typingAt = thread.friendTypingAt
     val now = rememberNow(if (typingAt > 0) 1_000L else 30_000L)
     val typing = thread.typing(now)
@@ -185,7 +328,13 @@ internal fun ChatConversation(
 
     // Seen: the conversation is read while it is open, and every message arriving in it.
     LaunchedEffect(friendId, thread.messages.lastOrNull()?.id, thread.myReadAt) { backend.markRead(friendId) }
-    DisposableEffect(friendId) { onDispose { currentBackend.setTyping(friendId, false) } }
+    DisposableEffect(friendId) {
+        onDispose {
+            currentBackend.setTyping(friendId, false)
+            recorder.cancel()
+            VoiceNotePlayer.stop()
+        }
+    }
     // While this conversation is on screen its messages need no notification.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(friendId, lifecycle) {
@@ -202,20 +351,44 @@ internal fun ChatConversation(
             if (org.sonora.android.chat.ChatNotifier.onScreen == friendId) org.sonora.android.chat.ChatNotifier.onScreen = null
         }
     }
-    // A message found by searching: brought into view and lit for a moment.
-    LaunchedEffect(friendId, focus) {
-        if (focus == null) return@LaunchedEffect
-        val index = rows.indexOfFirst { it.key == focus }
-        if (index >= 0) listState.scrollToItem(index, scrollOffset = -200)
-        kotlinx.coroutines.delay(1_600)
-        highlight = null
-    }
-    LaunchedEffect(rows.size, typing) {
-        if (focus != null && highlight != null) return@LaunchedEffect
-        val count = listState.layoutInfo.totalItemsCount
-        if (count > 0) {
-            if (reduceMotion) listState.scrollToItem(count - 1) else listState.animateScrollToItem(count - 1)
+    // Highlighted message (from search or from tapping a quoted reply): scroll into view & fade glow.
+    LaunchedEffect(highlight) {
+        val target = highlight ?: return@LaunchedEffect
+        val index = rows.indexOfFirst { it.key == target }
+        if (index >= 0) {
+            if (reduceMotion) listState.scrollToItem(index, scrollOffset = -180)
+            else listState.animateScrollToItem(index, scrollOffset = -180)
         }
+        delay(1_600)
+        if (highlight == target) highlight = null
+    }
+    // Smart auto-scroll: follow new messages if near bottom or sent by me; otherwise count unseen below.
+    LaunchedEffect(thread.messages.size, typing) {
+        val added = (thread.messages.size - lastSeenCount).coerceAtLeast(0)
+        lastSeenCount = thread.messages.size
+        if (highlight != null) return@LaunchedEffect
+        val newestFromMe = thread.messages.lastOrNull()?.fromMe == true
+        val count = listState.layoutInfo.totalItemsCount
+        if (count > 0 && (isNearBottom || newestFromMe)) {
+            if (reduceMotion) listState.scrollToItem(count - 1) else listState.animateScrollToItem(count - 1)
+        } else if (added > 0 && !isNearBottom) {
+            unseenBelow += added
+        }
+    }
+
+    val buildReplyFor: (ChatMessage) -> ChatReply = { m ->
+        ChatReply(
+            id = m.id,
+            text = m.text.ifBlank {
+                when {
+                    m.audio != null -> voiceLabel
+                    m.image != null -> photoLabel
+                    m.playlist != null -> "🎵 " + m.playlist.name
+                    else -> m.track?.let { "♪ " + it.title }.orEmpty()
+                }
+            },
+            fromMe = m.fromMe
+        )
     }
 
     // Above the bar while typing nothing, above the keyboard while typing: never both stacked.
@@ -227,7 +400,49 @@ internal fun ChatConversation(
             .statusBarsPadding()
             .padding(bottom = maxOf(imeBottom, chromeBottom))
     ) {
-        ConversationHeader(thread, typing, onBack, onOpenInfo)
+        val onlineFriend = thread.friend.uid != null
+        val thisChatJamPreview = activeJams[friendId]
+        val thisChatJamActive = jamSession.isActive && jamSession.chatId == friendId
+        val thisChatCallActive = callState.isActive && callState.chatId == friendId
+        ConversationHeader(
+            thread = thread,
+            typing = typing,
+            onBack = onBack,
+            onOpenInfo = onOpenInfo,
+            showLiveActions = onlineFriend,
+            jamActive = thisChatJamActive || thisChatJamPreview != null,
+            callActive = thisChatCallActive,
+            onOpenJam = { jamSheetOpen = true },
+            onStartCall = startVoiceCall,
+        )
+        val showJamBanner = thisChatJamActive || thisChatJamPreview != null
+        if (onlineFriend && showJamBanner) {
+            ChatJamBanner(
+                friendName = thread.friend.name,
+                activePreview = thisChatJamPreview,
+                activeSession = jamSession,
+                chatId = friendId,
+                onJoin = {
+                    ChatJamManager.joinJam(toastContext, friendId, thread.friend.name, thread.friend.photoUrl)
+                    jamSheetOpen = true
+                },
+                onOpenSheet = { jamSheetOpen = true },
+            )
+        }
+        val liveListeningTrack = thread.listening?.takeIf { it.live(now) }?.track
+        AnimatedVisibility(
+            visible = liveListeningTrack != null && !showJamBanner,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            liveListeningTrack?.let { liveTrack ->
+                LiveListeningBanner(
+                    track = liveTrack,
+                    isCurrentTrack = currentTrack?.id == liveTrack.id,
+                    onPlay = { onPlayTrack(liveTrack) }
+                )
+            }
+        }
         if (!backend.connected) {
             Text(
                 text = stringResource(R.string.chat_waiting_banner),
@@ -242,59 +457,111 @@ internal fun ChatConversation(
             )
         }
         val seen = thread.lastSeen
-        LazyColumn(
-            state = listState,
+        Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
+                .fillMaxWidth()
         ) {
-            if (thread.messages.isEmpty()) {
-                item(key = "intro") { ConversationIntro(thread, onOpenInfo) }
-            }
-            items(rows, key = { it.key }) { row ->
-                when (row) {
-                    is ConvRow.Time -> Text(
-                        text = separatorTime(row.at),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = scheme.onBackgroundSecondary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .animateItem(fadeInSpec = null, fadeOutSpec = null)
-                            .fillMaxWidth()
-                            .padding(top = 14.dp, bottom = 8.dp)
-                    )
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
+            ) {
+                if (thread.messages.isEmpty()) {
+                    item(key = "intro") { ConversationIntro(thread, onOpenInfo) }
+                }
+                items(rows, key = { it.key }) { row ->
+                    when (row) {
+                        is ConvRow.Time -> Text(
+                            text = separatorTime(row.at),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = scheme.onBackgroundSecondary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .animateItem(fadeInSpec = null, fadeOutSpec = null)
+                                .fillMaxWidth()
+                                .padding(top = 14.dp, bottom = 8.dp)
+                        )
 
-                    is ConvRow.Msg -> MessageRow(
-                        row = row,
-                        thread = thread,
-                        seen = seen?.id == row.message.id,
-                        isNew = row.message.id !in initialIds && !reduceMotion,
-                        highlight = highlight == row.message.id,
-                        reduceMotion = reduceMotion,
-                        modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
-                        onHeart = { backend.toggleHeart(friendId, row.message.id) },
-                        onReply = {
-                            replyTo = ChatReply(
-                                id = row.message.id,
-                                text = row.message.text.ifBlank {
-                                    when {
-                                        row.message.image != null -> photoLabel
-                                        row.message.playlist != null -> "🎵 " + row.message.playlist.name
-                                        else -> row.message.track?.let { "♪ " + it.title }.orEmpty()
-                                    }
-                                },
-                                fromMe = row.message.fromMe
-                            )
-                        },
-                        onPlayTrack = onPlayTrack,
-                        onOpenPlaylist = { opened = it to row.message.fromMe },
-                        onPlayPlaylist = { onPlayList(it.tracks, 0) },
-                    )
+                        is ConvRow.Msg -> MessageRow(
+                            row = row,
+                            thread = thread,
+                            currentTrackId = currentTrack?.id,
+                            seen = seen?.id == row.message.id,
+                            isLastMine = row.message.fromMe && row.message.id == thread.messages.lastOrNull()?.id,
+                            isNew = row.message.id !in initialIds && !reduceMotion,
+                            highlight = highlight == row.message.id,
+                            showTime = expandedTimeId == row.message.id,
+                            reduceMotion = reduceMotion,
+                            modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
+                            onHeart = { backend.toggleHeart(friendId, row.message.id) },
+                            onToggleTime = {
+                                expandedTimeId = if (expandedTimeId == row.message.id) null else row.message.id
+                            },
+                            onLongPress = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                menuMessage = row.message
+                            },
+                            onReply = { replyTo = buildReplyFor(row.message) },
+                            onJumpToReply = { targetId ->
+                                if (!targetId.startsWith("note-") && rows.any { it.key == targetId }) {
+                                    highlight = targetId
+                                }
+                            },
+                            onPlayTrack = onPlayTrack,
+                            onOpenPlaylist = { opened = it to row.message.fromMe },
+                            onPlayPlaylist = { onPlayList(it.tracks, 0) },
+                        )
+                    }
+                }
+                if (typing) {
+                    item(key = "typing") { TypingRow(thread, Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) }
                 }
             }
-            if (typing) {
-                item(key = "typing") { TypingRow(thread, Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) }
+
+            // Floating scroll-to-bottom button when reading older messages
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !isNearBottom && rows.size > 4,
+                enter = scaleIn() + fadeIn(),
+                exit = scaleOut() + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 14.dp, bottom = 12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color(0xFF222228).copy(alpha = 0.94f))
+                        .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                        .clickable {
+                            unseenBelow = 0
+                            scope.launch {
+                                val count = listState.layoutInfo.totalItemsCount
+                                if (count > 0) {
+                                    if (reduceMotion) listState.scrollToItem(count - 1)
+                                    else listState.animateScrollToItem(count - 1)
+                                }
+                            }
+                        }
+                        .padding(horizontal = if (unseenBelow > 0) 12.dp else 10.dp, vertical = 10.dp)
+                ) {
+                    if (unseenBelow > 0) {
+                        Text(
+                            text = if (unseenBelow > 9) "9+" else unseenBelow.toString(),
+                            color = ChatPink,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Icon(
+                        Icons.Default.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.chat_scroll_bottom),
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
         // The strips above the composer slide up from it, and back down.
@@ -345,26 +612,56 @@ internal fun ChatConversation(
                 )
             }
         }
-        Composer(
-            draft = draft,
-            onDraft = {
-                draft = it
-                backend.setTyping(friendId, it.isNotBlank())
-            },
-            canAttach = currentTrack != null,
-            onAttach = { attach = currentTrack },
-            onPickPlaylist = { picking = true },
-            onSend = { text ->
-                backend.send(friendId, text, attach, replyTo, photo, attachList)
-                draft = ""
-                attach = null
-                replyTo = null
-                photo = null
-                attachList = null
-            },
-            hasAttachment = attach != null || photo != null || attachList != null,
-            onCamera = picker.takePhoto,
-            onGallery = picker.pickGallery,
+        if (recording) {
+            VoiceRecordingBar(
+                elapsedMs = recElapsedMs,
+                amplitudes = recAmps,
+                onCancel = {
+                    recording = false
+                    recorder.cancel()
+                },
+                onSend = stopAndSendVoice
+            )
+        } else {
+            Composer(
+                draft = draft,
+                onDraft = {
+                    draft = it
+                    backend.setTyping(friendId, it.isNotBlank())
+                },
+                canAttach = currentTrack != null,
+                onAttach = { attach = currentTrack },
+                onPickSong = { pickingSong = true },
+                onPickPlaylist = { picking = true },
+                onSend = { text ->
+                    backend.send(friendId, text, attach, replyTo, photo, attachList)
+                    draft = ""
+                    attach = null
+                    replyTo = null
+                    photo = null
+                    attachList = null
+                },
+                hasAttachment = attach != null || photo != null || attachList != null,
+                onCamera = picker.takePhoto,
+                onGallery = picker.pickGallery,
+                onStartVoice = {
+                    if (ContextCompat.checkSelfPermission(toastContext, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        startRecording()
+                    } else {
+                        micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+            )
+        }
+    }
+    if (pickingSong) {
+        ChatSongPickerSheet(
+            currentTrack = currentTrack,
+            onDismiss = { pickingSong = false },
+            onPick = { track ->
+                attach = track
+                pickingSong = false
+            }
         )
     }
     if (picking) {
@@ -382,10 +679,53 @@ internal fun ChatConversation(
             onSave = { onSavePlaylist(p) },
         )
     }
+    if (jamSheetOpen && thread.friend.uid != null) {
+        ChatJamSheet(
+            chatId = friendId,
+            friendUid = thread.friend.uid,
+            friendName = thread.friend.name,
+            friendPhoto = thread.friend.photoUrl,
+            currentTrack = currentTrack,
+            onDismiss = { jamSheetOpen = false },
+            onStartVoiceCall = {
+                jamSheetOpen = false
+                startVoiceCall()
+            },
+        )
+    }
+    menuMessage?.let { target ->
+        MessageActionsSheet(
+            message = target,
+            onDismiss = { menuMessage = null },
+            onReact = { emoji -> backend.setReaction(friendId, target.id, emoji) },
+            onReply = { replyTo = buildReplyFor(target) },
+            onCopy = {
+                clipboard.setText(AnnotatedString(target.text))
+                Toast.makeText(toastContext, copiedToast, Toast.LENGTH_SHORT).show()
+            },
+            onSavePhoto = {
+                target.image?.let { img ->
+                    val ok = saveChatPhotoToGallery(toastContext, img)
+                    Toast.makeText(toastContext, if (ok) savedPhotoToast else failedPhotoToast, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDelete = { backend.deleteMessage(friendId, target.id) },
+        )
+    }
 }
 
 @Composable
-private fun ConversationHeader(thread: ChatThread, typing: Boolean, onBack: () -> Unit, onOpenInfo: () -> Unit) {
+private fun ConversationHeader(
+    thread: ChatThread,
+    typing: Boolean,
+    onBack: () -> Unit,
+    onOpenInfo: () -> Unit,
+    showLiveActions: Boolean = false,
+    jamActive: Boolean = false,
+    callActive: Boolean = false,
+    onOpenJam: () -> Unit = {},
+    onStartCall: () -> Unit = {},
+) {
     val scheme = LocalBackgroundScheme.current
     val friend = thread.friend
     val now = rememberNow()
@@ -441,6 +781,22 @@ private fun ConversationHeader(thread: ChatThread, typing: Boolean, onBack: () -
                 )
             }
         }
+        if (showLiveActions) {
+            IconButton(onClick = onOpenJam) {
+                Icon(
+                    imageVector = Icons.Default.Headphones,
+                    contentDescription = stringResource(R.string.chat_jam_title),
+                    tint = if (jamActive) ChatPink else scheme.onBackground
+                )
+            }
+            IconButton(onClick = onStartCall) {
+                Icon(
+                    imageVector = Icons.Default.Call,
+                    contentDescription = stringResource(R.string.chat_call_header_label),
+                    tint = if (callActive) Color(0xFF2ED573) else scheme.onBackground
+                )
+            }
+        }
         IconButton(onClick = onOpenInfo) {
             Icon(Icons.Default.Info, contentDescription = stringResource(R.string.chat_info), tint = scheme.onBackground)
         }
@@ -483,12 +839,18 @@ private fun ConversationIntro(thread: ChatThread, onOpenInfo: () -> Unit) {
 private fun MessageRow(
     row: ConvRow.Msg,
     thread: ChatThread,
+    currentTrackId: String?,
     seen: Boolean,
+    isLastMine: Boolean,
     isNew: Boolean,
     highlight: Boolean,
+    showTime: Boolean,
     reduceMotion: Boolean,
     onHeart: () -> Unit,
+    onToggleTime: () -> Unit,
+    onLongPress: () -> Unit,
     onReply: () -> Unit,
+    onJumpToReply: (String) -> Unit,
     onPlayTrack: (Track) -> Unit,
     onOpenPlaylist: (SharedPlaylist) -> Unit,
     onPlayPlaylist: (SharedPlaylist) -> Unit,
@@ -503,7 +865,7 @@ private fun MessageRow(
     // The big heart over the bubble, each time a heart is put on it.
     var burst by remember(message.id) { mutableIntStateOf(0) }
     val heart: () -> Unit = {
-        if (!message.heartByMe && !reduceMotion) burst++
+        if (message.effectiveMyReaction != "❤️" && !reduceMotion) burst++
         onHeart()
     }
     val mine = message.fromMe
@@ -561,7 +923,7 @@ private fun MessageRow(
             }
     ) {
         message.replyTo?.let { r ->
-            QuotedReply(r, mine, thread.friend.name)
+            QuotedReply(r, mine, thread.friend.name, onClick = { onJumpToReply(r.id) })
         }
         Box(modifier = Modifier.fillMaxWidth()) {
             Icon(
@@ -587,16 +949,27 @@ private fun MessageRow(
                     Spacer(Modifier.width(8.dp))
                 }
                 Box(contentAlignment = Alignment.Center) {
-                    MessageBody(message, row.first, row.last, heart, onPlayTrack, onOpenPlaylist, onPlayPlaylist)
+                    MessageBody(
+                        message = message,
+                        first = row.first,
+                        last = row.last,
+                        currentTrackId = currentTrackId,
+                        onHeart = heart,
+                        onToggleTime = onToggleTime,
+                        onLongPress = onLongPress,
+                        onPlayTrack = onPlayTrack,
+                        onOpenPlaylist = onOpenPlaylist,
+                        onPlayPlaylist = onPlayPlaylist,
+                    )
                     HeartBurst(burst)
                 }
             }
         }
-        val hearts = (if (message.heartByMe) 1 else 0) + (if (message.heartByFriend) 1 else 0)
-        var lastHearts by remember(message.id) { mutableIntStateOf(hearts) }
-        if (hearts > 0) lastHearts = hearts
+        val reactions = message.reactions
+        var lastReactions by remember(message.id) { mutableStateOf(reactions) }
+        if (reactions.isNotEmpty()) lastReactions = reactions
         AnimatedVisibility(
-            visible = hearts > 0,
+            visible = reactions.isNotEmpty(),
             enter = scaleIn(spring(dampingRatio = 0.4f, stiffness = 500f), initialScale = 0.2f) + fadeIn(),
             exit = scaleOut(targetScale = 0.4f) + fadeOut(),
             modifier = Modifier.fillMaxWidth()
@@ -608,20 +981,41 @@ private fun MessageRow(
                     .offset(y = (-6).dp),
                 horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start
             ) {
-                Text(
-                    text = if (lastHearts > 1) "❤️ 2" else "❤️",
-                    fontSize = 12.sp,
-                    color = scheme.onBackground,
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(scheme.gradient.last())
-                        .border(1.5.dp, scheme.gradient.first().copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-                        .clickable(onClick = onHeart)
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
+                        .border(1.2.dp, scheme.gradient.first().copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .clickable(onClick = onLongPress)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    lastReactions.forEach { (emoji, count) ->
+                        Text(
+                            text = if (count > 1) "$emoji $count" else emoji,
+                            fontSize = 12.sp,
+                            color = scheme.onBackground,
+                        )
+                    }
+                }
             }
         }
-        if (mine && (seen || message.delivery == ChatDelivery.WAITING)) {
+        AnimatedVisibility(
+            visible = showTime,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            Text(
+                text = remember(message.sentAt) { DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.sentAt)) },
+                style = MaterialTheme.typography.labelSmall,
+                color = scheme.onBackgroundTertiary,
+                textAlign = if (mine) TextAlign.End else TextAlign.Start,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = if (mine) 0.dp else 44.dp, end = 6.dp, top = 2.dp)
+            )
+        }
+        if (mine && (seen || message.delivery == ChatDelivery.WAITING || isLastMine)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -629,21 +1023,31 @@ private fun MessageRow(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (message.delivery == ChatDelivery.WAITING) {
-                    Icon(Icons.Default.Schedule, contentDescription = null, tint = scheme.onBackgroundTertiary, modifier = Modifier.size(11.dp))
-                    Spacer(Modifier.width(3.dp))
-                    Text(stringResource(R.string.chat_waiting), style = MaterialTheme.typography.labelSmall, color = scheme.onBackgroundTertiary)
-                } else {
-                    Text(stringResource(R.string.chat_seen), style = MaterialTheme.typography.labelSmall, color = scheme.onBackgroundSecondary)
+                when {
+                    message.delivery == ChatDelivery.WAITING -> {
+                        Icon(Icons.Default.Schedule, contentDescription = null, tint = scheme.onBackgroundTertiary, modifier = Modifier.size(11.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text(stringResource(R.string.chat_waiting), style = MaterialTheme.typography.labelSmall, color = scheme.onBackgroundTertiary)
+                    }
+                    seen -> {
+                        Icon(Icons.Default.DoneAll, contentDescription = null, tint = ChatPink, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text(stringResource(R.string.chat_seen), style = MaterialTheme.typography.labelSmall, color = scheme.onBackgroundSecondary)
+                    }
+                    isLastMine -> {
+                        Icon(Icons.Default.Done, contentDescription = null, tint = scheme.onBackgroundTertiary, modifier = Modifier.size(12.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text(stringResource(R.string.chat_sent_status), style = MaterialTheme.typography.labelSmall, color = scheme.onBackgroundTertiary)
+                    }
                 }
             }
         }
     }
 }
 
-/** The message a reply answers, small and faint above it. */
+/** The message a reply answers, small and faint above it. Tapping jumps to that message. */
 @Composable
-private fun QuotedReply(reply: ChatReply, mine: Boolean, friendName: String) {
+private fun QuotedReply(reply: ChatReply, mine: Boolean, friendName: String, onClick: () -> Unit) {
     val scheme = LocalBackgroundScheme.current
     val note = reply.id.startsWith("note-")
     val label = when {
@@ -671,18 +1075,22 @@ private fun QuotedReply(reply: ChatReply, mine: Boolean, friendName: String) {
                 .padding(top = 2.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .border(1.dp, scheme.onBackground.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                .then(if (!note) Modifier.clickable(onClick = onClick) else Modifier)
                 .padding(horizontal = 10.dp, vertical = 6.dp)
         )
     }
 }
 
-/** A bubble, a song, or a song then a bubble. A double tap puts a heart on it. */
+/** A bubble, a song, a voice note, a photo, or a playlist. Double-tap hearts; long-press opens actions. */
 @Composable
 private fun MessageBody(
     message: ChatMessage,
     first: Boolean,
     last: Boolean,
+    currentTrackId: String?,
     onHeart: () -> Unit,
+    onToggleTime: () -> Unit,
+    onLongPress: () -> Unit,
     onPlayTrack: (Track) -> Unit,
     onOpenPlaylist: (SharedPlaylist) -> Unit,
     onPlayPlaylist: (SharedPlaylist) -> Unit,
@@ -707,16 +1115,40 @@ private fun MessageBody(
         modifier = Modifier.widthIn(max = 280.dp)
     ) {
         message.image?.let { image ->
-            PhotoBubble(image, onTap = { viewing = true }, onDoubleTap = onHeart)
-            if (track != null || message.text.isNotBlank()) Spacer(Modifier.height(3.dp))
-            if (viewing) PhotoViewer(image, onClose = { viewing = false })
+            PhotoBubble(image, onTap = { viewing = true }, onDoubleTap = onHeart, onLongPress = onLongPress)
+            if (track != null || message.audio != null || message.text.isNotBlank()) Spacer(Modifier.height(3.dp))
+            if (viewing) ZoomablePhotoViewer(image, onClose = { viewing = false })
         }
         message.playlist?.let { p ->
-            PlaylistBubble(p, mine, onOpen = { onOpenPlaylist(p) }, onPlay = { onPlayPlaylist(p) }, onDoubleTap = onHeart)
-            if (track != null || message.text.isNotBlank()) Spacer(Modifier.height(3.dp))
+            PlaylistBubble(
+                playlist = p,
+                mine = mine,
+                onOpen = { onOpenPlaylist(p) },
+                onPlay = { onPlayPlaylist(p) },
+                onDoubleTap = onHeart,
+                onLongPress = onLongPress,
+            )
+            if (track != null || message.audio != null || message.text.isNotBlank()) Spacer(Modifier.height(3.dp))
         }
         if (track != null) {
-            SongCard(track, mine, onTap = { onPlayTrack(track) }, onDoubleTap = onHeart)
+            SongCard(
+                track = track,
+                mine = mine,
+                isPlaying = currentTrackId == track.id,
+                onTap = { onPlayTrack(track) },
+                onDoubleTap = onHeart,
+                onLongPress = onLongPress,
+            )
+            if (message.audio != null || message.text.isNotBlank()) Spacer(Modifier.height(3.dp))
+        }
+        if (message.audio != null) {
+            VoiceMessageBubble(
+                message = message,
+                mine = mine,
+                shape = shape,
+                onDoubleTap = onHeart,
+                onLongPress = onLongPress,
+            )
             if (message.text.isNotBlank()) Spacer(Modifier.height(3.dp))
         }
         if (message.text.isNotBlank()) {
@@ -726,7 +1158,13 @@ private fun MessageBody(
                     text = message.text,
                     fontSize = 40.sp,
                     lineHeight = 46.sp,
-                    modifier = Modifier.pointerInput(message.id) { detectTapGestures(onDoubleTap = { onHeart() }) }
+                    modifier = Modifier.pointerInput(message.id) {
+                        detectTapGestures(
+                            onTap = { onToggleTime() },
+                            onDoubleTap = { onHeart() },
+                            onLongPress = { onLongPress() }
+                        )
+                    }
                 )
             } else {
                 Text(
@@ -736,7 +1174,13 @@ private fun MessageBody(
                     modifier = Modifier
                         .clip(shape)
                         .background(bubble)
-                        .pointerInput(message.id) { detectTapGestures(onDoubleTap = { onHeart() }) }
+                        .pointerInput(message.id) {
+                            detectTapGestures(
+                                onTap = { onToggleTime() },
+                                onDoubleTap = { onHeart() },
+                                onLongPress = { onLongPress() }
+                            )
+                        }
                         .padding(horizontal = 14.dp, vertical = 9.dp)
                 )
             }
@@ -744,9 +1188,9 @@ private fun MessageBody(
     }
 }
 
-/** A photo in the conversation, in its own proportions: a tap opens it full screen. */
+/** A photo in the conversation, in its own proportions: a tap opens it full screen with zoom. */
 @Composable
-private fun PhotoBubble(image: String, onTap: () -> Unit, onDoubleTap: () -> Unit) {
+private fun PhotoBubble(image: String, onTap: () -> Unit, onDoubleTap: () -> Unit, onLongPress: () -> Unit) {
     val model = remember(image) { photoModel(image) }
     val ratio = remember(image) { photoRatio(image) }
     AsyncImage(
@@ -758,7 +1202,13 @@ private fun PhotoBubble(image: String, onTap: () -> Unit, onDoubleTap: () -> Uni
             .aspectRatio(ratio)
             .clip(RoundedCornerShape(20.dp))
             .background(LocalBackgroundScheme.current.onBackground.copy(alpha = 0.08f))
-            .pointerInput(image.length) { detectTapGestures(onTap = { onTap() }, onDoubleTap = { onDoubleTap() }) }
+            .pointerInput(image.length) {
+                detectTapGestures(
+                    onTap = { onTap() },
+                    onDoubleTap = { onDoubleTap() },
+                    onLongPress = { onLongPress() }
+                )
+            }
     )
 }
 
@@ -770,41 +1220,33 @@ private fun photoRatio(image: String): Float = runCatching {
     (o.outWidth.toFloat() / o.outHeight.coerceAtLeast(1)).coerceIn(0.6f, 1.6f)
 }.getOrDefault(0.8f)
 
-/** A chat photo, full screen on black; a tap or back closes it. */
+/** A shared song, as a card with its cover: a tap plays it, long-press opens message actions. */
 @Composable
-private fun PhotoViewer(image: String, onClose: () -> Unit) {
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onClose,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
-        FullScreenDialogWindow()
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .clickable(onClick = onClose),
-            contentAlignment = Alignment.Center
-        ) {
-            AsyncImage(
-                model = remember(image) { photoModel(image) },
-                contentDescription = stringResource(R.string.chat_photo),
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-    }
-}
-
-/** A shared song, as a card with its cover: a tap plays it. */
-@Composable
-private fun SongCard(track: Track, mine: Boolean, onTap: () -> Unit, onDoubleTap: () -> Unit) {
+private fun SongCard(
+    track: Track,
+    mine: Boolean,
+    isPlaying: Boolean,
+    onTap: () -> Unit,
+    onDoubleTap: () -> Unit,
+    onLongPress: () -> Unit,
+) {
     val scheme = LocalBackgroundScheme.current
     Column(
         modifier = Modifier
             .width(230.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(scheme.onBackground.copy(alpha = if (mine) 0.14f else 0.1f))
-            .pointerInput(track.id) { detectTapGestures(onTap = { onTap() }, onDoubleTap = { onDoubleTap() }) }
+            .then(
+                if (isPlaying) Modifier.border(1.5.dp, ChatPink.copy(alpha = 0.85f), RoundedCornerShape(20.dp))
+                else Modifier.border(1.dp, scheme.onBackground.copy(alpha = 0.08f), RoundedCornerShape(20.dp))
+            )
+            .pointerInput(track.id) {
+                detectTapGestures(
+                    onTap = { onTap() },
+                    onDoubleTap = { onDoubleTap() },
+                    onLongPress = { onLongPress() }
+                )
+            }
     ) {
         Box {
             AsyncImage(
@@ -813,7 +1255,7 @@ private fun SongCard(track: Track, mine: Boolean, onTap: () -> Unit, onDoubleTap
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(230.dp)
+                    .height(216.dp)
                     .background(Color.Black.copy(alpha = 0.25f))
             )
             Box(
@@ -821,16 +1263,49 @@ private fun SongCard(track: Track, mine: Boolean, onTap: () -> Unit, onDoubleTap
                     .align(Alignment.Center)
                     .size(54.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f)),
+                    .background(if (isPlaying) ChatPink.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.5f)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.PlayArrow, contentDescription = stringResource(R.string.chat_note_play), tint = Color.White, modifier = Modifier.size(32.dp))
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.GraphicEq else Icons.Default.PlayArrow,
+                    contentDescription = stringResource(R.string.chat_note_play),
+                    tint = Color.White,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+            if (track.durationMs > 0L) {
+                Text(
+                    text = VoiceNotePlayer.formatDuration(track.durationMs),
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.6f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+            if (isPlaying) {
+                Text(
+                    text = stringResource(R.string.chat_now_playing_tag),
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ChatPink.copy(alpha = 0.92f))
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                )
             }
         }
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text(
                 track.title,
-                color = scheme.onBackground,
+                color = if (isPlaying) ChatPink else scheme.onBackground,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -951,11 +1426,13 @@ private fun Composer(
     onDraft: (String) -> Unit,
     canAttach: Boolean,
     onAttach: () -> Unit,
+    onPickSong: () -> Unit,
     onPickPlaylist: () -> Unit,
     onSend: (String) -> Unit,
     hasAttachment: Boolean,
     onCamera: () -> Unit,
     onGallery: () -> Unit,
+    onStartVoice: () -> Unit,
 ) {
     val scheme = LocalBackgroundScheme.current
     val hint = stringResource(R.string.chat_message_hint)
@@ -970,7 +1447,7 @@ private fun Composer(
             .padding(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Music: the song playing now, or one of this listener's playlists.
+        // Music: the song playing now, search any song, or one of this listener's playlists.
         Box {
             Box(
                 modifier = Modifier
@@ -993,6 +1470,11 @@ private fun Composer(
                     leadingIcon = { Icon(Icons.Default.MusicNote, contentDescription = null) },
                     enabled = canAttach,
                     onClick = { musicMenu = false; onAttach() }
+                )
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(stringResource(R.string.chat_share_menu_search_song)) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    onClick = { musicMenu = false; onPickSong() }
                 )
                 androidx.compose.material3.DropdownMenuItem(
                     text = { Text(stringResource(R.string.chat_share_menu_playlist)) },
@@ -1030,8 +1512,8 @@ private fun Composer(
                 modifier = Modifier
                     .clip(CircleShape)
                     .clickable { photoMenu = true }
-                    .padding(8.dp)
-                    .size(24.dp)
+                    .padding(7.dp)
+                    .size(23.dp)
             )
             androidx.compose.material3.DropdownMenu(expanded = photoMenu, onDismissRequest = { photoMenu = false }) {
                 androidx.compose.material3.DropdownMenuItem(
@@ -1045,6 +1527,18 @@ private fun Composer(
                     onClick = { photoMenu = false; onGallery() }
                 )
             }
+        }
+        if (!canSend) {
+            Icon(
+                Icons.Default.Mic,
+                contentDescription = stringResource(R.string.chat_voice_record),
+                tint = scheme.onBackground,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onStartVoice)
+                    .padding(7.dp)
+                    .size(23.dp)
+            )
         }
         AnimatedVisibility(visible = canSend, enter = fadeIn(), exit = fadeOut()) {
             Text(
@@ -1060,11 +1554,11 @@ private fun Composer(
         AnimatedVisibility(visible = !canSend, enter = fadeIn(), exit = fadeOut()) {
             Text(
                 text = "❤️",
-                fontSize = 22.sp,
+                fontSize = 21.sp,
                 modifier = Modifier
                     .clip(CircleShape)
                     .clickable { onSend("❤️") }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
             )
         }
     }

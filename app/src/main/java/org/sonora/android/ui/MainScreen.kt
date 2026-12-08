@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbDownOffAlt
@@ -202,6 +203,8 @@ fun MainScreen(
     // A playlist on its way to friends in the chat (its page's menu).
     var sendToChat by remember { mutableStateOf<org.sonora.android.data.Playlist?>(null) }
     sendToChat?.let { org.sonora.android.ui.chat.SendPlaylistToChatSheet(it) { sendToChat = null } }
+    var sendTrackToChat by remember { mutableStateOf<Track?>(null) }
+    sendTrackToChat?.let { org.sonora.android.ui.chat.SendTrackToChatSheet(it) { sendTrackToChat = null } }
     val homeTopTracks by viewModel.homeTopTracks.collectAsState()
     val homeTopPlaylists by viewModel.homeTopPlaylists.collectAsState()
     val mixes by viewModel.mixes.collectAsState()
@@ -428,6 +431,11 @@ fun MainScreen(
             viewModel.onSearchQueryChange("")
             viewModel.requestSearchFocus()
         } else {
+            if (tab == NavigationTab.CHAT) {
+                // Tapping Chat in the bottom bar always lands directly on the DM inbox
+                // (leaving any profile, friends list, info, or nested chat screen).
+                org.sonora.android.ui.chat.ChatChrome.inbox()
+            }
             viewModel.selectTab(tab)
         }
     }
@@ -667,6 +675,7 @@ fun MainScreen(
                     })
                 }
                 add(action(Icons.Default.Info, menuContext.getString(R.string.track_info_menu)) { infoTrack = track })
+                add(action(Icons.AutoMirrored.Filled.Send, menuContext.getString(R.string.playlist_send_chat)) { sendTrackToChat = track })
                 add(action(Icons.Default.Share, menuContext.getString(R.string.track_item_share)) { trackToShare = track })
                 add(action(Icons.Default.Equalizer, menuContext.getString(R.string.player_equalizer_dsp)) { viewModel.openEqualizerDialog() })
             }))
@@ -1567,7 +1576,7 @@ fun MainScreen(
                             onFavoriteToggle = { track -> viewModel.toggleFavorite(track) },
                             onPlayAll = { detail?.let { viewModel.playQueue(it.tracks, 0, activityContext.getString(R.string.main_context_playlist_fmt, playlist?.title.orEmpty())) } },
                             onShuffle = { detail?.let { viewModel.playQueue(it.tracks.shuffled(), 0, activityContext.getString(R.string.main_context_playlist_fmt, playlist?.title.orEmpty())) } },
-                            onRetry = { viewModel.loadYouTubePlaylistDetail(dest.playlistId) },
+                            onRetry = { viewModel.loadYouTubePlaylistDetail(dest.playlistId, dest.title) },
                             onAddToQueue = { track -> viewModel.addToQueue(track) },
                                     onPlayNextTrack = { track -> viewModel.addToQueueNext(track) },
                             onAddToPlaylist = { track -> viewModel.showAddToPlaylistDialog(track) },
@@ -1663,8 +1672,12 @@ fun MainScreen(
                         .padding(bottom = 2.dp)
                 )
             } else {
+                val activeJam by org.sonora.android.chat.ChatJamManager.session.collectAsState()
+                org.sonora.android.ui.chat.MinimizedCallBottomPill(
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+                )
                 AnimatedVisibility(
-                    visible = track != null && (!isPlayerExpanded || playerDragSession),
+                    visible = (track != null || activeJam.isActive) && (!isPlayerExpanded || playerDragSession),
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
@@ -1687,6 +1700,12 @@ fun MainScreen(
                             modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
                             sharedTransitionScope = sharedScope,
                             animatedVisibilityScope = this
+                        )
+                    } else if (activeJam.isActive) {
+                        org.sonora.android.ui.chat.MiniPlayerJamIdlePill(
+                            session = activeJam,
+                            onClick = { org.sonora.android.chat.ChatJamManager.openSheet() },
+                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
                         )
                     }
                 }
@@ -1890,7 +1909,8 @@ fun MainScreen(
         trackToShare?.let { track ->
             ShareTrackDialog(
                 track = track,
-                onDismiss = { trackToShare = null }
+                onDismiss = { trackToShare = null },
+                onSendToChat = { sendTrackToChat = track }
             )
         }
 
@@ -1939,6 +1959,9 @@ fun MainScreen(
             // Above everything, like the system's own island: the DJ talking.
             DjIsland(state = djState, backdrop = if (glassActive) appBackdrop else null)
         }
+
+        // Live Voice Call & Online Spotify-style Jam global overlay (incoming banner, floating pill, call screen).
+        org.sonora.android.ui.chat.GlobalChatCallAndJamHost(currentTrack = playbackState.currentTrack)
 
         // A newer LFly on GitHub, found at launch.
         org.sonora.android.ui.components.UpdatePrompt()

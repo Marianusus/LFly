@@ -170,4 +170,84 @@ class ChatInstagramTest {
         assertTrue(old.tagged.isEmpty())
         assertFalse(old.tags("u-1"))
     }
+
+    @Test
+    fun emojiReactionsToggleAndStayCompatibleWithLegacyHearts() {
+        val file = folder.newFile("reactions.json")
+        val store = LocalChatStore.at(file)
+        val f = store.addLocal("Ana", "K7M2QX9P")
+        store.send(f.id, "wow")
+        val id = store.threads.value.single().messages.single().id
+
+        store.setReaction(f.id, id, "🔥")
+        var m = LocalChatStore.at(file).threads.value.single().messages.single()
+        assertEquals("🔥", m.effectiveMyReaction)
+        assertFalse(m.heartByMe)
+        assertEquals(listOf("🔥" to 1), m.reactions)
+
+        // Tapping the same emoji clears it.
+        store.setReaction(f.id, id, "🔥")
+        m = store.threads.value.single().messages.single()
+        assertNull(m.effectiveMyReaction)
+        assertTrue(m.reactions.isEmpty())
+
+        // Legacy heartByMe + friendReaction aggregation.
+        val legacy = msg("x", true, 100).copy(heartByMe = true, friendReaction = "😂")
+        assertEquals(listOf("❤️" to 1, "😂" to 1), legacy.reactions)
+        val bothFire = msg("y", true, 100).copy(myReaction = "🔥", friendReaction = "🔥")
+        assertEquals(listOf("🔥" to 2), bothFire.reactions)
+    }
+
+    @Test
+    fun deleteMessageRemovesOwnMessageAndVoiceNotesPersist() {
+        val file = folder.newFile("voice_delete.json")
+        val store = LocalChatStore.at(file)
+        val f = store.addLocal("Ana", "K7M2QX9P")
+        store.send(f.id, "", audio = "data:audio/mp4;base64,AAAA", audioDurationMs = 8_400L)
+        store.send(f.id, "keep me")
+        val msgs = LocalChatStore.at(file).threads.value.single().messages
+        assertEquals(2, msgs.size)
+        assertEquals("data:audio/mp4;base64,AAAA", msgs[0].audio)
+        assertEquals(8_400L, msgs[0].audioDurationMs)
+
+        store.deleteMessage(f.id, msgs[0].id)
+        val after = LocalChatStore.at(file).threads.value.single().messages
+        assertEquals(1, after.size)
+        assertEquals("keep me", after.single().text)
+    }
+
+    @Test
+    fun unreadCountAndVoiceFormatWork() {
+        val thread = ChatThread(
+            friend,
+            listOf(msg("a", false, 100), msg("b", false, 200), msg("c", false, 300), msg("d", true, 400)),
+            myReadAt = 150
+        )
+        assertEquals(2, thread.unreadCount)
+        assertTrue(thread.unread)
+        assertEquals("0:00", VoiceNotePlayer.formatDuration(0L))
+        assertEquals("0:12", VoiceNotePlayer.formatDuration(12_000L))
+        assertEquals("1:05", VoiceNotePlayer.formatDuration(65_000L))
+        assertEquals(24, VoiceNotePlayer.waveformBars("sample-audio-data", 24).size)
+    }
+
+    @Test
+    fun remoteJamPreviewFreshnessAndCallSessionDefaults() {
+        val now = 1_000_000L
+        val track = Track("t1", "Midnight", "Artist", null, 180_000L, null)
+        val fresh = RemoteJamPreview("c1", "u1", "Ana", track, true, now - 10_000L, true)
+        val stale = fresh.copy(updatedAtMs = now - ChatJamManager.STALE_MS - 1_000L)
+        assertTrue(fresh.isFresh(now))
+        assertFalse(stale.isFresh(now))
+
+        val idleJam = ChatJamSession()
+        assertFalse(idleJam.isActive)
+        assertTrue(idleJam.copy(role = ChatJamRole.HOST).isActive)
+        assertTrue(idleJam.copy(role = ChatJamRole.GUEST).isActive)
+
+        val idleCall = ChatCallState()
+        assertFalse(idleCall.isActive)
+        assertEquals(0.55f, idleCall.musicVolume, 0.001f)
+        assertTrue(idleCall.copy(status = ChatCallStatus.CONNECTED).isActive)
+    }
 }

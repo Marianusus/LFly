@@ -43,8 +43,8 @@ internal object CastStreamServer {
     @Volatile private var server: ServerSocket? = null
     @Volatile private var secret: String = ""
 
-    /** The song that may be served, by id. */
-    @Volatile var allowed: Track? = null
+    /** Songs currently allowed to be served (current Cast track plus queued previous/next), by id. */
+    @Volatile var allowedTracks: Map<String, Track> = emptyMap()
 
     /** Starts the server if needed; false when the phone has no address on the local network. */
     @Synchronized
@@ -65,7 +65,7 @@ internal object CastStreamServer {
     fun stop() {
         runCatching { server?.close() }
         server = null
-        allowed = null
+        allowedTracks = emptyMap()
         scope.coroutineContext.cancelChildren()
     }
 
@@ -105,10 +105,9 @@ internal object CastStreamServer {
         val method = parts.getOrNull(0).orEmpty()
         val path = parts.getOrNull(1).orEmpty().substringBefore('?').trimStart('/').split('/')
         val out = BufferedOutputStream(socket.getOutputStream(), CHUNK)
-        val track = allowed
-        if ((method != "GET" && method != "HEAD") || path.size != 3 || path[0] != secret ||
-            track == null || Uri.decode(path[2]) != track.id
-        ) {
+        val requestedId = if (path.size == 3) Uri.decode(path[2]) else null
+        val track = requestedId?.let { allowedTracks[it] }
+        if ((method != "GET" && method != "HEAD") || path.size != 3 || path[0] != secret || track == null) {
             status(out, "404 Not Found", emptyMap())
             return
         }

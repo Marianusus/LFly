@@ -108,7 +108,34 @@ data class ChatMessage(
     val image: String? = null,
     /** A playlist sent in the chat, with its songs. */
     val playlist: SharedPlaylist? = null,
-)
+    /** Emoji reaction chosen by this listener (null falls back to legacy [heartByMe]). */
+    val myReaction: String? = null,
+    /** Emoji reaction chosen by the friend (null falls back to legacy [heartByFriend]). */
+    val friendReaction: String? = null,
+    /** A short voice note sent in the chat: compact M4A/AAC audio as a data URI. */
+    val audio: String? = null,
+    /** Duration of [audio] in milliseconds. */
+    val audioDurationMs: Long = 0L,
+) {
+    val effectiveMyReaction: String?
+        get() = myReaction?.takeIf { it.isNotBlank() } ?: if (heartByMe) "❤️" else null
+
+    val effectiveFriendReaction: String?
+        get() = friendReaction?.takeIf { it.isNotBlank() } ?: if (heartByFriend) "❤️" else null
+
+    val reactions: List<Pair<String, Int>>
+        get() {
+            val a = effectiveMyReaction
+            val b = effectiveFriendReaction
+            return when {
+                a == null && b == null -> emptyList()
+                a != null && b == null -> listOf(a to 1)
+                a == null && b != null -> listOf(b to 1)
+                a == b -> listOf(a!! to 2)
+                else -> listOf(a!! to 1, b!! to 1)
+            }
+        }
+}
 
 /** A playlist as it travels in a message: its name, cover and songs (at most [MAX_TRACKS]). */
 data class SharedPlaylist(val name: String, val cover: String?, val tracks: List<Track>) {
@@ -146,8 +173,11 @@ data class ChatThread(
 
     val lastActivity: Long get() = messages.lastOrNull()?.sentAt ?: friend.addedAt
 
+    /** How many messages from the friend arrived after this listener last opened the conversation. */
+    val unreadCount: Int get() = messages.count { !it.fromMe && it.sentAt > myReadAt }
+
     /** A message from the friend arrived after this listener last opened the conversation. */
-    val unread: Boolean get() = messages.any { !it.fromMe && it.sentAt > myReadAt }
+    val unread: Boolean get() = unreadCount > 0
 
     /** The friend has seen this listener's last message (shown as "Seen" under it). */
     val lastSeen: ChatMessage?
@@ -175,7 +205,16 @@ interface ChatBackend {
     /** Adds the friend with [code]; online it fails when no LFly account has that code. */
     suspend fun addFriend(name: String, code: String): Result<ChatFriend>
     fun removeFriend(friendId: String)
-    fun send(friendId: String, text: String, track: Track? = null, replyTo: ChatReply? = null, image: String? = null, playlist: SharedPlaylist? = null)
+    fun send(
+        friendId: String,
+        text: String,
+        track: Track? = null,
+        replyTo: ChatReply? = null,
+        image: String? = null,
+        playlist: SharedPlaylist? = null,
+        audio: String? = null,
+        audioDurationMs: Long = 0L,
+    )
 
     /** This listener has seen the conversation up to now. */
     fun markRead(friendId: String) {}
@@ -185,6 +224,14 @@ interface ChatBackend {
 
     /** Puts this listener's heart on [messageId], or takes it off. */
     fun toggleHeart(friendId: String, messageId: String)
+
+    /** Sets or clears this listener's emoji reaction on [messageId] (tapping the same emoji clears it). */
+    fun setReaction(friendId: String, messageId: String, emoji: String?) {
+        if (emoji == null || emoji == "❤️") toggleHeart(friendId, messageId)
+    }
+
+    /** Deletes (unsends) one of this listener's own messages. */
+    fun deleteMessage(friendId: String, messageId: String) {}
 
     /** The name this listener calls the friend by, in the list and the conversation. */
     fun setNickname(friendId: String, name: String) {}
@@ -245,9 +292,18 @@ class LocalChatStore private constructor(private val file: File) : ChatBackend {
     }
 
     @Synchronized
-    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?, image: String?, playlist: SharedPlaylist?) {
+    override fun send(
+        friendId: String,
+        text: String,
+        track: Track?,
+        replyTo: ChatReply?,
+        image: String?,
+        playlist: SharedPlaylist?,
+        audio: String?,
+        audioDurationMs: Long,
+    ) {
         val words = text.trim()
-        if (words.isEmpty() && track == null && image == null && playlist == null) return
+        if (words.isEmpty() && track == null && image == null && playlist == null && audio == null) return
         if (saved.friends.none { it.id == friendId }) return
         val message = ChatMessage(
             id = UUID.randomUUID().toString(),
@@ -260,6 +316,8 @@ class LocalChatStore private constructor(private val file: File) : ChatBackend {
             replyTo = replyTo,
             image = image,
             playlist = playlist,
+            audio = audio,
+            audioDurationMs = if (audio != null) audioDurationMs.coerceAtLeast(0L) else 0L,
         )
         commit(saved.copy(messages = saved.messages + message))
     }
@@ -272,7 +330,34 @@ class LocalChatStore private constructor(private val file: File) : ChatBackend {
 
     @Synchronized
     override fun toggleHeart(friendId: String, messageId: String) {
-        commit(saved.copy(messages = saved.messages.map { if (it.id == messageId) it.copy(heartByMe = !it.heartByMe) else it }))
+        val current = saved.messages.firstOrNull { it.id == messageId } ?: return
+        val next = if (current.effectiveMyReaction == "❤️") null else "❤️"
+        setReaction(friendId, messageId, next)
+    }
+
+    @Synchronized
+    override fun setReaction(friendId: String, messageId: String, emoji: String?) {
+        val clean = emoji?.trim()?.takeIf { it.isNotEmpty() }
+        commit(
+            saved.copy(
+                messages = saved.messages.map { m ->
+                    if (m.id != messageId) m
+                    else {
+                        val next = if (clean != null && m.effectiveMyReaction == clean) null else clean
+                        m.copy(myReaction = next, heartByMe = next == "❤️")
+                    }
+                }
+            )
+        )
+    }
+
+    @Synchronized
+    override fun deleteMessage(friendId: String, messageId: String) {
+        commit(
+            saved.copy(
+                messages = saved.messages.filterNot { it.id == messageId && it.friendId == friendId && it.fromMe }
+            )
+        )
     }
 
     private fun commit(next: Saved) {

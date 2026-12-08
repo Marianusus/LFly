@@ -141,10 +141,32 @@ class DemoChat private constructor(private val songs: List<Track>) : ChatBackend
         _threads.update { list -> list.filterNot { it.friend.id == friendId } }
     }
 
-    override fun send(friendId: String, text: String, track: Track?, replyTo: ChatReply?, image: String?, playlist: SharedPlaylist?) {
+    override fun send(
+        friendId: String,
+        text: String,
+        track: Track?,
+        replyTo: ChatReply?,
+        image: String?,
+        playlist: SharedPlaylist?,
+        audio: String?,
+        audioDurationMs: Long,
+    ) {
         val words = text.trim()
-        if (words.isEmpty() && track == null && image == null && playlist == null) return
-        val m = ChatMessage(UUID.randomUUID().toString(), friendId, true, words, track, System.currentTimeMillis(), ChatDelivery.SENT, replyTo, image = image, playlist = playlist)
+        if (words.isEmpty() && track == null && image == null && playlist == null && audio == null) return
+        val m = ChatMessage(
+            id = UUID.randomUUID().toString(),
+            friendId = friendId,
+            fromMe = true,
+            text = words,
+            track = track,
+            sentAt = System.currentTimeMillis(),
+            delivery = ChatDelivery.SENT,
+            replyTo = replyTo,
+            image = image,
+            playlist = playlist,
+            audio = audio,
+            audioDurationMs = if (audio != null) audioDurationMs else 0L,
+        )
         _threads.update { list ->
             list.map { if (it.friend.id == friendId) it.copy(messages = it.messages + m) else it }.sortedByDescending { it.lastActivity }
         }
@@ -165,10 +187,31 @@ class DemoChat private constructor(private val songs: List<Track>) : ChatBackend
     }
 
     override fun toggleHeart(friendId: String, messageId: String) {
+        val current = _threads.value.firstOrNull { it.friend.id == friendId }?.messages?.firstOrNull { it.id == messageId } ?: return
+        setReaction(friendId, messageId, if (current.effectiveMyReaction == "❤️") null else "❤️")
+    }
+
+    override fun setReaction(friendId: String, messageId: String, emoji: String?) {
+        val clean = emoji?.trim()?.takeIf { it.isNotEmpty() }
         _threads.update { list ->
             list.map { t ->
                 if (t.friend.id != friendId) t
-                else t.copy(messages = t.messages.map { if (it.id == messageId) it.copy(heartByMe = !it.heartByMe) else it })
+                else t.copy(messages = t.messages.map { m ->
+                    if (m.id != messageId) m
+                    else {
+                        val next = if (clean != null && m.effectiveMyReaction == clean) null else clean
+                        m.copy(myReaction = next, heartByMe = next == "❤️")
+                    }
+                })
+            }
+        }
+    }
+
+    override fun deleteMessage(friendId: String, messageId: String) {
+        _threads.update { list ->
+            list.map { t ->
+                if (t.friend.id != friendId) t
+                else t.copy(messages = t.messages.filterNot { it.id == messageId && it.fromMe })
             }
         }
     }

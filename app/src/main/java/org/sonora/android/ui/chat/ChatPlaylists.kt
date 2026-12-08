@@ -98,14 +98,27 @@ internal fun PlaylistArt(cover: String?, tracks: List<Track>, size: Dp, corner: 
 
 /** A playlist in the conversation: its cover, name and size. A tap opens it, ▶ plays it. */
 @Composable
-internal fun PlaylistBubble(playlist: SharedPlaylist, mine: Boolean, onOpen: () -> Unit, onPlay: () -> Unit, onDoubleTap: () -> Unit) {
+internal fun PlaylistBubble(
+    playlist: SharedPlaylist,
+    mine: Boolean,
+    onOpen: () -> Unit,
+    onPlay: () -> Unit,
+    onDoubleTap: () -> Unit,
+    onLongPress: () -> Unit = {},
+) {
     val scheme = org.sonora.android.ui.theme.LocalBackgroundScheme.current
     Column(
         modifier = Modifier
             .width(230.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(scheme.onBackground.copy(alpha = if (mine) 0.14f else 0.1f))
-            .pointerInput(playlist) { detectTapGestures(onTap = { onOpen() }, onDoubleTap = { onDoubleTap() }) }
+            .pointerInput(playlist) {
+                detectTapGestures(
+                    onTap = { onOpen() },
+                    onDoubleTap = { onDoubleTap() },
+                    onLongPress = { onLongPress() }
+                )
+            }
     ) {
         PlaylistArt(playlist.cover, playlist.tracks, 230.dp, 0.dp)
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)) {

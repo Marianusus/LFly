@@ -825,6 +825,9 @@ class PlaybackManager private constructor(private val context: Context) {
 
         /** Where the speaker's playhead is now. */
         fun positionMs(): Long
+
+        /** Called when the phone's queue, shuffle, or repeat mode changed while casting. */
+        fun onQueueChanged() = Unit
     }
 
     /** While set, the local player stays paused and every song goes to this speaker instead. */
@@ -833,11 +836,27 @@ class PlaybackManager private constructor(private val context: Context) {
         private set
 
     /** Moves the sound to [speaker]: the local player pauses and stays silent until it is detached. */
+    /** Callback invoked on the main thread when an external speaker (Cast / watch) updates state or position. */
+    @Volatile
+    var externalStateObserver: ((forcePosition: Boolean) -> Unit)? = null
+
     fun attachExternalSpeaker(speaker: ExternalSpeaker) {
         externalSpeaker = speaker
         crossfade.cancel()
         player?.pause()
         stopPositionTicker()
+        notifyExternalStateObserver(forcePosition = true)
+    }
+
+    private fun notifyExternalStateObserver(forcePosition: Boolean) {
+        val observer = externalStateObserver ?: return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            observer(forcePosition)
+        } else {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                externalStateObserver?.invoke(forcePosition)
+            }
+        }
     }
 
     /**
@@ -848,9 +867,15 @@ class PlaybackManager private constructor(private val context: Context) {
     fun detachExternalSpeaker(speaker: ExternalSpeaker, positionMs: Long?, play: Boolean) {
         if (externalSpeaker !== speaker) return
         externalSpeaker = null
-        if (positionMs == null) return
+        if (positionMs == null) {
+            notifyExternalStateObserver(forcePosition = true)
+            return
+        }
         val state = _playbackState.value
-        val track = state.currentTrack ?: return
+        val track = state.currentTrack ?: run {
+            notifyExternalStateObserver(forcePosition = true)
+            return
+        }
         val position = positionMs.coerceAtLeast(0L)
         _playbackState.update { it.copy(positionMs = position, isPlaying = false, isBuffering = false, isLoading = false) }
         val p = player
@@ -868,6 +893,7 @@ class PlaybackManager private constructor(private val context: Context) {
                 if (state.currentIndex in state.queue.indices) playFromQueueIndex(state.currentIndex, position) else playTrack(track)
             }
         }
+        notifyExternalStateObserver(forcePosition = true)
     }
 
     /** The play request that loads its song paused: the music came back from the watch, paused. */
@@ -875,16 +901,199 @@ class PlaybackManager private constructor(private val context: Context) {
     private var startPausedRequest = -1L
 
     /** What the speaker reports, shown as if it played here (the local player stays paused). */
-    fun showExternalState(playing: Boolean, buffering: Boolean, positionMs: Long) {
+    fun showExternalState(
+        playing: Boolean,
+        buffering: Boolean,
+        positionMs: Long,
+        durationMs: Long = 0L,
+        forcePosition: Boolean = false
+    ) {
         if (externalSpeaker == null) return
+        val pos = positionMs.coerceAtLeast(0L)
         _playbackState.update {
-            it.copy(isPlaying = playing, isBuffering = buffering, isLoading = false, positionMs = positionMs.coerceAtLeast(0L))
+            val dur = when {
+                durationMs > 0L -> durationMs
+                it.currentTrack != null && it.currentTrack.durationMs > 0L -> it.currentTrack.durationMs
+                else -> it.durationMs
+            }
+            it.copy(
+                isPlaying = playing,
+                isBuffering = buffering,
+                isLoading = false,
+                positionMs = pos,
+                durationMs = dur,
+            )
         }
+        notifyExternalStateObserver(forcePosition)
     }
 
     /** The speaker played the song to its end: move on as if it had ended here. */
     fun onExternalTrackEnded() {
         if (externalSpeaker != null) handleTrackEnded()
+    }
+
+    /**
+     * Next distinct track in queue order for an external speaker's mini-queue (e.g. Chromecast),
+     * so voice commands ("Hey Google, next") work even when RepeatMode.ONE is active.
+     */
+    fun peekNextTrackForExternal(): Track? {
+        val state = _playbackState.value
+        val queue = state.queue
+        if (queue.isEmpty() || state.currentIndex !in queue.indices) return null
+        val index = nextIndexForExternal(state)
+        return queue.getOrNull(index)
+    }
+
+    /**
+     * Previous distinct track in queue order for an external speaker's mini-queue, so voice
+     * commands ("Hey Google, previous") work directly on the Cast speaker.
+     */
+    fun peekPreviousTrackForExternal(): Track? {
+        val state = _playbackState.value
+        val queue = state.queue
+        if (queue.isEmpty() || state.currentIndex !in queue.indices) return null
+        val index = previousIndexForExternal(state)
+        return queue.getOrNull(index)
+    }
+
+    private fun nextIndexForExternal(state: PlaybackState): Int {
+        val queue = state.queue
+        if (queue.isEmpty() || state.currentIndex !in queue.indices) return -1
+        if (state.isShuffle && shuffledIndices.isNotEmpty()) {
+            var p = (shufflePointer + 1) % shuffledIndices.size
+            repeat(shuffledIndices.size) {
+                val idx = shuffledIndices[p]
+                val t = queue.getOrNull(idx)
+                if (idx != state.currentIndex && t != null && !musicRepository.isDisliked(t.id)) {
+                    return idx
+                }
+                p = (p + 1) % shuffledIndices.size
+            }
+            return -1
+        }
+        var idx = state.currentIndex + 1
+        while (idx < queue.size && musicRepository.isDisliked(queue[idx].id)) idx++
+        if (idx in queue.indices) return idx
+        if (state.repeatMode == RepeatMode.ALL && queue.size > 1) {
+            var wrap = 0
+            while (wrap < state.currentIndex && musicRepository.isDisliked(queue[wrap].id)) wrap++
+            if (wrap != state.currentIndex && wrap in queue.indices) return wrap
+        }
+        return -1
+    }
+
+    private fun previousIndexForExternal(state: PlaybackState): Int {
+        val queue = state.queue
+        if (queue.isEmpty() || state.currentIndex !in queue.indices) return -1
+        if (state.isShuffle && shuffledIndices.isNotEmpty()) {
+            val prevPtr = if (shufflePointer - 1 < 0) shuffledIndices.size - 1 else shufflePointer - 1
+            return shuffledIndices.getOrNull(prevPtr)?.takeIf { it != state.currentIndex } ?: -1
+        }
+        if (state.currentIndex > 0) {
+            var idx = state.currentIndex - 1
+            while (idx >= 0 && musicRepository.isDisliked(queue[idx].id)) idx--
+            if (idx >= 0) return idx
+        }
+        if (state.repeatMode == RepeatMode.ALL && queue.size > 1) {
+            var idx = queue.lastIndex
+            while (idx > state.currentIndex && musicRepository.isDisliked(queue[idx].id)) idx--
+            if (idx != state.currentIndex && idx in queue.indices) return idx
+        }
+        return -1
+    }
+
+    /**
+     * Adopts a track change initiated directly by the external speaker (e.g. "Hey Google, next/previous"
+     * on a Cast speaker or natural queue advance), updating queue position, UI, history and the
+     * paused local player's notification metadata without sending a redundant `load()` back to Cast.
+     */
+    fun adoptExternalTrackChange(track: Track, direction: Int) {
+        if (externalSpeaker == null) return
+        val state = _playbackState.value
+        val queue = state.queue
+        if (direction > 0) {
+            state.currentTrack?.let { finished ->
+                val playedMs = if (state.positionMs > 0L) state.positionMs else state.durationMs
+                musicRepository.recordCompletion(finished, playedMs)
+            }
+        }
+        val expectedIndex = if (direction >= 0) nextIndexForExternal(state) else previousIndexForExternal(state)
+        val targetIndex = when {
+            expectedIndex in queue.indices && queue[expectedIndex].id == track.id -> expectedIndex
+            else -> queue.indexOfFirst { it.id == track.id }
+        }
+        if (targetIndex !in queue.indices) return
+
+        val targetTrack = queue[targetIndex]
+        if (state.isShuffle && shuffledIndices.isNotEmpty()) {
+            val ptr = shuffledIndices.indexOf(targetIndex)
+            if (ptr >= 0) shufflePointer = ptr
+        }
+
+        // Supersede any in-flight phone-side resolution so it cannot overwrite what the speaker now plays.
+        playRequestCounter.incrementAndGet()
+
+        _playbackState.update {
+            it.copy(
+                currentTrack = targetTrack,
+                currentIndex = targetIndex,
+                positionMs = 0L,
+                durationMs = targetTrack.durationMs,
+                isPlaying = true,
+                isBuffering = true,
+                isLoading = false,
+                error = null,
+                streamProvider = targetTrack.provider ?: it.streamProvider
+            )
+        }
+        musicRepository.addToHistory(targetTrack)
+        updateLocalNotificationMediaItem(targetTrack)
+        notifyExternalStateObserver(forcePosition = true)
+        prefetchNextTrack()
+        checkAndTriggerAutoplayIfNeeded()
+    }
+
+    private fun updateLocalNotificationMediaItem(track: Track) {
+        val p = player ?: return
+        val cachedArtwork = getCachedArtwork(track.id)
+        fun buildItem(artwork: ByteArray?): MediaItem {
+            val meta = MediaMetadata.Builder()
+                .setTitle(track.title)
+                .setArtist(track.artist)
+                .setAlbumTitle(track.album)
+                .setDisplayTitle(track.title)
+                .setSubtitle(track.artist)
+                .setIsPlayable(true)
+            track.coverUrl?.let { meta.setArtworkUri(Uri.parse(it)) }
+            if (artwork != null) {
+                meta.setArtworkData(artwork, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            }
+            val uri = track.streamUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                if (url.startsWith("/")) Uri.fromFile(File(url)) else Uri.parse(url)
+            } ?: Uri.parse("https://lfly.invalid/${Uri.encode(track.id)}")
+            return MediaItem.Builder()
+                .setMediaId(track.id)
+                .setUri(uri)
+                .setMediaMetadata(meta.build())
+                .build()
+        }
+        p.setMediaItem(buildItem(cachedArtwork))
+        if (cachedArtwork == null) {
+            val localCoverPath = DownloadManager.localCoverPathFor(track.id)
+            managerScope.launch(Dispatchers.IO) {
+                val bytes = localCoverPath?.let { runCatching { File(it).readBytes() }.getOrNull() }
+                    ?: fetchArtworkBytes(track.coverUrl)
+                if (bytes != null) {
+                    putCachedArtwork(track.id, bytes)
+                    withContext(Dispatchers.Main) {
+                        if (externalSpeaker != null && _playbackState.value.currentTrack?.id == track.id) {
+                            player?.setMediaItem(buildItem(bytes))
+                            notifyExternalStateObserver(forcePosition = false)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // ==========================================
@@ -1044,6 +1253,28 @@ class PlaybackManager private constructor(private val context: Context) {
     /** Live playback position (the state flow's value can lag behind the ticker). */
     fun livePositionMs(): Long =
         externalSpeaker?.positionMs() ?: player?.currentPosition ?: _playbackState.value.positionMs
+
+    /**
+     * While a Chat Voice Call is active, disables ExoPlayer's exclusive audio focus so music
+     * (e.g. a synchronized Jam) keeps playing underneath the call, gently ducked to [musicVolume].
+     */
+    fun setCallAudioMixMode(active: Boolean, musicVolume: Float = 0.55f) {
+        val exo = player as? ExoPlayer ?: return
+        val attrs = androidx.media3.common.AudioAttributes.Builder()
+            .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+            .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        runCatching {
+            exo.setAudioAttributes(attrs, /* handleAudioFocus = */ !active)
+            exo.volume = if (active) musicVolume.coerceIn(0f, 1f) else 1f
+        }
+    }
+
+    /** Adjusts background music volume relative to voice while on a Chat Voice Call. */
+    fun setCallMusicVolume(volume: Float) {
+        val exo = player as? ExoPlayer ?: return
+        runCatching { exo.volume = volume.coerceIn(0f, 1f) }
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -2197,10 +2428,12 @@ class PlaybackManager private constructor(private val context: Context) {
                 val p = player
                 val speaker = externalSpeaker
                 if (speaker != null) {
-                    // The watch is the speaker: it plays the song. The local player only takes the
-                    // item, paused, so the notification and lock screen show what plays.
+                    // The external speaker (Cast / watch) plays the song. The local player holds the
+                    // item (paused) for artwork/metadata while ExternalAwareForwardingPlayer drives
+                    // live playback state, duration and position into the MediaSession.
                     if (p != null) p.setMediaItem(mediaItem) else ensureServiceStarted()
                     speaker.load(playableTrack, startPositionMs)
+                    notifyExternalStateObserver(forcePosition = true)
                     Log.i(TAG, "Sent to the external speaker: ${playableTrack.title} (from ${startPositionMs}ms)")
                 } else if (p != null) {
                     // Replace the item WITHOUT calling stop(): stop() drops the Media3 media
@@ -2493,6 +2726,15 @@ class PlaybackManager private constructor(private val context: Context) {
     }
 
     private fun prefetchNextTrack() {
+        externalSpeaker?.let { speaker ->
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                speaker.onQueueChanged()
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    externalSpeaker?.onQueueChanged()
+                }
+            }
+        }
         val state = _playbackState.value
         val queue = state.queue
         if (queue.isEmpty() || state.currentIndex !in queue.indices) return

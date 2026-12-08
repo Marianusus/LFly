@@ -79,6 +79,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.sonora.android.R
 import org.sonora.android.api.Track
+import org.sonora.android.chat.ChatJamManager
+import org.sonora.android.ui.chat.MiniPlayerJamBadge
+import org.sonora.android.ui.chat.MiniPlayerJamCornerDot
+import org.sonora.android.ui.chat.MiniPlayerJamGradient
+import org.sonora.android.ui.chat.MiniPlayerJamLine
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 import org.sonora.android.ui.theme.LocalMotionPreferences
 import org.sonora.android.ui.theme.SonoraSurfaceHighlight
@@ -131,6 +136,7 @@ fun MiniPlayer(
 
     val scheme = LocalBackgroundScheme.current
     val chrome = chromeSurface(scheme)
+    val jamSession by ChatJamManager.session.collectAsState()
     val textAnchor = remember { TrackAnchor() }
     val contextMenu = LocalTrackContextMenu.current
 
@@ -175,7 +181,11 @@ fun MiniPlayer(
             .clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = chrome.tint),
         shape = MiniPlayerShape,
-        border = androidx.compose.foundation.BorderStroke(0.5.dp, chrome.border),
+        border = if (jamSession.isActive) {
+            androidx.compose.foundation.BorderStroke(1.2.dp, MiniPlayerJamGradient)
+        } else {
+            androidx.compose.foundation.BorderStroke(0.5.dp, chrome.border)
+        },
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -190,7 +200,10 @@ fun MiniPlayer(
                     modifier = Modifier
                         .fillMaxWidth(fraction = progress)
                         .height(2.dp)
-                        .background(scheme.accent)
+                        .then(
+                            if (jamSession.isActive) Modifier.background(MiniPlayerJamGradient)
+                            else Modifier.background(scheme.accent)
+                        )
                 )
             }
 
@@ -223,6 +236,13 @@ fun MiniPlayer(
                             modifier = Modifier.size(22.dp)
                         )
                     }
+                    if (jamSession.isActive) {
+                        MiniPlayerJamCornerDot(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(2.dp)
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(10.dp))
@@ -253,12 +273,15 @@ fun MiniPlayer(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    // Playing on another LFly or on the watch: say where, as Spotify's green device line does.
+                    // Active Jam or remote playback takes the subtitle line, just like Spotify Jam.
                     val elsewhere = rememberPlayingElsewhere()
-                    if (elsewhere != null) {
-                        PlayingOnLine(elsewhere, isPlaying)
-                    } else {
-                        ArtistLinks(
+                    when {
+                        jamSession.isActive -> MiniPlayerJamLine(
+                            session = jamSession,
+                            onClick = { ChatJamManager.openSheet() }
+                        )
+                        elsewhere != null -> PlayingOnLine(elsewhere, isPlaying)
+                        else -> ArtistLinks(
                             track = track,
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                             color = SonoraTextSecondary
@@ -280,21 +303,29 @@ fun MiniPlayer(
                     label = "favColor"
                 )
 
-                IconButton(
-                    onClick = onFavoriteToggle,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = stringResource(R.string.mini_player_favorite),
-                        tint = favColor,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .graphicsLayer {
-                                scaleX = favScale
-                                scaleY = favScale
-                            }
+                if (jamSession.isActive) {
+                    MiniPlayerJamBadge(
+                        session = jamSession,
+                        onClick = { ChatJamManager.openSheet() },
+                        modifier = Modifier.padding(end = 2.dp)
                     )
+                } else {
+                    IconButton(
+                        onClick = onFavoriteToggle,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = stringResource(R.string.mini_player_favorite),
+                            tint = favColor,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer {
+                                    scaleX = favScale
+                                    scaleY = favScale
+                                }
+                        )
+                    }
                 }
 
                 Box(

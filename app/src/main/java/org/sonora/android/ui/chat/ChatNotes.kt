@@ -2,6 +2,7 @@ package org.sonora.android.ui.chat
 
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -14,10 +15,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -29,17 +30,22 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,8 +56,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -63,22 +71,30 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 import org.sonora.android.R
 import org.sonora.android.api.Track
+import org.sonora.android.chat.ChatFriend
 import org.sonora.android.chat.ChatThread
 import org.sonora.android.chat.FriendNote
+import org.sonora.android.chat.NoteTag
 import org.sonora.android.chat.ProfileStore
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 import org.sonora.android.ui.theme.pressScale
 
-private val SheetBg = Color(0xFF1C1C1E)
-private val SheetField = Color(0xFF2C2C2E)
-private val SheetDim = Color(0xFFB3B3B3)
+private val SheetBg = Color(0xFF1A1A1E)
+private val SheetField = Color(0xFF28282E)
+private val SheetDim = Color(0xFFB3B3BC)
+private val NoteMoodEmojis = listOf("🎧", "🔥", "✨", "☕", "🌙", "🎸", "💀", "❤️")
+private val NoteQuickReplies = listOf("❤️", "😂", "🔥", "😮", "👏")
 
 /** What a friend's bubble in the notes row says: their note, or else the song they play. */
 internal fun noteLine(thread: ChatThread, now: Long): String? {
     val note = thread.noteNow(now)
-    if (note != null) return note.text.ifBlank { note.track?.let { "♪ " + it.title } }
-    return thread.listening?.fresh(now)?.let { "♪ " + it.track.title }
+    if (note != null) return note.text.ifBlank { note.track?.title }
+    return thread.listening?.fresh(now)?.track?.title
 }
+
+/** The song carried by a friend's note or live listening status. */
+internal fun noteTrack(thread: ChatThread, now: Long): Track? =
+    thread.noteNow(now)?.track ?: thread.listening?.fresh(now)?.track
 
 /** When the friend's bubble is from: their note when they left one, else the song. */
 internal fun noteAt(thread: ChatThread, now: Long): Long =
@@ -98,29 +114,47 @@ internal fun NotesRow(
     onNote: (ChatThread) -> Unit,
 ) {
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.padding(top = 6.dp)
+        contentPadding = PaddingValues(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
     ) {
         item(key = "me") {
-            val mine = myNote?.let { it.text.ifBlank { it.track?.let { t -> "♪ " + t.title } } }
+            val myActiveTrack = myNote?.track ?: myTrack
+            val mineText = myNote?.text?.takeIf { it.isNotBlank() }
+                ?: myActiveTrack?.title
+                ?: stringResource(R.string.chat_note_new)
+            val isFaint = myNote == null && myTrack == null
             NoteItem(
-                note = mine ?: myTrack?.let { "♪ " + it.title } ?: stringResource(R.string.chat_note_new),
-                faint = mine == null && myTrack == null,
+                note = mineText,
+                trackCover = myActiveTrack?.artworkUrl,
+                isLive = myNote == null && myTrack != null,
+                taggedMe = false,
+                faint = isFaint,
                 label = stringResource(R.string.chat_note_yours),
-                avatar = { ProfileAvatar(myName, myPhoto, myUid, 64.dp) },
+                avatar = { ProfileAvatar(myName, myPhoto, myUid, 66.dp, ring = myNote != null) },
                 badge = myNote == null,
                 onClick = onMine
             )
         }
         items(notes, key = { it.friend.id }) { thread ->
-            val live = thread.noteNow(now) == null && thread.listening?.live(now) == true
+            val friendNote = thread.noteNow(now)
+            val activeTrack = noteTrack(thread, now)
+            val live = friendNote == null && thread.listening?.live(now) == true
+            val taggedMe = friendNote?.tags(myUid) == true
             NoteItem(
                 note = noteLine(thread, now).orEmpty(),
+                trackCover = activeTrack?.artworkUrl,
+                isLive = live,
+                taggedMe = taggedMe,
                 faint = false,
                 label = thread.friend.name,
                 sub = if (live) stringResource(R.string.chat_time_now) else ago(noteAt(thread, now), now),
-                avatar = { ProfileAvatar(thread.friend.name, thread.friend.photoUrl, thread.friend.id, 64.dp, ring = true) },
+                avatar = {
+                    Box {
+                        ProfileAvatar(thread.friend.name, thread.friend.photoUrl, thread.friend.id, 66.dp, ring = true)
+                        PresenceBadge(thread.presence, now, 18.dp, Modifier.align(Alignment.BottomEnd))
+                    }
+                },
                 onClick = { onNote(thread) }
             )
         }
@@ -130,6 +164,9 @@ internal fun NotesRow(
 @Composable
 private fun NoteItem(
     note: String,
+    trackCover: String?,
+    isLive: Boolean,
+    taggedMe: Boolean,
     faint: Boolean,
     label: String,
     avatar: @Composable () -> Unit,
@@ -139,32 +176,95 @@ private fun NoteItem(
 ) {
     val scheme = LocalBackgroundScheme.current
     val interaction = remember { MutableInteractionSource() }
+    val bubbleBg = when {
+        taggedMe -> ChatPink.copy(alpha = 0.22f)
+        faint -> scheme.onBackground.copy(alpha = 0.06f)
+        else -> scheme.onBackground.copy(alpha = 0.13f)
+    }
+    val bubbleBorder = when {
+        taggedMe -> ChatPink.copy(alpha = 0.7f)
+        faint -> scheme.onBackground.copy(alpha = 0.08f)
+        else -> scheme.onBackground.copy(alpha = 0.16f)
+    }
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .width(84.dp)
+            .width(88.dp)
             .pressScale(interaction)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(vertical = 4.dp)
+            .padding(vertical = 2.dp)
     ) {
-        // The note: a small bubble above the photo, as on Instagram.
+        // Instagram-style floating thought bubble with music cover thumbnail & thought tail dots.
         Box(
-            modifier = Modifier
-                .widthIn(max = 84.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(scheme.onBackground.copy(alpha = if (faint) 0.06f else 0.12f))
-                .padding(horizontal = 8.dp, vertical = 5.dp)
+            contentAlignment = Alignment.BottomCenter,
+            modifier = Modifier.height(46.dp)
         ) {
-            Text(
-                text = note,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
-                color = if (faint) scheme.onBackgroundSecondary else scheme.onBackground,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .widthIn(min = 56.dp, max = 88.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(bubbleBg)
+                        .border(1.dp, bubbleBorder, RoundedCornerShape(15.dp))
+                        .padding(horizontal = 7.dp, vertical = 5.dp)
+                ) {
+                    if (trackCover != null) {
+                        AsyncImage(
+                            model = trackCover,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color.Black.copy(alpha = 0.25f))
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    } else if (isLive) {
+                        Icon(
+                            Icons.Default.GraphicEq,
+                            contentDescription = null,
+                            tint = ChatPink,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                    } else if (taggedMe) {
+                        Text("@", color = ChatPink, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                        Spacer(Modifier.width(2.dp))
+                    }
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            fontWeight = if (faint) FontWeight.Normal else FontWeight.Medium
+                        ),
+                        color = if (faint) scheme.onBackgroundSecondary else scheme.onBackground,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+                // Descending thought-bubble tail dots
+                Box(
+                    modifier = Modifier
+                        .offset(x = (-10).dp, y = (-1).dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (taggedMe) ChatPink.copy(alpha = 0.65f) else scheme.onBackground.copy(alpha = if (faint) 0.08f else 0.18f))
+                )
+                Box(
+                    modifier = Modifier
+                        .offset(x = (-6).dp, y = 0.dp)
+                        .size(4.dp)
+                        .clip(CircleShape)
+                        .background(if (taggedMe) ChatPink.copy(alpha = 0.5f) else scheme.onBackground.copy(alpha = if (faint) 0.06f else 0.14f))
+                )
+            }
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(2.dp))
         Box {
             avatar()
             if (badge) {
@@ -176,18 +276,18 @@ private fun NoteItem(
                         .background(scheme.gradient.last())
                         .padding(2.dp)
                         .clip(CircleShape)
-                        .background(scheme.onBackground),
+                        .background(ChatPink),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null, tint = scheme.gradient.last(), modifier = Modifier.size(14.dp))
+                    Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
                 }
             }
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(5.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = scheme.onBackgroundSecondary,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (taggedMe) FontWeight.Bold else FontWeight.Medium),
+            color = if (taggedMe) ChatPink else scheme.onBackgroundSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -195,7 +295,7 @@ private fun NoteItem(
             Text(
                 text = sub,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = scheme.onBackgroundTertiary,
+                color = if (isLive) ChatPink else scheme.onBackgroundTertiary,
                 maxLines = 1
             )
         }
@@ -203,8 +303,8 @@ private fun NoteItem(
 }
 
 /**
- * A friend's note, opened: who, when, the words, the song (to play), and a field to answer
- * right there, as on Instagram. The answer goes to the conversation, quoting the note.
+ * A friend's note, opened: who (tapping opens profile), when, the words, the song (to play),
+ * quick 1-tap emoji reactions, and a field to answer right there.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -215,12 +315,15 @@ internal fun FriendNoteSheet(
     onPlay: (Track) -> Unit,
     onReply: (text: String, quote: String) -> Unit,
     onOpenChat: () -> Unit,
+    onOpenProfile: () -> Unit = {},
     myUid: String? = null,
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val note = thread.noteNow(now)
     val listening = thread.listening?.fresh(now)
     val track = note?.track ?: listening?.track
+    val isLive = note == null && listening?.live(now) == true
     val at = noteAt(thread, now)
     val quote = when {
         note != null && note.text.isNotBlank() -> stringResource(R.string.chat_note_quote, note.text)
@@ -229,6 +332,7 @@ internal fun FriendNoteSheet(
     }
     var answer by remember { mutableStateOf("") }
     val sent = stringResource(R.string.chat_note_sent)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -245,17 +349,25 @@ internal fun FriendNoteSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp)
         ) {
-            ProfileAvatar(thread.friend.name, thread.friend.photoUrl, thread.friend.id, 64.dp, ring = true)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = thread.friend.name + " · " + if (note == null && listening?.live(now) == true) stringResource(R.string.chat_time_now) else ago(at, now),
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = SheetDim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onOpenProfile)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                ProfileAvatar(thread.friend.name, thread.friend.photoUrl, thread.friend.id, 68.dp, ring = true)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = thread.friend.name + " · " + if (isLive) stringResource(R.string.chat_time_now) else ago(at, now),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = SheetDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             if (note != null && note.text.isNotBlank()) {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(
                     text = note.text,
                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold, lineHeight = 30.sp),
@@ -263,7 +375,8 @@ internal fun FriendNoteSheet(
                     modifier = Modifier
                         .clip(RoundedCornerShape(22.dp))
                         .background(SheetField)
-                        .padding(horizontal = 18.dp, vertical = 12.dp)
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
+                        .padding(horizontal = 20.dp, vertical = 14.dp)
                 )
             }
             if (note != null && note.tagged.isNotEmpty()) {
@@ -283,18 +396,49 @@ internal fun FriendNoteSheet(
             }
             if (listening != null && note == null) {
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    stringResource(if (listening.live(now)) R.string.chat_note_listening_now else R.string.chat_note_listened, thread.friend.name),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = SheetDim
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isLive) {
+                        Icon(Icons.Default.GraphicEq, contentDescription = null, tint = ChatPink, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                    }
+                    Text(
+                        stringResource(if (isLive) R.string.chat_note_listening_now else R.string.chat_note_listened, thread.friend.name),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isLive) ChatPink else SheetDim
+                    )
+                }
             }
             if (track != null) {
-                Spacer(Modifier.height(16.dp))
-                SongRow(track, onPlay = { onPlay(track) })
+                Spacer(Modifier.height(14.dp))
+                SongRow(track, isLive = isLive, onPlay = { onPlay(track) })
             }
-            Spacer(Modifier.height(18.dp))
-            // The answer, right here.
+            Spacer(Modifier.height(16.dp))
+            // Quick 1-tap emoji reactions straight to the conversation quoting the note
+            Row(
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp)
+            ) {
+                NoteQuickReplies.forEach { emoji ->
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(SheetField)
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onReply(emoji, quote)
+                                Toast.makeText(context, sent, Toast.LENGTH_SHORT).show()
+                                onDismiss()
+                            }
+                    ) {
+                        Text(emoji, fontSize = 22.sp)
+                    }
+                }
+            }
+            // Text answer right here
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -354,13 +498,17 @@ internal fun FriendNoteSheet(
 }
 
 @Composable
-private fun SongRow(track: Track, onPlay: () -> Unit) {
+private fun SongRow(track: Track, isLive: Boolean = false, onPlay: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(SheetField)
+            .then(
+                if (isLive) Modifier.border(1.dp, ChatPink.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                else Modifier
+            )
             .clickable(onClick = onPlay)
             .padding(10.dp)
     ) {
@@ -369,19 +517,19 @@ private fun SongRow(track: Track, onPlay: () -> Unit) {
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
-                .size(56.dp)
+                .size(54.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(Color.White.copy(alpha = 0.08f))
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(track.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(track.artist, color = SheetDim, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.artist, color = SheetDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(8.dp))
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.size(44.dp).clip(CircleShape).background(ChatPink)
+            modifier = Modifier.size(42.dp).clip(CircleShape).background(mineBrush())
         ) {
             Icon(Icons.Default.PlayArrow, contentDescription = stringResource(R.string.chat_note_play), tint = Color.White)
         }
@@ -389,8 +537,8 @@ private fun SongRow(track: Track, onPlay: () -> Unit) {
 }
 
 /**
- * Writing this listener's note: a few words in a bubble, the song playing if wanted. It lasts 24
- * hours; an existing one can be changed or deleted.
+ * Writing this listener's note: a few words in a bubble, quick mood emojis, ANY chosen song
+ * (playing now or searched via YouTube Music / favorites), and friend tags. Lasts 24 hours.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -398,16 +546,23 @@ internal fun MyNoteSheet(
     current: FriendNote?,
     playing: Track?,
     onDismiss: () -> Unit,
-    friends: List<org.sonora.android.chat.ChatFriend> = emptyList(),
+    friends: List<ChatFriend> = emptyList(),
 ) {
-    val tagged = remember { androidx.compose.runtime.mutableStateListOf<org.sonora.android.chat.NoteTag>().apply { addAll(current?.tagged.orEmpty()) } }
+    val tagged = remember { mutableStateListOf<NoteTag>().apply { addAll(current?.tagged.orEmpty()) } }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var text by remember { mutableStateOf(current?.text.orEmpty()) }
-    val song = playing ?: current?.track
-    var withSong by remember { mutableStateOf(current?.track != null) }
+    var chosenSong by remember { mutableStateOf<Track?>(current?.track) }
+    var pickingSong by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val failed = stringResource(R.string.chat_note_failed)
+    val remainingHours = remember(current?.at) {
+        current?.let {
+            val leftMs = (FriendNote.LIFE_MS - (System.currentTimeMillis() - it.at)).coerceAtLeast(0L)
+            ((leftMs + 3_599_999L) / 3_600_000L).toInt().coerceAtLeast(1)
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -424,15 +579,25 @@ internal fun MyNoteSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp)
         ) {
-            Text(stringResource(R.string.chat_note_yours), fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            Spacer(Modifier.height(16.dp))
+            Text(stringResource(R.string.chat_note_yours), fontWeight = FontWeight.Bold, fontSize = 19.sp)
+            if (remainingHours != null) {
+                Text(
+                    stringResource(R.string.chat_note_expires_in, remainingHours),
+                    color = ChatPink,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+            Spacer(Modifier.height(14.dp))
             // The bubble itself is the field.
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .widthIn(min = 200.dp)
+                    .widthIn(min = 210.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(SheetField)
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(24.dp))
                     .padding(horizontal = 20.dp, vertical = 16.dp)
             ) {
                 if (text.isEmpty()) {
@@ -444,44 +609,119 @@ internal fun MyNoteSheet(
                     textStyle = TextStyle(color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center),
                     cursorBrush = SolidColor(ChatPink),
                     maxLines = 3,
-                    modifier = Modifier.widthIn(min = 160.dp)
+                    modifier = Modifier.widthIn(min = 170.dp)
                 )
             }
             Text(
                 "${text.length}/${FriendNote.MAX_CHARS}",
-                color = SheetDim,
+                color = if (text.length >= FriendNote.MAX_CHARS - 5) ChatPink else SheetDim,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 6.dp)
             )
-            if (song != null) {
-                Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
+            // Quick mood emoji chips
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 2.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(NoteMoodEmojis) { emoji ->
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(SheetField)
+                            .clickable {
+                                val next = (if (text.isBlank()) emoji else "$text $emoji").take(FriendNote.MAX_CHARS)
+                                text = next
+                            }
+                    ) {
+                        Text(emoji, fontSize = 18.sp)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            // Music section: selected song preview OR quick buttons (Currently playing / Search any song)
+            val attached = chosenSong
+            if (attached != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(SheetField)
-                        .clickable { withSong = !withSong }
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .border(1.dp, ChatPink.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                        .clickable { pickingSong = true }
+                        .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
                 ) {
                     AsyncImage(
-                        model = song.artworkUrl,
+                        model = attached.artworkUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.08f))
                     )
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.chat_note_add_song), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        Text(song.title + " · " + song.artist, color = SheetDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(attached.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(attached.artist, color = SheetDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Switch(
-                        checked = withSong,
-                        onCheckedChange = { withSong = it },
-                        colors = SwitchDefaults.colors(checkedTrackColor = ChatPink, checkedThumbColor = Color.White)
-                    )
+                    IconButton(onClick = { chosenSong = null }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = stringResource(R.string.chat_remove_song), tint = SheetDim, modifier = Modifier.size(18.dp))
+                    }
+                }
+            } else {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (playing != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(SheetField)
+                                .clickable { chosenSong = playing }
+                                .padding(horizontal = 12.dp, vertical = 11.dp)
+                        ) {
+                            Icon(Icons.Default.MusicNote, contentDescription = null, tint = ChatPink, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                playing.title,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(SheetField)
+                            .clickable { pickingSong = true }
+                            .padding(horizontal = 12.dp, vertical = 11.dp)
+                    ) {
+                        Icon(Icons.Default.Search, contentDescription = null, tint = ChatPink, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            stringResource(R.string.chat_note_pick_song),
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
+
             if (friends.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
                 Text(
@@ -491,8 +731,8 @@ internal fun MyNoteSheet(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
-                androidx.compose.foundation.lazy.LazyRow(
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     items(friends.size, key = { friends[it].id }) { i ->
@@ -506,7 +746,7 @@ internal fun MyNoteSheet(
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     if (on) tagged.removeAll { it.uid == uid }
-                                    else if (tagged.size < FriendNote.MAX_TAGS) tagged += org.sonora.android.chat.NoteTag(uid, f.ownName ?: f.name)
+                                    else if (tagged.size < FriendNote.MAX_TAGS) tagged += NoteTag(uid, f.ownName ?: f.name)
                                 }
                                 .padding(vertical = 4.dp)
                         ) {
@@ -539,7 +779,7 @@ internal fun MyNoteSheet(
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(16.dp))
-            val canShare = (text.isNotBlank() || (withSong && song != null)) && !busy
+            val canShare = (text.isNotBlank() || chosenSong != null) && !busy
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -549,7 +789,7 @@ internal fun MyNoteSheet(
                     .clickable(enabled = canShare) {
                         busy = true
                         scope.launch {
-                            ProfileStore.postNote(text, song.takeIf { withSong }, tagged.toList())
+                            ProfileStore.postNote(text, chosenSong, tagged.toList())
                                 .onSuccess { onDismiss() }
                                 .onFailure { Toast.makeText(context, failed, Toast.LENGTH_SHORT).show() }
                             busy = false
@@ -575,5 +815,16 @@ internal fun MyNoteSheet(
                 )
             }
         }
+    }
+
+    if (pickingSong) {
+        ChatSongPickerSheet(
+            currentTrack = playing,
+            onDismiss = { pickingSong = false },
+            onPick = { track ->
+                chosenSong = track
+                pickingSong = false
+            }
+        )
     }
 }
