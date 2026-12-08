@@ -43,6 +43,7 @@ import org.sonora.android.R
 import org.sonora.android.api.DeezerClient
 import org.sonora.android.api.ArtistCredits
 import org.sonora.android.api.AudioQuality
+import org.sonora.android.api.HttpClientProvider
 import org.sonora.android.api.PlaybackSource
 import org.sonora.android.api.StreamResolver
 import org.sonora.android.api.StreamSource
@@ -101,6 +102,7 @@ class PlaybackManager private constructor(private val context: Context) {
         // How many consecutive track failures to ride through (by skipping to the next
         // track) before giving up and stopping playback.
         private const val MAX_TRACK_SKIP = 3
+        private const val ARTWORK_CACHE_MAX_BYTES = 12 * 1024 * 1024
 
         @Volatile
         private var instance: PlaybackManager? = null
@@ -247,8 +249,36 @@ class PlaybackManager private constructor(private val context: Context) {
     private val activePrefetchJobs = ConcurrentHashMap<String, Job>()
     private val prefetchedTrackIds = ConcurrentHashMap.newKeySet<String>()
 
-    // Memory cache for prefetched album artwork bytes
-    private val artworkMemoryCache = ConcurrentHashMap<String, ByteArray>()
+    // Memory cache for prefetched album artwork bytes (bounded to 12 MB LRU)
+    private val artworkMemoryCache = object : LinkedHashMap<String, ByteArray>(32, 0.75f, true) {}
+    private var artworkMemoryCacheBytes = 0
+
+    private val artworkHttpClient: OkHttpClient by lazy {
+        HttpClientProvider.okHttpClient.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun getCachedArtwork(trackId: String): ByteArray? = synchronized(artworkMemoryCache) {
+        artworkMemoryCache[trackId]
+    }
+
+    private fun putCachedArtwork(trackId: String, bytes: ByteArray) {
+        if (bytes.size > ARTWORK_CACHE_MAX_BYTES) return
+        synchronized(artworkMemoryCache) {
+            artworkMemoryCache.put(trackId, bytes)?.let { old ->
+                artworkMemoryCacheBytes -= old.size
+            }
+            artworkMemoryCacheBytes += bytes.size
+            val iter = artworkMemoryCache.entries.iterator()
+            while (artworkMemoryCacheBytes > ARTWORK_CACHE_MAX_BYTES && iter.hasNext()) {
+                val eldest = iter.next()
+                artworkMemoryCacheBytes -= eldest.value.size
+                iter.remove()
+            }
+        }
+    }
 
     // Guard to prevent concurrent autoplay recommendation queries
     private var isFetchingAutoplay = false
@@ -1209,11 +1239,7 @@ class PlaybackManager private constructor(private val context: Context) {
             val request = Request.Builder()
                 .url(url)
                 .build()
-            val client = OkHttpClient.Builder()
-                .connectTimeout(4, TimeUnit.SECONDS)
-                .readTimeout(4, TimeUnit.SECONDS)
-                .build()
-            client.newCall(request).execute().use { response ->
+            artworkHttpClient.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
                     response.body?.bytes()
                 } else null
@@ -1548,14 +1574,19 @@ class PlaybackManager private constructor(private val context: Context) {
     fun addToQueue(track: Track) {
         if (connectEditHandler?.invoke(RemoteEdit.Add(listOf(sanitizeTrack(track)))) == true) return
         val sanitized = sanitizeTrack(track)
-        val wasEmpty = _playbackState.value.queue.isEmpty() || _playbackState.value.currentTrack == null
-        // Append to the END of the user queue, i.e. just before any autoplay/radio tracks.
-        val insertAt = _playbackState.value.userQueueSize
-            .coerceIn(0, _playbackState.value.queue.size)
+        var wasEmpty = false
+        var insertAt = 0
         _playbackState.update { state ->
+            wasEmpty = state.queue.isEmpty() || state.currentTrack == null
+            // Append to the END of the user queue, i.e. just before any autoplay/radio tracks.
+            insertAt = state.userQueueSize.coerceIn(0, state.queue.size)
             val updated = state.queue.toMutableList()
             updated.add(insertAt, sanitized)
-            val newCurrentIndex = if (state.currentIndex == -1 && wasEmpty) 0 else state.currentIndex
+            val newCurrentIndex = when {
+                state.currentIndex == -1 && wasEmpty -> 0
+                !wasEmpty && state.currentIndex >= insertAt -> state.currentIndex + 1
+                else -> state.currentIndex
+            }
             val newCurrentTrack = if (state.currentTrack == null && wasEmpty) sanitized else state.currentTrack
             state.copy(
                 queue = updated,
@@ -1602,13 +1633,18 @@ class PlaybackManager private constructor(private val context: Context) {
         if (tracks.isEmpty()) return
         if (connectEditHandler?.invoke(RemoteEdit.Add(tracks.map { sanitizeTrack(it) })) == true) return
         val sanitized = tracks.map { sanitizeTrack(it) }
-        val wasEmpty = _playbackState.value.queue.isEmpty() || _playbackState.value.currentTrack == null
-        val insertAt = _playbackState.value.userQueueSize
-            .coerceIn(0, _playbackState.value.queue.size)
+        var wasEmpty = false
+        var insertAt = 0
         _playbackState.update { state ->
+            wasEmpty = state.queue.isEmpty() || state.currentTrack == null
+            insertAt = state.userQueueSize.coerceIn(0, state.queue.size)
             val updated = state.queue.toMutableList()
             updated.addAll(insertAt, sanitized)
-            val newCurrentIndex = if (state.currentIndex == -1 && wasEmpty) 0 else state.currentIndex
+            val newCurrentIndex = when {
+                state.currentIndex == -1 && wasEmpty -> 0
+                !wasEmpty && state.currentIndex >= insertAt -> state.currentIndex + sanitized.size
+                else -> state.currentIndex
+            }
             val newCurrentTrack = if (state.currentTrack == null && wasEmpty) sanitized.first() else state.currentTrack
             state.copy(
                 queue = updated,
@@ -1667,13 +1703,15 @@ class PlaybackManager private constructor(private val context: Context) {
             addToQueue(sanitized)
             return
         }
-        val insertAt = (state.currentIndex + 1).coerceIn(0, state.userQueueSize)
+        var insertAt = 0
         _playbackState.update { s ->
+            insertAt = (s.currentIndex + 1).coerceIn(0, s.queue.size)
             val updated = s.queue.toMutableList()
             updated.add(insertAt, sanitized)
+            val newUserQueueSize = maxOf(s.userQueueSize, s.currentIndex + 1) + 1
             s.copy(
                 queue = updated,
-                userQueueSize = s.userQueueSize + 1
+                userQueueSize = newUserQueueSize.coerceAtMost(updated.size)
             )
         }
         if (_playbackState.value.isShuffle) {
@@ -1935,7 +1973,7 @@ class PlaybackManager private constructor(private val context: Context) {
                 val localCoverPath = DownloadManager.localCoverPathFor(track.id)
 
                 // Preload album artwork bytes concurrently with stream resolution for Spotify-like rich notification
-                val cachedArtwork = artworkMemoryCache[track.id]
+                val cachedArtwork = getCachedArtwork(track.id)
                 val artworkDeferred = if (cachedArtwork != null) {
                     CompletableDeferred(cachedArtwork)
                 } else {
@@ -1945,7 +1983,7 @@ class PlaybackManager private constructor(private val context: Context) {
                         } else {
                             null
                         } ?: fetchArtworkBytes(track.coverUrl)
-                        if (bytes != null) artworkMemoryCache[track.id] = bytes
+                        if (bytes != null) putCachedArtwork(track.id, bytes)
                         bytes
                     }
                 }
@@ -2520,7 +2558,7 @@ class PlaybackManager private constructor(private val context: Context) {
                         launch {
                             val bytes = fetchArtworkBytes(url)
                             if (bytes != null) {
-                                artworkMemoryCache[nextTrack.id] = bytes
+                                putCachedArtwork(nextTrack.id, bytes)
                             }
                         }
                     }
@@ -2671,12 +2709,8 @@ class PlaybackManager private constructor(private val context: Context) {
     }
 
     private fun applyRepeatModeToPlayer(mode: RepeatMode) {
-        val p = player ?: return
-        p.repeatMode = when (mode) {
-            RepeatMode.ONE -> Player.REPEAT_MODE_ONE
-            RepeatMode.ALL -> Player.REPEAT_MODE_ALL
-            RepeatMode.OFF -> Player.REPEAT_MODE_OFF
-        }
+        // ExoPlayer holds a single MediaItem; queue repeat and EndOfTrack sleep timer are driven by handleTrackEnded().
+        player?.repeatMode = Player.REPEAT_MODE_OFF
     }
 
     private fun rebuildShuffleList(size: Int, currentIndex: Int) {

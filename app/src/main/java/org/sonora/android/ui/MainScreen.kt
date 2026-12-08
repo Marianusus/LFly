@@ -1749,7 +1749,7 @@ fun MainScreen(
                     onOpenParty = { viewModel.openPartySheet() },
                     onOpenAlbum = { albumId ->
                         viewModel.setPlayerExpanded(false)
-                        viewModel.navigateToAlbum(albumId)
+                        viewModel.openAlbum(albumId)
                     },
                     onRequestTrackMetadata = viewModel::requestTrackMetadata,
                     isPartyActive = partyState.role != PartyRole.IDLE,

@@ -830,6 +830,19 @@ class SonoraViewModel @JvmOverloads constructor(
         loadArtistDetail(cleanId)
     }
 
+    /** Routes an album id from a track (Deezer numeric id or YouTube browse/playlist id) to the right screen. */
+    fun openAlbum(albumId: String, albumTitle: String? = null) {
+        val clean = albumId.removePrefix("dz_").removePrefix("album_").trim()
+        if (clean.isBlank()) return
+        when {
+            clean.startsWith("MPREb_") || clean.startsWith("FEmusic_") ->
+                navigateToYouTubeAlbum(clean, albumTitle)
+            clean.startsWith("OLAK") || clean.startsWith("VL") ->
+                navigateToYouTubePlaylist(clean, albumTitle)
+            else -> navigateToAlbum(clean, albumTitle)
+        }
+    }
+
     fun navigateToAlbum(albumId: String, albumTitle: String? = null) {
         val cleanId = albumId.removePrefix("dz_").removePrefix("album_").trim()
         val dest = ScreenDestination.AlbumDetail(cleanId, albumTitle)

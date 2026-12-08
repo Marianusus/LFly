@@ -22,6 +22,8 @@ service cloud.firestore {
         return d.get('name', '') is string && d.get('name', '').size() <= 60
           && d.get('bio', '') is string && d.get('bio', '').size() <= 150
           && d.get('artists', []) is list && d.get('artists', []).size() <= 10
+          // Friend code belongs in users/{uid}/private/meta, never newly written to the public doc.
+          && (!('code' in d) || (resource != null && d.code == resource.data.get('code', null)))
           // A chosen photo: a small JPEG kept in the profile itself.
           && (!('photoCustom' in d) || (d.photoCustom is string && d.photoCustom.size() <= 120000))
           && name is string
@@ -30,6 +32,11 @@ service cloud.firestore {
       allow get: if signedIn();
       allow create, update: if signedIn() && request.auth.uid == uid && profileOk();
       allow delete: if signedIn() && request.auth.uid == uid;
+
+      // Private account metadata (friend code): only the owner can read or write it.
+      match /private/{doc} {
+        allow read, write: if signedIn() && request.auth.uid == uid;
+      }
 
       // What the listener is playing, their most played songs, their friends list, their note and
       // whether they are online, only when they choose to show them, and only to their friends.
@@ -61,7 +68,9 @@ service cloud.firestore {
     // strangers.
     match /codes/{code} {
       allow get: if signedIn();
-      allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && code.matches('^[A-Z2-9]{4}-[A-Z2-9]{4}$');
       allow delete: if signedIn() && resource.data.uid == request.auth.uid;
     }
 
@@ -75,10 +84,22 @@ service cloud.firestore {
 
     match /chats/{chatId} {
       function members() { return get(/databases/$(db)/documents/chats/$(chatId)).data.members; }
+      function validNewChat() {
+        let m = request.resource.data.members;
+        let me = request.auth.uid;
+        let other = m[0] == me ? m[1] : m[0];
+        let invite = request.resource.data.get('inviteCode', '');
+        return m is list
+          && m.size() == 2
+          && m[0] is string && m[1] is string
+          && m[0] < m[1]
+          && chatId == m[0] + '_' + m[1]
+          && me in m
+          && invite is string && invite.size() > 0
+          && get(/databases/$(db)/documents/codes/$(invite)).data.uid == other;
+      }
       allow read: if signedIn() && request.auth.uid in resource.data.members;
-      allow create: if signedIn()
-        && request.resource.data.members.size() == 2
-        && request.auth.uid in request.resource.data.members;
+      allow create: if signedIn() && validNewChat();
       // Members update the last message, when they read it and when they type.
       allow update: if signedIn() && request.auth.uid in resource.data.members
         && request.resource.data.members == resource.data.members;

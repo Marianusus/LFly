@@ -277,7 +277,7 @@ open class JioSaavnFallbackClient(
      * Parses the JSON payload from jiosaavn-api implementations.
      */
     private fun parseRestSongs(rawJson: String): List<JioSaavnSong> {
-        val cleanJson = rawJson.trim().dropWhile { it != '{' }.takeLastWhile { it != '}' }
+        val cleanJson = rawJson.trim().dropWhile { it != '{' }.dropLastWhile { it != '}' }
         if (cleanJson.isBlank()) return emptyList()
 
         return try {
@@ -401,7 +401,7 @@ open class JioSaavnFallbackClient(
                 val responseResult = HttpClientProvider.getJson(url)
                 responseResult.fold(
                     onSuccess = { rawJson ->
-                        val cleanJson = rawJson.trim().dropWhile { it != '{' }.takeLastWhile { it != '}' }
+                        val cleanJson = rawJson.trim().dropWhile { it != '{' }.dropLastWhile { it != '}' }
                         val responseDto: JioSaavnSearchResponseDto? = gson.fromJson(cleanJson, JioSaavnSearchResponseDto::class.java)
 
                         val songs = responseDto?.results.orEmpty().mapNotNull { dto ->

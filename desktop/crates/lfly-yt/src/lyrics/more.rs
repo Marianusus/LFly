@@ -196,7 +196,8 @@ fn entities(text: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let Some(semi) = rest[..rest.len().min(12)].find(';') else {
+        let bound = rest.floor_char_boundary(rest.len().min(12));
+        let Some(semi) = rest[..bound].find(';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -361,5 +362,11 @@ mod tests {
     fn lrcget_takes_the_first_entry_that_parses() {
         let raw = r#"{"lyrics": [{"nothing": true}, {"syncedLyrics": "[00:01.00]One\n[00:02.00]Two"}]}"#;
         assert!(matches!(lrcget(raw), Some(Sheet::Synced(l)) if l.len() == 2));
+    }
+
+    #[test]
+    fn entities_handles_multibyte_utf8_near_ampersand() {
+        // Multi-byte UTF-8 within 12 bytes of '&' must not panic on a char boundary.
+        assert_eq!(entities("Rock & 123456789è &amp; Roll"), "Rock & 123456789è & Roll");
     }
 }

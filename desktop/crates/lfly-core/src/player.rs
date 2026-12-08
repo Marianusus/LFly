@@ -779,10 +779,17 @@ impl LocalPlayer {
                 // The preloaded song is playing now, with no gap.
                 {
                     let mut now = self.now.lock().unwrap();
+                    let matched_id = now.next_source.as_ref().filter(|(_, s)| s.key() == key).map(|(id, _)| id.clone());
+                    let matches_track = |t: &TrackRef| {
+                        matched_id.as_deref() == Some(t.id.as_str())
+                            || t.id == key
+                            || cache_key(t) == key
+                            || self.sink.downloaded(&t.id).is_some_and(|p| p.to_string_lossy() == key)
+                    };
                     let index = now
                         .preloaded
-                        .filter(|i| now.queue.tracks.get(*i as usize).map(|t| t.id == key).unwrap_or(false))
-                        .or_else(|| now.queue.tracks.iter().position(|t| t.id == key).map(|i| i as i32));
+                        .filter(|i| now.queue.tracks.get(*i as usize).is_some_and(&matches_track))
+                        .or_else(|| now.queue.tracks.iter().position(&matches_track).map(|i| i as i32));
                     if let Some(i) = index {
                         now.queue.index = i;
                     }

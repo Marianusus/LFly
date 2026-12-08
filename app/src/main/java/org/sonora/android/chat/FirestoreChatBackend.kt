@@ -103,14 +103,22 @@ class FirestoreChatBackend(
      */
     private suspend fun ensureProfile() {
         val userRef = db.collection("users").document(me.uid)
+        val privateMetaRef = userRef.collection("private").document("meta")
         val doc = userRef.get().await()
-        val existing = doc.getString("code")
+        val privateDoc = runCatching { privateMetaRef.get().await() }.getOrNull()
+        val existingPrivate = privateDoc?.getString("code")
+        val legacyPublic = doc.getString("code")
+        val existing = existingPrivate?.takeIf { it.isNotBlank() } ?: legacyPublic?.takeIf { it.isNotBlank() }
         val base = buildMap<String, Any?> {
             put("photo", me.photoUrl)
-            if (doc.getString("name").isNullOrBlank()) put("name", me.name)
+            if (doc.getString("name").isNullOrBlank()) put("name", me.name.take(60))
+            if (legacyPublic != null) put("code", FieldValue.delete())
         }
         if (!existing.isNullOrBlank()) {
             _myCode.value = existing
+            if (existingPrivate.isNullOrBlank()) {
+                privateMetaRef.set(mapOf("code" to existing), SetOptions.merge()).await()
+            }
             userRef.set(base, SetOptions.merge()).await()
             return
         }
@@ -121,7 +129,8 @@ class FirestoreChatBackend(
             val taken = runCatching { codeRef.get().await().exists() }.getOrDefault(true)
             if (!taken) {
                 codeRef.set(mapOf("uid" to me.uid)).await()
-                userRef.set(base + ("code" to code), SetOptions.merge()).await()
+                privateMetaRef.set(mapOf("code" to code), SetOptions.merge()).await()
+                userRef.set(base, SetOptions.merge()).await()
                 _myCode.value = code
                 return
             }
@@ -159,7 +168,8 @@ class FirestoreChatBackend(
             ref.set(
                 mapOf(
                     "members" to listOf(me.uid, uid).sorted(),
-                    "names" to mapOf(me.uid to me.name, uid to name.trim()),
+                    "names" to mapOf(me.uid to me.name.take(60), uid to name.trim().take(40)),
+                    "inviteCode" to normalized,
                     "createdAt" to FieldValue.serverTimestamp(),
                 )
             ).await()

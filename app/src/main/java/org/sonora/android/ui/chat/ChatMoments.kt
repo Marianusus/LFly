@@ -418,13 +418,15 @@ internal fun MomentViewer(
         return
     }
     val pager = rememberPagerState(initialPage = start.coerceIn(0, moments.size - 1)) { moments.size }
+    val safePage = pager.currentPage.coerceIn(0, moments.lastIndex)
+    val latestCount by androidx.compose.runtime.rememberUpdatedState(moments.size)
     val scope = rememberCoroutineScope()
     val now = rememberNow()
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         FullScreenDialogWindow()
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
-                val m = moments[page]
+                val m = moments.getOrNull(page) ?: return@HorizontalPager
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -432,7 +434,7 @@ internal fun MomentViewer(
                             detectTapGestures { offset ->
                                 scope.launch {
                                     if (offset.x > size.width / 3f) {
-                                        if (page < moments.size - 1) pager.animateScrollToPage(page + 1) else onClose()
+                                        if (page < latestCount - 1) pager.animateScrollToPage(page + 1) else onClose()
                                     } else if (page > 0) pager.animateScrollToPage(page - 1)
                                 }
                             }
@@ -474,7 +476,7 @@ internal fun MomentViewer(
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                     moments.indices.forEach { i ->
-                        val fill by animateFloatAsState(if (i <= pager.currentPage) 1f else 0.35f, tween(250), label = "bar")
+                        val fill by animateFloatAsState(if (i <= safePage) 1f else 0.35f, tween(250), label = "bar")
                         Box(
                             Modifier
                                 .weight(1f)
@@ -490,12 +492,12 @@ internal fun MomentViewer(
                     Spacer(Modifier.width(10.dp))
                     Text(ownerName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Spacer(Modifier.width(8.dp))
-                    Text(ago(moments[pager.currentPage].at, now), color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp)
+                    Text(ago(moments[safePage].at, now), color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp)
                     Spacer(Modifier.weight(1f))
                     if (own) {
                         IconButton(onClick = {
-                            val id = moments[pager.currentPage].id
-                            ProfileStore.deleteMoment(id)
+                            val current = moments.getOrNull(pager.currentPage.coerceIn(0, moments.lastIndex)) ?: return@IconButton
+                            ProfileStore.deleteMoment(current.id)
                             if (moments.size <= 1) onClose()
                         }) { Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.moment_delete), tint = Color.White) }
                     }

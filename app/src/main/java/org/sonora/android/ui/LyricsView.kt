@@ -617,27 +617,34 @@ private fun LyricsFooter(
             .padding(horizontal = 20.dp, vertical = 6.dp)
     ) {
         // Thin custom seek bar with a draggable thumb dot (matches the reference design)
+        val latestDurationMs by androidx.compose.runtime.rememberUpdatedState(durationMs)
+        val latestSeekTo by androidx.compose.runtime.rememberUpdatedState(onSeekTo)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(24.dp)
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
+                        if (size.width <= 0 || latestDurationMs <= 0L) return@detectTapGestures
                         val fraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        onSeekTo((fraction * durationMs).toLong())
+                        latestSeekTo((fraction * latestDurationMs).toLong())
                     }
                 }
                 .pointerInput(Unit) {
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
+                            if (size.width <= 0) return@detectHorizontalDragGestures
                             dragFraction = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
                         },
                         onDragEnd = {
-                            if (dragFraction >= 0f) onSeekTo((dragFraction * durationMs).toLong())
+                            if (dragFraction >= 0f && latestDurationMs > 0L) {
+                                latestSeekTo((dragFraction * latestDurationMs).toLong())
+                            }
                             dragFraction = -1f
                         },
                         onDragCancel = { dragFraction = -1f },
                         onHorizontalDrag = { change, _ ->
+                            if (size.width <= 0) return@detectHorizontalDragGestures
                             dragFraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
                         }
                     )

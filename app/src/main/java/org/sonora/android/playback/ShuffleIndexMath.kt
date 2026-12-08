@@ -97,7 +97,8 @@ internal object ShuffleIndexMath {
         toExclusive: Int
     ): Int {
         if (from >= toExclusive) return pointer
-        val removedBeforePointer = indices.count { it in from until toExclusive && it < pointer }
+        val safePointer = pointer.coerceIn(0, indices.size)
+        val removedBeforePointer = (0 until safePointer).count { pos -> indices[pos] in from until toExclusive }
         var write = 0
         for (read in indices.indices) {
             val index = indices[read]

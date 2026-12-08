@@ -222,7 +222,7 @@ fn escape(key: &str) -> String {
         }
     }
     if out.is_empty() {
-        out.push('.');
+        out.push_str(".empty");
     }
     out
 }
@@ -252,6 +252,8 @@ mod tests {
 
     #[test]
     fn keys_round_trip() {
+        assert_ne!(escape(""), ".");
+        assert_ne!(escape(""), "..");
         for key in ["abc", "yt:dQw4w9WgXcQ", "a/b c.é", ""] {
             if key.is_empty() {
                 continue;

@@ -25,7 +25,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -481,7 +483,7 @@ fun SearchScreen(
                                             item(span = { GridItemSpan(maxLineSpan) }) {
                                                 SectionHeader(title = stringResource(R.string.search_category_albums))
                                             }
-                                            items(ytAlbumResults, key = { it.detailId ?: it.title }) { album ->
+                                            gridItemsIndexed(ytAlbumResults, key = { idx, album -> "${album.detailId ?: album.title}#$idx" }) { _, album ->
                                                 YouTubeAlbumCard(
                                                     album = album,
                                                     onClick = { onYouTubeAlbumClick(album) },
@@ -505,7 +507,7 @@ fun SearchScreen(
                                             verticalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
                                             item { SectionHeader(title = stringResource(R.string.search_category_playlists)) }
-                                            items(ytPlaylistResults, key = { it.detailId ?: it.title }) { playlist ->
+                                            itemsIndexed(ytPlaylistResults, key = { idx, playlist -> "${playlist.detailId ?: playlist.title}#$idx" }) { _, playlist ->
                                                 YouTubePlaylistRow(
                                                     playlist = playlist,
                                                     onClick = { onYouTubePlaylistClick(playlist) }
@@ -1149,7 +1151,7 @@ private fun SearchAllContent(
                         contentPadding = PaddingValues(horizontal = Spacing.gutter),
                         horizontalArrangement = Arrangement.spacedBy(Spacing.md)
                     ) {
-                        items(ytAlbums, key = { it.detailId ?: it.title }) { album ->
+                        itemsIndexed(ytAlbums, key = { idx, album -> "${album.detailId ?: album.title}#$idx" }) { _, album ->
                             YouTubeAlbumCard(
                                 album = album,
                                 onClick = { onYouTubeAlbumClick(album) },
@@ -1171,7 +1173,7 @@ private fun SearchAllContent(
                         contentPadding = PaddingValues(horizontal = Spacing.gutter),
                         horizontalArrangement = Arrangement.spacedBy(Spacing.md)
                     ) {
-                        items(ytPlaylists, key = { it.detailId ?: it.title }) { playlist ->
+                        itemsIndexed(ytPlaylists, key = { idx, playlist -> "${playlist.detailId ?: playlist.title}#$idx" }) { _, playlist ->
                             YouTubePlaylistCard(
                                 playlist = playlist,
                                 onClick = { onYouTubePlaylistClick(playlist) },

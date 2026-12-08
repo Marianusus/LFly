@@ -420,10 +420,18 @@ fn screen_pipe(src: &ScreenSource, zone: Zone) -> Result<FramePipe, String> {
         "fdsink".into(),
         "fd=1".into(),
     ]);
-    // SAFETY: only dup2 between fork and exec; the portal's remote becomes fd 3 of the child.
+    // SAFETY: only dup2/fcntl between fork and exec; the portal's remote becomes fd 3 of the child.
     unsafe {
         cmd.pre_exec(move || {
-            if libc::dup2(fd, 3) < 0 {
+            if fd == 3 {
+                let flags = libc::fcntl(3, libc::F_GETFD);
+                if flags < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            } else if libc::dup2(fd, 3) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())

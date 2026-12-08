@@ -380,11 +380,15 @@ private fun ClockText(modifier: Modifier = Modifier) {
     BoxWithConstraints(modifier = modifier) {
         val fitted = remember(measurer, constraints) {
             val full = measurer.measure(CLOCK_WIDEST_TEXT, ClockStyle, maxLines = 1, softWrap = false).size
-            val scale = minOf(
-                1f,
-                constraints.maxWidth.toFloat() / full.width,
-                constraints.maxHeight.toFloat() / full.height
-            )
+            val scale = if (full.width > 0 && full.height > 0 && constraints.maxWidth > 0 && constraints.maxHeight > 0) {
+                minOf(
+                    1f,
+                    constraints.maxWidth.toFloat() / full.width,
+                    constraints.maxHeight.toFloat() / full.height
+                ).coerceIn(0.15f, 1f)
+            } else {
+                1f
+            }
             ClockStyle.copy(fontSize = ClockStyle.fontSize * scale)
         }
         Text(text = time, style = fitted, maxLines = 1, softWrap = false)
@@ -473,7 +477,7 @@ private fun AmbientLine(
     reduceMotion: Boolean,
     small: Boolean = false
 ) {
-    val line = lines[index]
+    val line = lines.getOrNull(index) ?: return
     val nextStart = lines.getOrNull(index + 1)?.timeMs
     if (line.text.isBlank()) {
         SpicyInterlude(line.timeMs, nextStart ?: (line.timeMs + 4_000L), positionMs, active = state == SpicyState.Active, reduceMotion = reduceMotion)

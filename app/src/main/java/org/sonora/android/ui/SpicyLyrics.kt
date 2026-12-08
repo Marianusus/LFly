@@ -361,15 +361,21 @@ internal fun Modifier.spicyFadeEdges(edge: Dp = 64.dp): Modifier = this
     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .drawWithContent {
         drawContent()
-        val e = edge.toPx().coerceAtMost(size.height / 3f)
-        val inner = 16.dp.toPx()
+        val h = size.height
+        if (h <= 0f) return@drawWithContent
+        val inner = 16.dp.toPx().coerceIn(0f, h * 0.25f)
+        val e = edge.toPx().coerceIn(0f, (h * 0.5f - inner).coerceAtLeast(0f))
+        val s1 = (inner / h).coerceIn(0f, 0.5f)
+        val s2 = ((inner + e) / h).coerceIn(s1, 0.5f)
+        val s3 = (1f - s2).coerceIn(s2, 1f)
+        val s4 = (1f - s1).coerceIn(s3, 1f)
         drawRect(
             brush = Brush.verticalGradient(
                 0f to Color.Transparent,
-                (inner / size.height) to Color.Transparent,
-                ((inner + e) / size.height) to Color.Black,
-                (1f - (inner + e) / size.height) to Color.Black,
-                (1f - inner / size.height) to Color.Transparent,
+                s1 to Color.Transparent,
+                s2 to Color.Black,
+                s3 to Color.Black,
+                s4 to Color.Transparent,
                 1f to Color.Transparent,
             ),
             blendMode = BlendMode.DstIn,

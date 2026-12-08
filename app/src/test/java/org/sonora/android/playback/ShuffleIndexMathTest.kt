@@ -140,4 +140,15 @@ class ShuffleIndexMathTest {
         assertEquals((0..4).toSet(), indices.toSet())
         assertEquals(listOf(0, 2, 1), indices.filter { it < 3 })
     }
+
+    @Test
+    fun `removing a range counts entries before pointer by shuffle position not queue index`() {
+        val indices = order(5, 2, 0, 1, 3, 4)
+        val pointer = 3 // points at queue index 1
+        val newPointer = ShuffleIndexMath.onRemoveRange(indices, pointer = pointer, from = 2, toExclusive = 6)
+
+        assertEquals(listOf(0, 1), indices)
+        assertEquals(1, newPointer)
+        assertEquals(1, indices[newPointer])
+    }
 }

@@ -59,6 +59,7 @@ object ChatNotifier {
         appContext = app
         job?.cancel()
         notified.clear()
+        notifiedTags.clear()
         // Messages already there when the chat starts were seen, or are in the inbox: not news.
         val startedAt = System.currentTimeMillis()
         job = scope.launch {
@@ -74,7 +75,9 @@ object ChatNotifier {
     fun stop(context: Context) {
         job?.cancel()
         job = null
-        NotificationManagerCompat.from(context).cancelAll()
+        val manager = NotificationManagerCompat.from(context)
+        notified.keys.forEach { id -> manager.cancel(TAG, id.hashCode()) }
+        notifiedTags.keys.forEach { id -> manager.cancel(TAG + "-note", id.hashCode()) }
         notified.clear()
         notifiedTags.clear()
     }

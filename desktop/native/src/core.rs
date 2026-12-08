@@ -136,7 +136,7 @@ impl Core {
             Arc::new(NativeHost(tx, dj_slot.clone())),
             runtime().handle().clone(),
             yt.clone(),
-            "lfly-native".into(),
+            lfly_core::identity::me().id,
             cache,
         )
         .map_err(|e| anyhow::anyhow!("{e}"))?;

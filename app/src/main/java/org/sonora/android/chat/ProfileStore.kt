@@ -117,6 +117,8 @@ object ProfileStore {
     private var scope: CoroutineScope? = null
     private var uid: String? = null
     private var meListener: ListenerRegistration? = null
+    private var privateMetaListener: ListenerRegistration? = null
+    private var myPrivateCode: String = ""
     private var lastCardAt = 0L
 
     private val _me = MutableStateFlow<LFlyProfile?>(null)
@@ -150,8 +152,22 @@ object ProfileStore {
         val s = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         scope = s
         meListener = db.collection("users").document(uid).addSnapshotListener { doc, _ ->
-            if (doc != null && doc.exists()) _me.value = toProfile(doc)
+            if (doc != null && doc.exists()) {
+                val profile = toProfile(doc)
+                _me.value = if (myPrivateCode.isNotBlank()) profile.copy(code = myPrivateCode) else profile
+            }
         }
+        privateMetaListener = db.collection("users").document(uid)
+            .collection("private").document("meta")
+            .addSnapshotListener { doc, _ ->
+                val code = doc?.getString("code").orEmpty()
+                if (code.isNotBlank()) {
+                    myPrivateCode = code
+                    _me.value?.let { current ->
+                        if (current.code != code) _me.value = current.copy(code = code)
+                    }
+                }
+            }
         s.launch { shareWhileOn(app, uid, backend) }
         s.launch { shareFriendsWhileOn(uid, backend) }
         s.launch { sharePresence(app, uid) }
@@ -160,6 +176,9 @@ object ProfileStore {
     fun stop() {
         meListener?.remove()
         meListener = null
+        privateMetaListener?.remove()
+        privateMetaListener = null
+        myPrivateCode = ""
         scope?.cancel()
         scope = null
         uid = null

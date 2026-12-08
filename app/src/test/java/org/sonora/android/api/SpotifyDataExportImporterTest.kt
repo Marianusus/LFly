@@ -99,6 +99,28 @@ class SpotifyDataExportImporterTest {
         assertTrue(collections.isEmpty())
     }
 
+    @Test
+    fun skipsNullTrackItemsWithoutDroppingPlaylist() = runBlocking {
+        val json = """
+            {
+              "playlists": [
+                {
+                  "name": "Mixed",
+                  "items": [
+                    { "track": null, "episode": { "episodeName": "Podcast" } },
+                    { "track": { "trackName": "Alive", "artistName": "Pearl Jam", "trackUri": "spotify:track:alive1" } }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val collections = importer.parseCollections(json.byteInputStream())
+        assertEquals(1, collections.size)
+        assertEquals("Mixed", collections[0].name)
+        assertEquals(1, collections[0].tracks.size)
+        assertEquals("Alive", collections[0].tracks[0].title)
+    }
+
     private fun buildZip(vararg entries: Pair<String, String>): ByteArray {
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zip ->
