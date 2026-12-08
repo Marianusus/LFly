@@ -55,6 +55,7 @@ import org.sonora.android.api.YouTubePlaylistImporter
 import org.sonora.android.api.JioSaavnFallbackClient
 import org.sonora.android.api.SpotifyPlaylistImporter
 import org.sonora.android.api.LrclibClient
+import org.sonora.android.api.LyricLine
 import org.sonora.android.api.Lyrics
 import org.sonora.android.api.CountryTopTrack
 import org.sonora.android.api.EuropeChartsClient
@@ -66,6 +67,7 @@ import org.sonora.android.api.TrackMetadata
 import org.sonora.android.api.TrackSourcePreferences
 import org.sonora.android.api.PlaybackSource
 import org.sonora.android.api.TranslationManager
+import org.sonora.android.api.TranslationStatus
 import org.sonora.android.api.YouTubeAlbum
 import org.sonora.android.api.YouTubeAlbumDetail
 import org.sonora.android.api.YouTubeArtist
@@ -280,6 +282,8 @@ class SonoraViewModel @JvmOverloads constructor(
     val liquidGlass: StateFlow<Boolean> = musicRepository.liquidGlass
     val translateLyrics: StateFlow<Boolean> = musicRepository.translateLyrics
     val translationTargetLang: StateFlow<String> = musicRepository.translationTargetLang
+    private val _lyricsTranslationStatus = MutableStateFlow(TranslationStatus.IDLE)
+    val lyricsTranslationStatus: StateFlow<TranslationStatus> = _lyricsTranslationStatus.asStateFlow()
     val lyricsHighlightMode: StateFlow<HighlightMode> = musicRepository.lyricsHighlightMode
     val lyricsProviderMusixmatch: StateFlow<Boolean> = musicRepository.lyricsProviderMusixmatch
     val lyricsProviderLrclib: StateFlow<Boolean> = musicRepository.lyricsProviderLrclib
@@ -1846,6 +1850,8 @@ class SonoraViewModel @JvmOverloads constructor(
         respectPerTrackOverride: Boolean = true,
     ) {
         lyricsJob?.cancel()
+        translationJob?.cancel()
+        _lyricsTranslationStatus.value = TranslationStatus.IDLE
         lyricsJob = viewModelScope.launch {
             _isLoadingLyrics.value = true
             val canonical = DownloadManager.canonicalTrackFor(track) ?: track
@@ -2087,23 +2093,49 @@ class SonoraViewModel @JvmOverloads constructor(
         musicRepository.setLyricsProviderLrclib(enabled)
 
     private fun translateActiveLyrics() {
-        if (!musicRepository.translateLyrics.value) return
+        if (!musicRepository.translateLyrics.value) {
+            _lyricsTranslationStatus.value = TranslationStatus.IDLE
+            return
+        }
         val base = _lyrics.value ?: return
-        if (base.lines.isEmpty()) return
+        val hasSynced = base.lines.isNotEmpty()
+        val hasPlain = !base.plainLyrics.isNullOrBlank()
+        if (!hasSynced && !hasPlain) return
         translationJob?.cancel()
         translationJob = viewModelScope.launch(Dispatchers.Default) {
+            _lyricsTranslationStatus.value = TranslationStatus.TRANSLATING
             val target = musicRepository.translationTargetLang.value
-            val originals = base.lines.map { if (it.translation != null) it.copy(translation = null) else it }
-            val translated = translationManager.translateLines(base.id, originals, target)
-            _lyrics.value = base.copy(lines = translated)
+            if (hasSynced) {
+                val originals = base.lines.map { if (it.translation != null) it.copy(translation = null) else it }
+                val outcome = translationManager.translateLinesWithStatus(base.id, originals, target)
+                if (_lyrics.value?.id == base.id) {
+                    _lyrics.value = base.copy(lines = outcome.lines)
+                    _lyricsTranslationStatus.value = outcome.status
+                }
+            } else {
+                val plainLines = base.plainLyrics!!.lines().map { LyricLine(timeMs = 0L, text = it) }
+                val outcome = translationManager.translateLinesWithStatus("${base.id}|plain", plainLines, target)
+                if (_lyrics.value?.id == base.id) {
+                    _lyrics.value = base.copy(
+                        translatedPlainLines = if (outcome.status == TranslationStatus.TRANSLATED) outcome.lines else null
+                    )
+                    _lyricsTranslationStatus.value = outcome.status
+                }
+            }
         }
     }
 
     private fun clearTranslations() {
         translationJob?.cancel()
+        _lyricsTranslationStatus.value = TranslationStatus.IDLE
         val current = _lyrics.value ?: return
-        if (current.lines.none { it.translation != null }) return
-        _lyrics.value = current.copy(lines = current.lines.map { it.copy(translation = null) })
+        val hadSynced = current.lines.any { it.translation != null }
+        val hadPlain = current.translatedPlainLines != null
+        if (!hadSynced && !hadPlain) return
+        _lyrics.value = current.copy(
+            lines = if (hadSynced) current.lines.map { it.copy(translation = null) } else current.lines,
+            translatedPlainLines = null
+        )
     }
 
     // ==========================================

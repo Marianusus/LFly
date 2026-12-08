@@ -15,6 +15,9 @@
     <string name="lyrics_translate_on">Tradu: ON</string>
     <string name="lyrics_translate_off">Tradu: OFF</string>
     <string name="lyrics_language_format">Limbă: %1$s</string>
+    <string name="lyrics_translating">Se traduc versurile...</string>
+    <string name="lyrics_translation_failed">Traducere indisponibilă (verifică conexiunea)</string>
+    <string name="lyrics_translation_same_lang">Versurile sunt deja în %1$s</string>
     <string name="lyrics_highlight_auto">Evidențiere: Auto</string>
     <string name="lyrics_highlight_word">Evidențiere: Cuvinte</string>
     <string name="lyrics_highlight_line">Evidențiere: Rânduri</string>

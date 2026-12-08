@@ -441,6 +441,7 @@ fun MainScreen(
     }
     val translateLyrics by viewModel.translateLyrics.collectAsState()
     val translationTargetLang by viewModel.translationTargetLang.collectAsState()
+    val lyricsTranslationStatus by viewModel.lyricsTranslationStatus.collectAsState()
     val lyricsHighlightMode by viewModel.lyricsHighlightMode.collectAsState()
     val lyricsProviderMusixmatch by viewModel.lyricsProviderMusixmatch.collectAsState()
     val lyricsProviderLrclib by viewModel.lyricsProviderLrclib.collectAsState()
@@ -1792,6 +1793,7 @@ fun MainScreen(
                         track.id !in trackMetadata,
                     translateLyrics = translateLyrics,
                     targetLang = translationTargetLang,
+                    lyricsTranslationStatus = lyricsTranslationStatus,
                     highlightMode = lyricsHighlightMode,
                     onToggleTranslate = { enabled -> viewModel.setTranslateLyrics(enabled) },
                     onTargetLangChange = { code -> viewModel.setTranslationTargetLang(code) },

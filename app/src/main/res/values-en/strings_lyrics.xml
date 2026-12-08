@@ -15,6 +15,9 @@
     <string name="lyrics_translate_on">Translate: ON</string>
     <string name="lyrics_translate_off">Translate: OFF</string>
     <string name="lyrics_language_format">Language: %1$s</string>
+    <string name="lyrics_translating">Translating lyrics...</string>
+    <string name="lyrics_translation_failed">Translation unavailable (check connection)</string>
+    <string name="lyrics_translation_same_lang">Lyrics already in %1$s</string>
     <string name="lyrics_highlight_auto">Highlight: Auto</string>
     <string name="lyrics_highlight_word">Highlight: Words</string>
     <string name="lyrics_highlight_line">Highlight: Lines</string>

@@ -106,6 +106,7 @@ import org.sonora.android.api.WordTiming
 import org.sonora.android.api.Lyrics
 import org.sonora.android.api.LyricsTiming
 import org.sonora.android.api.Track
+import org.sonora.android.api.TranslationStatus
 import org.sonora.android.api.lyrics.sources.LyricsProviderState
 import org.sonora.android.api.lyrics.sources.LyricsSource
 import org.sonora.android.api.activeLineIndex
@@ -134,6 +135,7 @@ fun LyricsView(
     playbackState: PlaybackState,
     translateLyrics: Boolean,
     targetLang: String,
+    translationStatus: TranslationStatus = TranslationStatus.IDLE,
     highlightMode: HighlightMode,
     onToggleTranslate: (Boolean) -> Unit,
     onTargetLangChange: (String) -> Unit,
@@ -295,6 +297,57 @@ fun LyricsView(
                 }
             }
 
+            // Translation status indicator (translating / same language / failed)
+            val showTranslationPill = translateLyrics && lyrics != null && !isLoading && (
+                translationStatus == TranslationStatus.TRANSLATING ||
+                    translationStatus == TranslationStatus.FAILED ||
+                    translationStatus == TranslationStatus.SAME_LANGUAGE
+            )
+            AnimatedVisibility(
+                visible = showTranslationPill,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (translationStatus == TranslationStatus.TRANSLATING) {
+                            CircularProgressIndicator(
+                                color = SonoraEmerald,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                        val statusText = when (translationStatus) {
+                            TranslationStatus.TRANSLATING -> stringResource(R.string.lyrics_translating)
+                            TranslationStatus.FAILED -> stringResource(R.string.lyrics_translation_failed)
+                            TranslationStatus.SAME_LANGUAGE -> stringResource(
+                                R.string.lyrics_translation_same_lang,
+                                translationLanguageLabel(targetLang),
+                            )
+                            else -> ""
+                        }
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.88f),
+                        )
+                    }
+                }
+            }
+
             // ── Body ───────────────────────────────────────────────────────────────────────────
             Box(modifier = Modifier.weight(1f)) {
                 when {
@@ -363,21 +416,65 @@ fun LyricsView(
                     }
 
                     else -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 20.dp)
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            Text(
-                                text = lyrics.plainLyrics ?: "",
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    color = Color.White,
-                                    lineHeight = 34.sp,
-                                    fontSize = 22.sp,
-                                    fontWeight = FontWeight.Medium
+                        val plainTranslated = lyrics.translatedPlainLines
+                        if (!plainTranslated.isNullOrEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 20.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                plainTranslated.forEach { line ->
+                                    if (line.text.isBlank()) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                    } else {
+                                        Column {
+                                            Text(
+                                                text = line.text,
+                                                style = MaterialTheme.typography.bodyLarge.copy(
+                                                    color = Color.White,
+                                                    lineHeight = 30.sp,
+                                                    fontSize = 21.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            )
+                                            val tr = line.translation?.takeIf { it.isNotBlank() }
+                                            if (tr != null) {
+                                                Text(
+                                                    text = tr,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontWeight = FontWeight.Normal,
+                                                        fontSize = 15.sp,
+                                                        lineHeight = 22.sp
+                                                    ),
+                                                    color = Color.White.copy(alpha = 0.65f),
+                                                    modifier = Modifier.padding(top = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(24.dp))
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 20.dp)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                Text(
+                                    text = lyrics.plainLyrics ?: "",
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        color = Color.White,
+                                        lineHeight = 34.sp,
+                                        fontSize = 22.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }

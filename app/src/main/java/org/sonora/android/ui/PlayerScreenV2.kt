@@ -141,6 +141,7 @@ import org.sonora.android.api.lyrics.sources.LyricsProviderState
 import org.sonora.android.api.lyrics.sources.LyricsSource
 import org.sonora.android.api.Track
 import org.sonora.android.api.TrackMetadata
+import org.sonora.android.api.TranslationStatus
 import org.sonora.android.api.activeLineIndex
 import org.sonora.android.playback.DownloadProgress
 import org.sonora.android.playback.DownloadStatus
@@ -211,6 +212,7 @@ fun PlayerScreenV2(
     metadataLoading: Boolean = false,
     translateLyrics: Boolean = false,
     targetLang: String = "it",
+    lyricsTranslationStatus: TranslationStatus = TranslationStatus.IDLE,
     highlightMode: HighlightMode = HighlightMode.AUTO,
     onToggleTranslate: (Boolean) -> Unit = {},
     onTargetLangChange: (String) -> Unit = {},
@@ -619,6 +621,7 @@ fun PlayerScreenV2(
                 playbackState = playbackState,
                 translateLyrics = translateLyrics,
                 targetLang = targetLang,
+                translationStatus = lyricsTranslationStatus,
                 highlightMode = highlightMode,
                 onToggleTranslate = onToggleTranslate,
                 onTargetLangChange = onTargetLangChange,
