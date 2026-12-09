@@ -4608,6 +4608,7 @@ version = "0.1.2"
 dependencies = [
  "serde_json",
  "tao",
+ "webkit2gtk",
  "wry",
 ]
 

@@ -233,6 +233,14 @@ impl Core {
         runtime().spawn(async move { lfly_core::pages::lyrics(&self.yt, track).await }).await.map_err(|e| e.to_string())?
     }
 
+    /// Lyrics of [track] strictly from one provider id (for the live source picker).
+    pub async fn lyrics_from_source(self: Arc<Self>, track: Track, source_id: String) -> Result<Option<lfly_core::pages::Lyrics>, String> {
+        runtime()
+            .spawn(async move { lfly_core::pages::lyrics_from_source(&self.yt, track, source_id).await })
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
     /// Thumbs up (or nothing) on YouTube Music for a liked song; nothing when signed out.
     pub fn rate(self: &Arc<Self>, id: String, liked: Option<bool>) {
         let me = self.clone();

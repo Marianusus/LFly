@@ -61,3 +61,40 @@ pub fn banner(bytes: &[u8], aspect: f32) -> Option<Arc<Image>> {
     out.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
     Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)))
 }
+
+/// Encodes a local image file as a square 320x320 JPEG data URI under 60 KB (mirrors
+/// Android `ChatParts.encodeProfilePhoto`), ready for `users/{uid}.photoCustom`.
+pub fn encode_profile_photo(path: &std::path::Path) -> Result<String, String> {
+    let img = image::open(path).map_err(|e| format!("Immagine non leggibile: {e}"))?;
+    let small = img.resize_to_fill(320, 320, image::imageops::FilterType::Lanczos3);
+    encode_jpeg_bounded(&small, 60_000)
+}
+
+/// Encodes a local image file as an upright JPEG data URI (max 1080 px long edge, under 250 KB),
+/// matching Android `ChatParts.encodeMomentPhoto` for chat photos and profile moments.
+pub fn encode_chat_photo(path: &std::path::Path) -> Result<String, String> {
+    let img = image::open(path).map_err(|e| format!("Immagine non leggibile: {e}"))?;
+    let (w, h) = (img.width(), img.height());
+    let resized = if w.max(h) > 1080 {
+        img.resize(1080, 1080, image::imageops::FilterType::Lanczos3)
+    } else {
+        img
+    };
+    encode_jpeg_bounded(&resized, 250_000)
+}
+
+fn encode_jpeg_bounded(img: &image::DynamicImage, max_bytes: usize) -> Result<String, String> {
+    let rgb = img.to_rgb8();
+    let mut quality: u8 = 84;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
+        enc.encode_image(&rgb).map_err(|e| e.to_string())?;
+        if buf.len() <= max_bytes || quality <= 30 {
+            break;
+        }
+        quality = quality.saturating_sub(10);
+    }
+    Ok(lfly_core::social::encode_jpeg_data_uri(&buf))
+}

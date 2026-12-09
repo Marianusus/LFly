@@ -78,6 +78,7 @@ struct Resolved {
     url: String,
     user_agent: Option<String>,
     until: Instant,
+    monochrome: bool,
 }
 
 #[derive(Default)]
@@ -97,6 +98,10 @@ struct Now {
     preloaded: Option<i32>,
     /// One retry with a fresh URL before giving up on a song.
     retried: bool,
+    /// True when the current stream came from Monochrome (so a stall/error falls back to YouTube).
+    current_monochrome: bool,
+    /// True when the preloaded next track came from Monochrome.
+    next_monochrome: bool,
     volume: i32,
     /// A seek the engine has not reported yet: until it does, this is the position to show,
     /// so controllers never see the bar jump back.
@@ -491,7 +496,7 @@ impl LocalPlayer {
     /// Where [track] plays from, as the player would open it: its download, the cache, else a
     /// stream URL (resolved again when [fresh]). For the Console's decks.
     pub async fn source_of(&self, track: &TrackRef, fresh: bool) -> Result<Source, String> {
-        self.source_for(track, fresh).await
+        self.source_for(track, fresh, false).await.map(|(s, _)| s)
     }
 
     pub fn is_playing(&self) -> bool {
@@ -574,13 +579,15 @@ impl LocalPlayer {
             now.wants_play = autoplay;
             now.preloaded = None;
             now.retried = false;
+            now.current_monochrome = false;
+            now.next_monochrome = false;
             (track, now.load_seq)
         };
         self.changed(true);
         let Some(me) = self.me.upgrade() else { return };
         self.rt.spawn(async move {
-            match me.source_for(&track, false).await {
-                Ok(source) => {
+            match me.source_for(&track, false, false).await {
+                Ok((source, is_mono)) => {
                     let play = {
                         let mut now = me.now.lock().unwrap();
                         if now.load_seq != seq {
@@ -588,6 +595,7 @@ impl LocalPlayer {
                         }
                         now.loading = None;
                         now.current_source = Some(source.clone());
+                        now.current_monochrome = is_mono;
                         now.wants_play
                     };
                     {
@@ -631,40 +639,55 @@ impl LocalPlayer {
     }
 
     /// Where a song plays from: its download, the cache when it holds all of it, else a fresh stream URL.
-    async fn source_for(&self, track: &TrackRef, fresh: bool) -> Result<Source, String> {
-        if let Some(path) = self.sink.downloaded(&track.id) {
-            return Ok(Source::file(path));
+    /// When [force_youtube] is true (Monochrome stalled/failed), skips Monochrome and resolves directly
+    /// from YouTube Music with a distinct cache key so partial Monochrome data is not reused.
+    /// Returns `(source, is_monochrome)`.
+    async fn source_for(&self, track: &TrackRef, fresh: bool, force_youtube: bool) -> Result<(Source, bool), String> {
+        // On a retry (`fresh == true`) after a vanished or unreadable download, stream online instead.
+        if !fresh && !force_youtube {
+            if let Some(path) = self.sink.downloaded(&track.id) {
+                if path.exists() {
+                    return Ok((Source::file(path), false));
+                }
+            }
         }
-        let key = cache_key(track);
-        if !fresh {
+        let base_key = cache_key(track);
+        let key = if force_youtube { format!("{base_key}#yt") } else { base_key };
+        if !fresh && !force_youtube {
             let cached = {
                 let urls = self.urls.lock().unwrap();
-                urls.get(&track.id).filter(|r| r.until > Instant::now()).map(|r| (r.url.clone(), r.user_agent.clone()))
+                urls.get(&track.id).filter(|r| r.until > Instant::now()).map(|r| (r.url.clone(), r.user_agent.clone(), r.monochrome))
             };
-            if let Some((url, ua)) = cached {
-                return Ok(http_source(url, &key, ua));
+            if let Some((url, ua, mono)) = cached {
+                return Ok((http_source(url, &key, ua), mono));
             }
             // A URL handed over by another device is fresh enough to start at once.
             if let Some(url) = track.stream_url.as_deref().filter(|u| u.starts_with("https://")) {
-                return Ok(http_source(url.to_string(), &key, None));
+                let mono = url.contains("monochrome") || url.contains("lossless.wtf");
+                return Ok((http_source(url.to_string(), &key, None), mono));
             }
             if self.audio.cache().is_complete(&key) {
                 // Fully cached: the URL is never used.
-                return Ok(Source::http("https://offline.invalid/", &key));
+                return Ok((Source::http("https://offline.invalid/", &key), false));
             }
         }
         let yt_track: lfly_yt::Track =
             serde_json::from_value(serde_json::to_value(track).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let stream = self.yt.resolve_stream(&yt_track).await.map_err(|e| e.to_string())?;
+        let stream = if force_youtube {
+            self.yt.resolve_youtube(&yt_track).await.map_err(|e| e.to_string())?
+        } else {
+            self.yt.resolve_stream(&yt_track).await.map_err(|e| e.to_string())?
+        };
+        let is_mono = !force_youtube && stream.provider.starts_with("Monochrome");
         let until = stream
             .expires_at
             .and_then(|at| at.checked_sub(now_secs() + 600))
             .map_or(Instant::now() + URL_LIFETIME, |left| Instant::now() + Duration::from_secs(left));
         self.urls.lock().unwrap().insert(
             track.id.clone(),
-            Resolved { url: stream.url.clone(), user_agent: stream.user_agent.clone(), until },
+            Resolved { url: stream.url.clone(), user_agent: stream.user_agent.clone(), until, monochrome: is_mono },
         );
-        Ok(http_source(stream.url, &key, stream.user_agent))
+        Ok((http_source(stream.url, &key, stream.user_agent), is_mono))
     }
 
     /// Gets the next song ready, for a gapless switch.
@@ -679,13 +702,14 @@ impl LocalPlayer {
         let Some((index, track)) = next else { return };
         let Some(me) = self.me.upgrade() else { return };
         self.rt.spawn(async move {
-            if let Ok(source) = me.source_for(&track, false).await {
+            if let Ok((source, is_mono)) = me.source_for(&track, false, false).await {
                 let mut now = me.now.lock().unwrap();
                 if now.load_seq != seq || now.queue.tracks.get(index as usize).map(|t| &t.id) != Some(&track.id) {
                     return;
                 }
                 now.preloaded = Some(index);
                 now.next_source = Some((track.id.clone(), source.clone()));
+                now.next_monochrome = is_mono;
                 drop(now);
                 me.audio.preload(source);
             }
@@ -799,7 +823,11 @@ impl LocalPlayer {
                     now.load_seq += 1;
                     if let Some((_, s)) = now.next_source.take().filter(|(_, s)| s.key() == key) {
                         now.current_source = Some(s);
+                        now.current_monochrome = now.next_monochrome;
+                    } else {
+                        now.current_monochrome = false;
                     }
+                    now.next_monochrome = false;
                 }
                 self.automix.lock().unwrap().sent = None;
                 self.preload_next();
@@ -817,29 +845,41 @@ impl LocalPlayer {
                 }
             }
             PlayerEvent::Error { message } => {
-                let (track, retried, position) = {
+                let (track, retried, was_mono, position) = {
                     let now = self.now.lock().unwrap();
-                    (now.queue.current().cloned(), now.retried, now.position_ms)
+                    (now.queue.current().cloned(), now.retried, now.current_monochrome, now.position_ms)
                 };
                 let Some(track) = track else { return };
-                log::warn!("Playback of '{}' failed: {message}", track.title);
-                if retried {
+                log::warn!("Playback of '{}' failed (monochrome={was_mono}): {message}", track.title);
+                if retried && !was_mono {
                     self.say(&crate::lang::pick("Impossibile riprodurre “{}”: passo al prossimo", "Can't play “{}”: skipping to the next one", "Nu pot reda „{}”: trec la următoarea").replacen("{}", &track.title, 1));
                     self.skip_failed();
                     return;
                 }
-                // Usually an expired URL: a fresh one, from the same point.
-                {
+                // Monochrome stalled/errored: switch directly to YouTube Music at the same position.
+                // Otherwise (expired URL or vanished download): resolve a fresh stream once.
+                let seq = {
                     let mut now = self.now.lock().unwrap();
-                    now.retried = true;
+                    now.current_monochrome = false;
+                    if !was_mono {
+                        now.retried = true;
+                    }
                     now.load_seq += 1;
-                }
+                    now.load_seq
+                };
                 self.urls.lock().unwrap().remove(&track.id);
-                let seq = self.now.lock().unwrap().load_seq;
                 let Some(me) = self.me.upgrade() else { return };
                 self.rt.spawn(async move {
-                    match me.source_for(&track, true).await {
-                        Ok(source) if me.now.lock().unwrap().load_seq == seq => {
+                    if was_mono {
+                        log::info!("Monochrome failed for '{}': falling back to YouTube Music at {} ms", track.title, position.max(0));
+                    }
+                    match me.source_for(&track, true, was_mono).await {
+                        Ok((source, is_mono)) if me.now.lock().unwrap().load_seq == seq => {
+                            {
+                                let mut now = me.now.lock().unwrap();
+                                now.current_source = Some(source.clone());
+                                now.current_monochrome = is_mono;
+                            }
                             me.audio.load(source, position.max(0) as u64, true);
                             me.preload_next();
                         }

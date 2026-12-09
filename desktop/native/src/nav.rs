@@ -8,6 +8,8 @@ pub enum Route {
     Home,
     Search,
     Library,
+    /// Friends, 1-to-1 Chat, Now Listening and Chat Jam (chat_page.rs).
+    Chat,
     /// The DJ console page (console.rs).
     Console,
     Liked,
@@ -28,6 +30,7 @@ impl Route {
             Route::Home => "home".into(),
             Route::Search => "search".into(),
             Route::Library => "library".into(),
+            Route::Chat => "chat".into(),
             Route::Console => "console".into(),
             Route::Liked => "liked".into(),
             Route::Downloads => "downloads".into(),

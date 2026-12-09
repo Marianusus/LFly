@@ -257,8 +257,7 @@ pub async fn radio(yt: &YtMusic, track: Track) -> Result<Vec<Track>, String> {
     yt.up_next(&track.id).await.map_err(err)
 }
 
-pub async fn lyrics(yt: &YtMusic, track: Track) -> Result<Option<Lyrics>, String> {
-    let Some(l) = yt.lyrics(&track).await.map_err(err)? else { return Ok(None) };
+fn map_lyrics(l: lfly_yt::Lyrics) -> Lyrics {
     let synced: Vec<LyricLine> = l
         .lines
         .into_iter()
@@ -273,12 +272,22 @@ pub async fn lyrics(yt: &YtMusic, track: Track) -> Result<Option<Lyrics>, String
             bg: line.background,
         })
         .collect();
-    Ok(Some(Lyrics {
+    Lyrics {
         synced: (!synced.is_empty()).then_some(synced),
         plain: l.plain_lyrics.filter(|p| !p.trim().is_empty()),
         source: l.source,
         instrumental: l.instrumental,
-    }))
+    }
+}
+
+pub async fn lyrics(yt: &YtMusic, track: Track) -> Result<Option<Lyrics>, String> {
+    let Some(l) = yt.lyrics(&track).await.map_err(err)? else { return Ok(None) };
+    Ok(Some(map_lyrics(l)))
+}
+
+pub async fn lyrics_from_source(yt: &YtMusic, track: Track, source_id: String) -> Result<Option<Lyrics>, String> {
+    let Some(l) = yt.lyrics_from_source(&track, &source_id).await.map_err(err)? else { return Ok(None) };
+    Ok(Some(map_lyrics(l)))
 }
 
 /// The signed-in listener's playlists on YouTube Music; empty when nobody is signed in.

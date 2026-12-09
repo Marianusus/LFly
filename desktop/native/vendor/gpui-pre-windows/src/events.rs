@@ -996,36 +996,40 @@ impl WindowsWindowInner {
         }
 
         let dpi = unsafe { GetDpiForWindow(handle) };
-        // We do not use the OS title bar, so the default `DefWindowProcW` will only register a 1px edge for resizes
-        // We need to calculate the frame thickness ourselves and do the hit test manually.
-        let frame_y = get_frame_thicknessx(dpi);
-        let frame_x = get_frame_thicknessy(dpi);
+        // LFly patch: handle all four resize edges and corners with a comfortable grab zone
+        // (at least 8 logical px) so client-drawn titlebars are always easy to resize on Windows.
+        let scale = self.state.scale_factor.get().max(1.0);
+        let min_grab = (8.0 * scale).round() as i32;
+        let frame_x = get_frame_thicknessx(dpi).max(min_grab);
+        let frame_y = get_frame_thicknessy(dpi).max(min_grab);
         let mut cursor_point = POINT {
             x: lparam.signed_loword().into(),
             y: lparam.signed_hiword().into(),
         };
 
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
-        if self.is_resizable
-            && !self.state.is_maximized()
-            && 0 <= cursor_point.y
-            && cursor_point.y <= frame_y
-        {
-            // x-axis actually goes from -frame_x to 0
-            return Some(if cursor_point.x <= 0 {
-                HTTOPLEFT
-            } else {
-                let mut rect = Default::default();
-                unsafe { GetWindowRect(handle, &mut rect) }.log_err();
-                // right and bottom bounds of RECT are exclusive, thus `-1`
-                let right = rect.right - rect.left - 1;
-                // the bounds include the padding frames, so accommodate for both of them
-                if right - 2 * frame_x <= cursor_point.x {
-                    HTTOPRIGHT
-                } else {
-                    HTTOP
+        if self.is_resizable && !self.state.is_maximized() {
+            let mut client = Default::default();
+            if unsafe { GetClientRect(handle, &mut client) }.is_ok() {
+                let on_left = cursor_point.x < frame_x;
+                let on_right = cursor_point.x >= client.right - frame_x;
+                let on_top = cursor_point.y < frame_y;
+                let on_bottom = cursor_point.y >= client.bottom - frame_y;
+                let edge = match (on_left, on_right, on_top, on_bottom) {
+                    (true, _, true, _) => Some(HTTOPLEFT),
+                    (_, true, true, _) => Some(HTTOPRIGHT),
+                    (true, _, _, true) => Some(HTBOTTOMLEFT),
+                    (_, true, _, true) => Some(HTBOTTOMRIGHT),
+                    (true, _, _, _) => Some(HTLEFT),
+                    (_, true, _, _) => Some(HTRIGHT),
+                    (_, _, true, _) => Some(HTTOP),
+                    (_, _, _, true) => Some(HTBOTTOM),
+                    _ => None,
+                };
+                if let Some(hit) = edge {
+                    return Some(hit as _);
                 }
-            } as _);
+            }
         }
 
         drag_area

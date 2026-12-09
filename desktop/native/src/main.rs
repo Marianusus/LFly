@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! LFly for computer, drawn by GPUI: no webview, the GPU draws only when something changed.
 //!
 //! The rewrite of the Tauri window, a screen at a time. Logic lives in lfly-core (shared with
@@ -10,6 +12,8 @@ mod app_menu;
 mod art;
 mod audio;
 mod artist;
+mod chat_page;
+mod chat_panels;
 mod core;
 mod autopilot;
 mod video;
@@ -50,6 +54,7 @@ mod scene;
 mod search;
 mod settings_page;
 mod sleep;
+mod social;
 mod spicy;
 mod spotify_account;
 mod spotify_import;
@@ -62,6 +67,7 @@ mod theme;
 mod toast;
 mod track_row;
 mod ui;
+mod updater;
 #[cfg(test)]
 mod ui_tests;
 
@@ -157,6 +163,7 @@ struct Lfly {
     artist: Entity<Artist>,
     search: Entity<Search>,
     library_page: Entity<LibraryPage>,
+    chat: Entity<crate::chat_page::ChatPage>,
     now_playing: Entity<NowPlaying>,
     lyrics_page: Entity<LyricsPage>,
     console: Entity<crate::console::Console>,
@@ -210,6 +217,7 @@ impl Lfly {
         crate::media::SystemMedia::start(model.clone(), window, cx);
         crate::downloads::DownloadsModel::start(&core, cx);
         crate::account::AccountModel::start(core.clone(), cx);
+        let social = crate::social::SocialModel::start(core.clone(), model.clone(), cx);
         crate::connect::ConnectModel::start(core.clone(), model.clone(), cx);
         crate::sleep::SleepTimer::start(model.clone(), cx);
         crate::midi::MidiModel::start(core.clone(), model.clone(), cx);
@@ -221,6 +229,10 @@ impl Lfly {
         crate::spotify_account::SpotifyModel::start(library.clone(), cx);
         // Library sync with the phones and Google Drive (not in test runs: sync.rs).
         crate::sync::SyncModel::start(library.clone(), cx);
+        let updater = crate::updater::UpdaterModel::start(cx);
+        crate::core::runtime().spawn(async {
+            lfly_core::install_ping::ping_if_due(env!("CARGO_PKG_VERSION")).await;
+        });
         let _ = crate::core::LIBRARY_ANSWER.set(crate::sync::answer);
         let bar = cx.new(|cx| PlayerBar::new(model.clone(), nav.clone(), ui.clone(), library.clone(), covers.clone(), look.clone(), cx));
         let toasts = crate::toast::Toasts::new(look.clone(), cx);
@@ -235,6 +247,7 @@ impl Lfly {
         let artist = cx.new(|cx| Artist::new(core.clone(), covers.clone(), look.clone(), nav.clone(), library.clone(), model.clone(), cx));
         let search = cx.new(|cx| Search::new(core.clone(), covers.clone(), look.clone(), nav.clone(), library.clone(), model.clone(), window, cx));
         let library_page = cx.new(|cx| LibraryPage::new(core.clone(), covers.clone(), look.clone(), nav.clone(), library.clone(), model.clone(), cx));
+        let chat = cx.new(|cx| crate::chat_page::ChatPage::new(core.clone(), model.clone(), library.clone(), nav.clone(), covers.clone(), look.clone(), window, cx));
         // One fetch per song, three views of it: the full player, the page, the panel.
         let lyrics_data = cx.new(|cx| {
             // Only when the kept lyrics changed, not at each progress step of a download.
@@ -275,6 +288,15 @@ impl Lfly {
         let console = cx.new(|cx| crate::console::Console::new(core.clone(), model.clone(), covers.clone(), library.clone(), lyrics_data.clone(), window, cx));
         let right_panel = cx.new(|cx| RightPanel::new(ui.clone(), model.clone(), covers.clone(), look.clone(), core.clone(), lyrics_side, cx));
         let subs = vec![
+            cx.observe(&updater, |_, _, cx| cx.notify()),
+            cx.observe(&social, |_, _, cx| cx.notify()),
+            {
+                let social = social.clone();
+                cx.observe(&nav, move |_, nav, cx| {
+                    let open = nav.read(cx).page_route() == Route::Chat;
+                    social.update(cx, |s, cx| s.set_chat_open(open, cx));
+                })
+            },
             // The window's size, kept for next time (not by test runs), once it stops changing.
             cx.observe_window_bounds(window, |this, window, cx| {
                 if std::env::var_os("LFLY_MUTE").is_some() || std::env::var_os("LFLY_AUTOPLAY").is_some() || std::env::var_os("LFLY_SIZE").is_some() {
@@ -477,6 +499,7 @@ impl Lfly {
             artist,
             search,
             library_page,
+            chat,
             now_playing,
             lyrics_page,
             console,
@@ -664,21 +687,79 @@ pub(crate) const SYSTEM_WINDOW_BUTTONS: bool = cfg!(target_os = "macos");
 /// Centred on the folded card (76 px from x 12; the lights span about 60 px).
 pub(crate) const MAC_TRAFFIC_LIGHTS: (f32, f32) = (20., 27.);
 
-/// WindowControls.svelte: 28 px discs, text-2 on an 8% wash; close turns red under the pointer.
-pub(crate) fn window_button(id: &'static str, name: &'static str, close: bool, text: Hsla, text2: Hsla) -> Stateful<Div> {
-    let group: SharedString = format!("wc-{id}").into();
+/// The three window buttons (min / max / close): on Windows they map to native
+/// `WindowControlArea` hit-test targets (enabling Snap Layouts and native handling); elsewhere
+/// they call GPUI's window methods on click.
+pub(crate) fn window_controls(prefix: &'static str, maximized: bool, text: Hsla, text2: Hsla) -> Div {
+    let min_id: SharedString = format!("{prefix}-min").into();
+    let max_id: SharedString = format!("{prefix}-max").into();
+    let close_id: SharedString = format!("{prefix}-close-win").into();
+    let btn = |id: SharedString, name: &'static str, close: bool, area: WindowControlArea, act: fn(&mut Window)| {
+        let group: SharedString = format!("wc-{id}").into();
+        let d = div()
+            .id(id)
+            .group(group.clone())
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(text.opacity(0.08))
+            .cursor_pointer()
+            .hover(move |s| if close { s.bg(rgb(0xe5484d)) } else { s.bg(text.opacity(0.16)) })
+            .child(icon(name, 12., text2).group_hover(group, move |s| s.text_color(if close { white() } else { text })));
+        if cfg!(target_os = "windows") {
+            d.window_control_area(area)
+        } else {
+            d.on_click(move |_, w, _| act(w))
+        }
+    };
     div()
-        .id(id)
-        .group(group.clone())
-        .size(px(28.))
         .flex()
         .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(text.opacity(0.08))
-        .cursor_pointer()
-        .hover(move |s| if close { s.bg(rgb(0xe5484d)) } else { s.bg(text.opacity(0.16)) })
-        .child(icon(name, 12., text2).group_hover(group, move |s| s.text_color(if close { white() } else { text })))
+        .gap(px(6.))
+        .flex_none()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(btn(min_id, "wc-min", false, WindowControlArea::Min, |w| w.minimize_window()))
+        .child(btn(max_id, if maximized { "wc-restore" } else { "wc-max" }, false, WindowControlArea::Max, |w| w.zoom_window()))
+        .child(btn(close_id, "wc-close", true, WindowControlArea::Close, |w| w.remove_window()))
+}
+
+/// Handles left mouse-down on a titlebar drag region (Linux / macOS).
+/// On Wayland, calling `start_window_move()` on the first press makes the compositor grab the
+/// pointer and swallow the subsequent `on_click`, so `on_click(click_count == 2)` never fires.
+/// Detecting double-press right inside `mouse_down` (both `e.click_count >= 2` and a 400 ms
+/// fallback for compositors that reset click_count across `wl_pointer.leave/enter`) makes
+/// double-click-to-maximize/restore work reliably everywhere.
+pub(crate) fn handle_drag_mouse_down(e: &MouseDownEvent, window: &mut Window) {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static LAST_DOWN: Mutex<Option<Instant>> = Mutex::new(None);
+    let now = Instant::now();
+    let double = if let Ok(mut last) = LAST_DOWN.lock() {
+        let is_double = e.click_count >= 2
+            || last.is_some_and(|t| now.duration_since(t) <= Duration::from_millis(400));
+        *last = if is_double { None } else { Some(now) };
+        is_double
+    } else {
+        e.click_count >= 2
+    };
+    if double {
+        window.zoom_window();
+    } else {
+        window.start_window_move();
+    }
+}
+
+/// Makes an empty titlebar spacer draggable on every platform: `WindowControlArea::Drag` for
+/// Windows (`WM_NCHITTEST` -> `HTCAPTION`, Aero Snap + native double-click) and
+/// `handle_drag_mouse_down` (drag + double-click maximize/restore) for Linux/macOS.
+pub(crate) fn window_drag(d: Stateful<Div>) -> Stateful<Div> {
+    if cfg!(target_os = "windows") {
+        d.window_control_area(WindowControlArea::Drag)
+    } else {
+        d.on_mouse_down(MouseButton::Left, |e, window, _| handle_drag_mouse_down(e, window))
+    }
 }
 
 impl Lfly {
@@ -766,29 +847,9 @@ impl Lfly {
                 )
             })
             // The free space moves the window (Tauri: data-tauri-drag-region).
-            .child(
-                div()
-                    .id("drag")
-                    .flex_1()
-                    .h(px(38.))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-                    .on_click(|e, window, _| {
-                        if e.click_count() == 2 {
-                            window.zoom_window()
-                        }
-                    }),
-            )
+            .child(window_drag(div().id("drag").flex_1().h(px(38.))))
             // With the panel open the window controls sit at its top instead.
-            .when(!panel_open && !SYSTEM_WINDOW_BUTTONS, |d| d.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .flex_none()
-                    .child(window_button("min", "wc-min", false, text, text2).on_click(|_, w, _| w.minimize_window()))
-                    .child(window_button("max", if maximized { "wc-restore" } else { "wc-max" }, false, text, text2).on_click(|_, w, _| w.zoom_window()))
-                    .child(window_button("close", "wc-close", true, text, text2).on_click(|_, w, _| w.remove_window())),
-            ))
+            .when(!panel_open && !SYSTEM_WINDOW_BUTTONS, |d| d.child(window_controls("tb", maximized, text, text2)))
     }
 
     /// The Console's strip: the headphones, "Flying back" to the app, at the top left, after the system's
@@ -832,30 +893,8 @@ impl Lfly {
                     .child(div().size(px(26.)).rounded_full().flex().items_center().justify_center().bg(accent).child(icon("headphones", 15., black())))
                     .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(text).child(crate::i18n::tr("Flying back"))),
             )
-            .child(
-                div()
-                    .id("console-drag")
-                    .flex_1()
-                    .h(px(38.))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-                    .on_click(|e, window, _| {
-                        if e.click_count() == 2 {
-                            window.zoom_window()
-                        }
-                    }),
-            )
-            .when(!SYSTEM_WINDOW_BUTTONS, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .flex_none()
-                        .child(window_button("min", "wc-min", false, text, text2).on_click(|_, w, _| w.minimize_window()))
-                        .child(window_button("max", if maximized { "wc-restore" } else { "wc-max" }, false, text, text2).on_click(|_, w, _| w.zoom_window()))
-                        .child(window_button("close", "wc-close", true, text, text2).on_click(|_, w, _| w.remove_window())),
-                )
-            })
+            .child(window_drag(div().id("console-drag").flex_1().h(px(38.))))
+            .when(!SYSTEM_WINDOW_BUTTONS, |d| d.child(window_controls("cs", maximized, text, text2)))
     }
 
     fn show_collection(&mut self, source: Source, name: Option<String>, cx: &mut Context<Self>) -> AnyElement {
@@ -883,6 +922,7 @@ impl Lfly {
             }
             Route::Search => cached(&self.search),
             Route::Library => cached(&self.library_page),
+            Route::Chat => cached(&self.chat),
             Route::Lyrics => cached(&self.lyrics_page),
             Route::Console => cached(&self.console),
             Route::Settings => {
@@ -913,6 +953,122 @@ impl Lfly {
 impl Lfly {
     /// App.svelte's two LFly Connect dialogs: a device asking to control this computer, and this
     /// computer pairing with a device of another account. Both show the code to compare.
+    fn update_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::updater::{UpdateState, UpdaterModel};
+        let updater = UpdaterModel::try_entity(cx)?;
+        let (open, state) = {
+            let m = updater.read(cx);
+            (m.prompt_open, m.state.clone())
+        };
+        if !open {
+            return None;
+        }
+        let (update, progress, failed) = match state {
+            UpdateState::Available(u) => (u, None, None),
+            UpdateState::Downloading(u, p) => (u, Some(p), None),
+            UpdateState::Failed(e, Some(u)) => (u, None, Some(e)),
+            _ => return None,
+        };
+        let s = self.look.read(cx).scheme.clone();
+        let (accent, on) = (s.accent.hsla(1.), s.on_accent.hsla(1.));
+        let btn = |id: &'static str, label: SharedString, primary: bool, disabled: bool| {
+            div()
+                .id(id)
+                .flex_1()
+                .min_h(px(40.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(disabled, |d| d.opacity(0.45))
+                .when(!disabled, |d| d.cursor_pointer())
+                .when(primary, |d| d.bg(accent).text_color(on))
+                .when(!primary, |d| {
+                    d.bg(s.text.opacity(0.08))
+                        .text_color(s.text)
+                        .border_1()
+                        .border_color(s.glass_border)
+                        .hover(|d| d.bg(s.text.opacity(0.14)))
+                        .active(|d| d.bg(s.text.opacity(0.25)))
+                })
+                .child(label)
+        };
+        let (u1, u2) = (updater.clone(), updater);
+        let downloading = progress.is_some();
+        let notes: String = update.notes.lines().take(6).collect::<Vec<_>>().join("\n");
+        let primary_label: SharedString = match progress {
+            Some(p) => crate::i18n::trf("Scarico… {0}%", &[&((p * 100.).round() as u32)]).into(),
+            None => crate::i18n::tr("Aggiorna ora").into(),
+        };
+        Some(
+            div()
+                .id("update-scrim")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(black().opacity(0.42))
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(16.))
+                .child(
+                    div()
+                        .w(px(440.))
+                        .pt(px(26.))
+                        .px(px(24.))
+                        .pb(px(22.))
+                        .rounded(px(28.))
+                        .bg(s.surface.hsla(0.95))
+                        .border_1()
+                        .border_color(s.glass_border)
+                        .shadow(vec![BoxShadow { color: black().opacity(0.45), offset: point(px(0.), px(24.)), blur_radius: px(60.), spread_radius: px(0.), inset: false }])
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.))
+                                .child(div().size(px(40.)).rounded_full().flex().items_center().justify_center().bg(accent).child(icon("download", 18., on)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).text_color(s.text).child(crate::i18n::trf("LFly {0} disponibile", &[&update.version])))
+                                        .child(div().text_size(px(12.5)).text_color(s.text2).child(crate::i18n::trf("Versione attuale: {0}", &[&env!("CARGO_PKG_VERSION")]))),
+                                ),
+                        )
+                        .when(!notes.is_empty(), |d| {
+                            d.child(div().p(px(12.)).rounded(px(14.)).bg(s.text.opacity(0.05)).text_size(px(12.5)).line_height(px(18.)).text_color(s.text2).child(notes))
+                        })
+                        .when_some(progress, |d, p| {
+                            d.child(
+                                div()
+                                    .h(px(6.))
+                                    .w_full()
+                                    .rounded_full()
+                                    .bg(s.text.opacity(0.12))
+                                    .overflow_hidden()
+                                    .child(div().h_full().w(relative(p.clamp(0., 1.))).rounded_full().bg(accent)),
+                            )
+                        })
+                        .when_some(failed, |d, e| d.child(div().text_size(px(12.)).text_color(rgb(0xff6b6b)).child(e)))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(10.))
+                                .w_full()
+                                .child(btn("upd-later", crate::i18n::tr("Più tardi").into(), false, downloading).when(!downloading, |b| b.on_click(move |_, _, cx| u1.update(cx, |u, cx| u.put_off(cx)))))
+                                .child(btn("upd-now", primary_label, true, downloading).when(!downloading, |b| b.on_click(move |_, _, cx| u2.update(cx, |u, cx| u.install(cx))))),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn pair_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let connect = crate::connect::ConnectModel::try_entity(cx)?;
         let (request, pairing) = {
@@ -1030,6 +1186,72 @@ impl Lfly {
     }
 
     fn where_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(social) = crate::social::SocialModel::try_entity(cx) {
+            let jam = social.read(cx).jam.clone();
+            if jam.is_active() {
+                let (bg, fg) = (rgb(0x22c55e), black());
+                let label = match &jam {
+                    crate::social::JamSession::Host { friend_name, .. } => {
+                        crate::i18n::trf("Jam con {0} · Host", &[friend_name])
+                    }
+                    crate::social::JamSession::Guest { host_name, .. } => {
+                        crate::i18n::trf("Jam con {0} · Ospite", &[host_name])
+                    }
+                    crate::social::JamSession::Idle => String::new(),
+                };
+                let nav = self.nav.clone();
+                let s_leave = social.clone();
+                return Some(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(px(12. + 76. + 8.))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .id("jam-where-pill")
+                                .occlude()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .py(px(5.))
+                                .pl(px(11.))
+                                .pr(px(6.))
+                                .rounded_full()
+                                .bg(bg)
+                                .text_color(fg)
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .shadow(vec![BoxShadow { color: Hsla::from(bg).opacity(0.4), offset: point(px(0.), px(6.)), blur_radius: px(20.), spread_radius: px(0.), inset: false }])
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| nav.update(cx, |n, cx| n.go(Route::Chat, cx)))
+                                .child(crate::icons::icon("radio", 13., fg))
+                                .child(label)
+                                .child(crate::connect::bars(fg, 10., None))
+                                .child(
+                                    div()
+                                        .id("jam-pill-leave")
+                                        .px(px(8.))
+                                        .py(px(2.))
+                                        .rounded_full()
+                                        .bg(black().opacity(0.16))
+                                        .text_size(px(11.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            s_leave.update(cx, |s, cx| s.leave_jam(cx));
+                                        })
+                                        .child(crate::i18n::tr("Esci")),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
         let following = crate::connect::ConnectModel::try_entity(cx)?.read(cx).following.clone()?;
         // Spotify's green strip: where the music plays, in its colour.
         let (accent, on) = (crate::connect::green(), black());
@@ -1086,6 +1308,7 @@ fn test_route(r: &str) -> Option<Route> {
         "liked" => Some(Route::Liked),
         "downloads" => Some(Route::Downloads),
         "library" => Some(Route::Library),
+        "chat" => Some(Route::Chat),
         "settings" => Some(Route::Settings),
         "lyrics" => Some(Route::Lyrics),
         "console" => Some(Route::Console),
@@ -1442,7 +1665,15 @@ impl Render for Lfly {
             m.size = size;
             m.origin = origin;
         });
-        root.child(self.dj_island.clone()).child(self.toasts.clone()).child(self.menu.clone()).children(self.pair_dialog(cx)).into_any_element()
+        let content = root
+            .child(self.dj_island.clone())
+            .child(self.toasts.clone())
+            .child(self.menu.clone())
+            .children(self.pair_dialog(cx))
+            .children(self.update_dialog(cx));
+        // Client-decorated Linux windows need WindowBorder for resize handles and cursors;
+        // shadow_size(0) keeps the opaque window flush with zero black margin.
+        gpui_kit::component::window_border().shadow_size(px(0.)).resize_hit_size(px(8.)).child(content).into_any_element()
     }
 }
 

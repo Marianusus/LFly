@@ -3,7 +3,7 @@
 //!
 //! Tracks stay JSON values here: fields this version does not know (a newer phone's) survive.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -28,6 +28,15 @@ pub struct ImportSummary {
     pub favorites: usize,
     pub playlists: usize,
     pub history: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSummary {
+    pub favorites: usize,
+    pub playlists: usize,
+    pub history: usize,
+    pub files: usize,
 }
 
 pub fn dir() -> Result<PathBuf, String> {
@@ -89,6 +98,14 @@ pub fn import_backup(backup: &Path, dir: &Path) -> Result<ImportSummary, String>
         }
         found.push((name, value));
     }
+    // Optional Playlist Mix configuration (phone BackupManager includes files/playlist_mixes.json).
+    let mixes: Option<Value> = match zip.by_name(&format!("files/{}", crate::playlist_mix::FILE)) {
+        Ok(mut entry) if entry.size() <= 50 * 1024 * 1024 => {
+            let mut text = String::new();
+            entry.read_to_string(&mut text).ok().and_then(|_| serde_json::from_str::<Value>(&text).ok()).filter(Value::is_object)
+        }
+        _ => None,
+    };
     if found.is_empty() {
         return Err(crate::lang::pick("Il backup non contiene una libreria", "The backup holds no library", "Backupul nu conține o bibliotecă").into());
     }
@@ -97,7 +114,53 @@ pub fn import_backup(backup: &Path, dir: &Path) -> Result<ImportSummary, String>
     for (name, value) in &found {
         save(dir, name, value)?;
     }
+    if let Some(mix_val) = mixes {
+        let p = crate::playlist_mix::path(dir);
+        let tmp = p.with_extension("json.tmp");
+        if let Ok(bytes) = serde_json::to_vec(&mix_val) {
+            if std::fs::write(&tmp, bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &p);
+            }
+        }
+    }
     Ok(summary)
+}
+
+/// Writes an `.lfly` backup archive compatible with the phone's `BackupManager.kt`
+/// (`lfly-backup.json` + `files/{favorites,playlists,history,playlist_mixes}.json`).
+pub fn export_backup(dest: &Path, dir: &Path, app_version: &str) -> Result<ExportSummary, String> {
+    let lib = load(dir);
+    let fav_n = lib.favorites.as_array().map_or(0, Vec::len);
+    let pl_n = lib.playlists.as_array().map_or(0, Vec::len);
+    let hist_n = lib.history.as_array().map_or(0, Vec::len);
+    let tmp = dest.with_extension("lfly.tmp");
+    let file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let created_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    let meta = serde_json::json!({ "format": 1, "appVersion": app_version, "createdAt": created_at });
+    zip.start_file("lfly-backup.json", opts).map_err(|e| e.to_string())?;
+    zip.write_all(&serde_json::to_vec(&meta).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut files = 0usize;
+    for (name, val) in [(FAVORITES, &lib.favorites), (PLAYLISTS, &lib.playlists), (HISTORY, &lib.history)] {
+        zip.start_file(format!("files/{name}"), opts).map_err(|e| e.to_string())?;
+        zip.write_all(&serde_json::to_vec(val).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        files += 1;
+    }
+    let mixes_path = crate::playlist_mix::path(dir);
+    if let Ok(bytes) = std::fs::read(&mixes_path) {
+        if serde_json::from_slice::<Value>(&bytes).ok().is_some_and(|v| v.is_object()) {
+            zip.start_file(format!("files/{}", crate::playlist_mix::FILE), opts).map_err(|e| e.to_string())?;
+            zip.write_all(&bytes).map_err(|e| e.to_string())?;
+            files += 1;
+        }
+    }
+    zip.finish().map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, dest).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    Ok(ExportSummary { favorites: fav_n, playlists: pl_n, history: hist_n, files })
 }
 
 #[cfg(test)]
@@ -152,5 +215,26 @@ mod tests {
         let tmp = std::env::temp_dir();
         assert!(save(&tmp, "../evil.json", &Value::Array(vec![])).is_err());
         assert!(save(&tmp, "settings.json", &Value::Array(vec![])).is_err());
+    }
+
+    #[test]
+    fn export_backup_round_trips_including_playlist_mixes() {
+        let src = std::env::temp_dir().join(format!("lfly-lib-exp-src-{}", std::process::id()));
+        let dst = std::env::temp_dir().join(format!("lfly-lib-exp-dst-{}", std::process::id()));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        save(&src, FAVORITES, &serde_json::json!([{"id":"yt_1","title":"Song","artist":"Art"}])).unwrap();
+        save(&src, PLAYLISTS, &serde_json::json!([{"id":"p1","name":"Mix","tracks":[]}])).unwrap();
+        save(&src, HISTORY, &serde_json::json!([])).unwrap();
+        std::fs::write(crate::playlist_mix::path(&src), br#"{"p1":{"enabled":true,"transitions":{}}}"#).unwrap();
+        let archive = src.join("out.lfly");
+        let exp = export_backup(&archive, &src, "0.3.0").unwrap();
+        assert_eq!((exp.favorites, exp.playlists, exp.history, exp.files), (1, 1, 0, 4));
+        let imp = import_backup(&archive, &dst).unwrap();
+        assert_eq!((imp.favorites, imp.playlists, imp.history), (1, 1, 0));
+        let restored_mix = std::fs::read_to_string(crate::playlist_mix::path(&dst)).unwrap();
+        assert!(restored_mix.contains("\"enabled\":true"));
+        std::fs::remove_dir_all(&src).ok();
+        std::fs::remove_dir_all(&dst).ok();
     }
 }

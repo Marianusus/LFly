@@ -371,14 +371,91 @@ impl YtMusic {
             .await
     }
 
-    /// The video's timed captions (`get_transcript`, as the phone asks: params carry the id).
+    /// The video's timed captions (`www.youtube.com/youtubei/v1/get_transcript`, WEB client).
     pub(crate) async fn transcript_json(&self, video_id: &str) -> Result<Value> {
         use base64::Engine as _;
         let vid = video_id_of(video_id).ok_or_else(|| Error::InvalidInput(format!("bad video id {video_id}")))?;
         let mut bytes = vec![0x0A, vid.len() as u8];
         bytes.extend_from_slice(vid.as_bytes());
         let params = base64::engine::general_purpose::STANDARD.encode(bytes);
-        self.post_web("get_transcript", json!({ "params": params })).await
+        let body = json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": "2.20241120.01.00",
+                    "hl": "en",
+                    "gl": "US"
+                }
+            },
+            "params": params
+        });
+        let resp = self
+            .inner
+            .http
+            .post("https://www.youtube.com/youtubei/v1/get_transcript?prettyPrint=false")
+            .header("User-Agent", DESKTOP_UA)
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", format!("https://www.youtube.com/watch?v={vid}"))
+            .json(&body)
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(Error::Status { status: status.as_u16(), endpoint: "get_transcript".into() });
+        }
+        Ok(resp.json().await?)
+    }
+
+    /// Fallback captions: reads `captionTracks` from `/player` and fetches the timedtext `json3`.
+    pub(crate) async fn caption_json3(&self, video_id: &str) -> Result<Value> {
+        let vid = video_id_of(video_id).ok_or_else(|| Error::InvalidInput(format!("bad video id {video_id}")))?;
+        let body = json!({
+            "videoId": vid,
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": "2.20241120.01.00",
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }
+        });
+        let resp = self
+            .inner
+            .http
+            .post(VISIONOS_PLAYER_URL)
+            .header("User-Agent", DESKTOP_UA)
+            .header("Origin", "https://www.youtube.com")
+            .json(&body)
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(Error::Status { status: resp.status().as_u16(), endpoint: "player/captions".into() });
+        }
+        let root: Value = resp.json().await?;
+        let tracks = root
+            .pointer("/captions/playerCaptionsTracklistRenderer/captionTracks")
+            .and_then(Value::as_array)
+            .ok_or(Error::Parse("captionTracks"))?;
+        // Prefer manual (non-asr) tracks when available.
+        let picked = tracks
+            .iter()
+            .find(|t| t.get("kind").and_then(Value::as_str) != Some("asr") && t.get("baseUrl").and_then(Value::as_str).is_some())
+            .or_else(|| tracks.iter().find(|t| t.get("baseUrl").and_then(Value::as_str).is_some()))
+            .and_then(|t| t.get("baseUrl").and_then(Value::as_str))
+            .ok_or(Error::Parse("caption baseUrl"))?;
+        let url = if picked.contains("fmt=") {
+            picked.to_string()
+        } else if picked.contains('?') {
+            format!("{picked}&fmt=json3")
+        } else {
+            format!("{picked}?fmt=json3")
+        };
+        let cap_resp = self.inner.http.get(&url).header("User-Agent", DESKTOP_UA).send().await?;
+        if !cap_resp.status().is_success() {
+            return Err(Error::Status { status: cap_resp.status().as_u16(), endpoint: "timedtext".into() });
+        }
+        Ok(cap_resp.json().await?)
     }
 
     // --- search --------------------------------------------------------------------------------
@@ -648,6 +725,11 @@ impl YtMusic {
     /// with `instrumental` set and no lines).
     pub async fn lyrics(&self, track: &Track) -> Result<Option<Lyrics>> {
         Ok(lyrics::resolve(self, track).await)
+    }
+
+    /// Fetches lyrics for `track` strictly from a single provider id (for the live source picker).
+    pub async fn lyrics_from_source(&self, track: &Track, source_id: &str) -> Result<Option<Lyrics>> {
+        Ok(lyrics::resolve_from_source(self, track, source_id).await)
     }
 
     /// The listener's lyrics sources, order, priority and PaxSenix key (Settings).

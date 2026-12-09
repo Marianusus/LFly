@@ -27,13 +27,15 @@ use crate::i18n::{tr, trf};
 use lfly_core::pages;
 use serde_json::Value;
 
-use crate::core::{track_of, Core};
+use crate::core::{runtime, track_of, Core};
 use crate::glass;
 use crate::icons::icon;
 use crate::look::Look;
-use crate::motion::{build_lines, is_live, light_of, line_blur, max_scroll, word_spans, CubicBezier, Follower, LineBox, LineModel, Scroll, CUBIC_OUT, DARK, EDGE_WIDTH};
+use crate::motion::{build_lines_with_cascade, is_live, light_of, line_blur, max_scroll, word_spans, CubicBezier, Follower, LineBox, LineModel, Scroll, CUBIC_OUT, DARK, EDGE_WIDTH};
 use crate::player_model::PlayerModel;
 use crate::spicy;
+use crate::toast::Toasts;
+use lfly_core::translate::{self, TranslationStatus};
 
 const OFFSETS_KEY: &str = "lyrics-offsets";
 /// The fog's own easing (cubic-bezier(0.22, 1, 0.36, 1), 450 ms).
@@ -242,8 +244,8 @@ struct Motion {
     scroll: Scroll,
     follower: Follower,
     boxes: Vec<LineBox>,
-    /// The sheet, width and size the boxes were measured for.
-    measured: Option<(u64, u32, u32, u32)>,
+    /// The sheet, width, size and translation revision the boxes were measured for.
+    measured: Option<(u64, u32, u32, u32, u64)>,
     view_h: f64,
     placed: bool,
     paused_until: f64,
@@ -309,6 +311,14 @@ pub struct LyricsData {
     missed: HashMap<String, Instant>,
     /// Bumped when the sources change: a lookup started before is dropped.
     generation: u64,
+    /// After the user reorders/changes lyrics sources in Settings, bypass stale offline lyrics on
+    /// disk so online lookup respects the new order and refreshes saved offline lyrics.
+    bypass_offline: bool,
+    /// Cached inline translations keyed by `(track_id, target_lang, lyrics_source, line_count)`.
+    translations: HashMap<(String, String, String, usize), (TranslationStatus, Rc<Vec<Option<String>>>)>,
+    translating: std::collections::HashSet<(String, String, String, usize)>,
+    /// Bumped whenever a translation finishes so the canvas re-measures line heights.
+    translation_rev: u64,
     /// Per-song timing correction in ms (positive: the words come later), kept as Tauri keeps it.
     offsets: serde_json::Map<String, Value>,
 }
@@ -325,18 +335,34 @@ impl LyricsData {
         }
     }
 
-    /// Settings changed the sources: every song is asked again (kept lyrics stay first).
+    /// Settings changed the sources: every song is asked again (bypassing stale offline copies so
+    /// the new order actually takes effect on downloaded tracks too, matching Android v1.10.2.2).
     pub fn forget_all(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
+        self.bypass_offline = true;
         self.loading.clear();
         self.missed.clear();
         self.cache.clear();
+        self.translations.clear();
+        self.translating.clear();
+        self.translation_rev += 1;
         cx.notify();
     }
 
     pub fn new(core: Arc<Core>) -> Self {
         let offsets = lfly_core::store::get(OFFSETS_KEY).ok().flatten().and_then(|v| v.as_object().cloned()).unwrap_or_default();
-        Self { core, cache: HashMap::new(), loading: Default::default(), missed: HashMap::new(), generation: 0, offsets }
+        Self {
+            core,
+            cache: HashMap::new(),
+            loading: Default::default(),
+            missed: HashMap::new(),
+            generation: 0,
+            bypass_offline: false,
+            translations: HashMap::new(),
+            translating: Default::default(),
+            translation_rev: 0,
+            offsets,
+        }
     }
 
     /// The song's lyrics: `None` while they are being fetched (the fetch starts here).
@@ -348,16 +374,19 @@ impl LyricsData {
             self.cache.remove(&t.id);
             self.missed.remove(&t.id);
         }
-        // Kept with a download: read here, no connection needed (DownloadLyricsStore.kt).
+        // Kept with a download: read here, no connection needed (DownloadLyricsStore.kt),
+        // unless the user just changed source order in Settings and wants a fresh online lookup.
         if self.loading.contains(&t.id) {
             return None;
         }
-        // Only lyrics found count: a "not found" mark is asked online again (SonoraViewModel.kt).
-        if let Some(found) = crate::downloads::DownloadsModel::entity(cx).read(cx).kept_lyrics(&t.id).and_then(|s| s.lyrics) {
-            log::info!("lyrics of {}: kept offline", t.id);
-            let l = Some(Rc::new(found));
-            self.cache.insert(t.id.clone(), l.clone());
-            return Some(l);
+        if !self.bypass_offline {
+            // Only lyrics found count: a "not found" mark is asked online again (SonoraViewModel.kt).
+            if let Some(found) = crate::downloads::DownloadsModel::entity(cx).read(cx).kept_lyrics(&t.id).and_then(|s| s.lyrics) {
+                log::info!("lyrics of {}: kept offline", t.id);
+                let l = Some(Rc::new(found));
+                self.cache.insert(t.id.clone(), l.clone());
+                return Some(l);
+            }
         }
         if self.loading.insert(t.id.clone()) {
             let id = t.id.clone();
@@ -367,6 +396,7 @@ impl LyricsData {
             };
             let core = self.core.clone();
             let generation = self.generation;
+            let was_bypass = self.bypass_offline;
             cx.spawn(async move |this, cx| {
                 let got = core.lyrics(track).await;
                 let _ = this.update(cx, |this, cx| {
@@ -375,17 +405,23 @@ impl LyricsData {
                         return;
                     }
                     // A downloaded song keeps what was found, when the downloads bring lyrics.
-                    if let Ok(l) = &got {
+                    let fallback_offline = if was_bypass {
+                        crate::downloads::DownloadsModel::entity(cx).read(cx).kept_lyrics(&id).and_then(|s| s.lyrics)
+                    } else {
+                        None
+                    };
+                    if let Ok(Some(l)) = &got {
                         let dl = crate::downloads::DownloadsModel::entity(cx);
-                        if dl.read(cx).has(&id) && crate::prefs::Prefs::get(cx).download_lyrics {
-                            dl.update(cx, |m, cx| m.keep_lyrics(&id, l.as_ref(), cx));
+                        if dl.read(cx).has(&id) && (crate::prefs::Prefs::get(cx).download_lyrics || fallback_offline.is_some()) {
+                            dl.update(cx, |m, cx| m.keep_lyrics(&id, Some(l), cx));
                         }
                     }
                     let l = match got {
-                        Ok(l) => l.map(Rc::new),
+                        Ok(Some(l)) => Some(Rc::new(l)),
+                        Ok(None) => fallback_offline.map(Rc::new),
                         Err(e) => {
                             log::info!("lyrics: {e}");
-                            None
+                            fallback_offline.map(Rc::new)
                         }
                     };
                     this.loading.remove(&id);
@@ -399,6 +435,94 @@ impl LyricsData {
             .detach();
         }
         None
+    }
+
+    /// Switches the current track's lyrics to a specific source (`Some(id)`) or re-runs automatic
+    /// selection (`None`) from the live source picker.
+    pub fn fetch_from_source(&mut self, t: &lfly_connect::protocol::TrackRef, source_id: Option<String>, cx: &mut Context<Self>) {
+        let Some(track) = track_of(t) else { return };
+        let id = t.id.clone();
+        self.generation += 1;
+        let generation = self.generation;
+        self.loading.insert(id.clone());
+        self.missed.remove(&id);
+        self.translations.retain(|(tid, _, _, _), _| tid != &id);
+        self.translating.retain(|(tid, _, _, _)| tid != &id);
+        self.translation_rev += 1;
+        cx.notify();
+
+        let core = self.core.clone();
+        let label = source_id
+            .as_deref()
+            .and_then(|sid| lfly_yt::lyrics::SOURCES.iter().find(|s| s.id == sid).map(|s| tr(s.label)))
+            .unwrap_or_else(|| tr("Automatico"))
+            .to_string();
+        cx.spawn(async move |this, cx| {
+            let got = match source_id {
+                Some(sid) => core.lyrics_from_source(track, sid).await,
+                None => core.lyrics(track).await,
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.loading.remove(&id);
+                match got {
+                    Ok(Some(found)) => {
+                        let dl = crate::downloads::DownloadsModel::entity(cx);
+                        if dl.read(cx).has(&id) && (crate::prefs::Prefs::get(cx).download_lyrics || dl.read(cx).kept_lyrics(&id).is_some()) {
+                            dl.update(cx, |m, cx| m.keep_lyrics(&id, Some(&found), cx));
+                        }
+                        this.cache.insert(id.clone(), Some(Rc::new(found)));
+                        Toasts::say(trf("Testo aggiornato da {0}", &[&label]), cx);
+                    }
+                    Ok(None) | Err(_) => {
+                        Toasts::say(trf("Nessun testo trovato su {0}", &[&label]), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Requests or returns the cached translation for `texts` of `track_id` into `target_lang`.
+    pub(crate) fn translation_for(
+        &mut self,
+        track_id: &str,
+        source: &str,
+        texts: &[String],
+        target_lang: &str,
+        cx: &mut Context<Self>,
+    ) -> (TranslationStatus, Rc<Vec<Option<String>>>, u64) {
+        let lang = translate::normalize_lang(target_lang);
+        let key = (track_id.to_string(), lang.clone(), source.to_string(), texts.len());
+        if let Some((status, lines)) = self.translations.get(&key) {
+            return (*status, lines.clone(), self.translation_rev);
+        }
+        if self.translating.insert(key.clone()) {
+            let lyrics_id = format!("{track_id}:{source}");
+            let owned_texts = texts.to_vec();
+            let k_done = key.clone();
+            cx.spawn(async move |this, cx| {
+                let outcome = runtime().spawn(async move { translate::translate_lines(&lyrics_id, &owned_texts, &lang).await }).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.translating.remove(&k_done);
+                    match outcome {
+                        Ok(out) => {
+                            this.translations.insert(k_done, (out.status, Rc::new(out.lines)));
+                        }
+                        Err(_) => {
+                            this.translations.insert(k_done, (TranslationStatus::Failed, Rc::new(Vec::new())));
+                        }
+                    }
+                    this.translation_rev += 1;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        (TranslationStatus::Translating, Rc::new(Vec::new()), self.translation_rev)
     }
 
     /// Settings → Testi → Azzera: every saved correction forgotten.
@@ -448,11 +572,12 @@ pub struct Lyrics {
     lines: Rc<Vec<LineModel>>,
     /// When each word of each line is the one sung (motion::word_spans).
     spans: Rc<Vec<Vec<(usize, f64, f64)>>>,
-    /// Which sheet `lines` is, and the duration it was built with.
-    sheet: (u64, u64, bool),
+    /// Which sheet `lines` is, the duration, words mode and cascade flag it was built with.
+    sheet: (u64, u64, bool, bool),
     generation: u64,
     offset: f64,
     hovered: bool,
+    picker_open: bool,
     epoch: Instant,
     motion: Rc<RefCell<Motion>>,
     _subs: Vec<Subscription>,
@@ -507,10 +632,11 @@ impl Lyrics {
             lyrics: None,
             lines: Rc::new(Vec::new()),
             spans: Rc::new(Vec::new()),
-            sheet: (0, 0, true),
+            sheet: (0, 0, true, false),
             generation: 0,
             offset: 0.,
             hovered: false,
+            picker_open: false,
             epoch: Instant::now(),
             motion: Rc::new(RefCell::new(Motion::default())),
             _subs: subs,
@@ -545,16 +671,17 @@ impl Lyrics {
         self.offset = self.data.read(cx).offset(&t.id);
         match got {
             Some(l) => {
+                if self.loaded_for != t.id {
+                    self.picker_open = false;
+                }
                 self.loaded_for = t.id.clone();
                 self.shown_for = t.id.clone();
                 self.show(l);
             }
             None => {
-                // Asked again when the data arrives (it notifies); forgotten, so going back to the
-                // song before finds it in the cache.
                 self.loaded_for.clear();
-                // The same song asked again (a "none" being re-checked): what is shown stays.
                 if self.shown_for != t.id && (self.status != Status::Loading || self.lyrics.is_some()) {
+                    self.picker_open = false;
                     self.status = Status::Loading;
                     self.lyrics = None;
                     self.generation += 1;
@@ -613,8 +740,11 @@ impl Render for Lyrics {
         let align = if prefs.lyrics_center { TextAlign::Center } else { TextAlign::Left };
         let center = prefs.lyrics_center;
         let show_source = prefs.lyrics_source;
+        let translate_on = prefs.lyrics_translate && self.variant != Variant::Video;
+        let translate_lang = prefs.lyrics_translate_lang.clone();
         let reduce = crate::prefs::Prefs::reduce_motion(cx);
         let side = self.variant == Variant::Side;
+        let is_video = self.variant == Variant::Video;
         // `--lyrics-ink`: white over the cover's light, the text colour in the panel.
         let base = if side { self.look.read(cx).scheme.text } else { white() };
         let ink = move |a: f32| base.opacity(a);
@@ -630,6 +760,246 @@ impl Render for Lyrics {
         let Some(track) = track else {
             return div().p(px(24.)).px(px(PAD_X)).text_size(px(15.)).text_color(ink(0.7)).child(tr("Fai partire un brano per vederne il testo.")).into_any_element();
         };
+
+        let status_pill = |status: TranslationStatus, s: &crate::theme::Scheme| -> Option<AnyElement> {
+            let msg = match status {
+                TranslationStatus::Translating => tr("Traduzione in corso…"),
+                TranslationStatus::SameLanguage => tr("Già nella tua lingua"),
+                TranslationStatus::Failed => tr("Traduzione non riuscita"),
+                _ => return None,
+            };
+            Some(
+                div()
+                    .absolute()
+                    .top(px(10.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px(px(12.))
+                            .py(px(5.))
+                            .rounded_full()
+                            .bg(s.surface.hsla(0.88))
+                            .border_1()
+                            .border_color(s.glass_border)
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(s.text2)
+                            .child(msg),
+                    )
+                    .into_any_element(),
+            )
+        };
+
+        let source_picker = |current_source: Option<String>, track_ref: lfly_connect::protocol::TrackRef, cx: &mut Context<Self>| -> Option<AnyElement> {
+            if !self.picker_open || is_video {
+                return None;
+            }
+            let s = self.look.read(cx).scheme.clone();
+            let accent = s.accent.hsla(1.);
+            let ordered = prefs.lyrics_sources().ordered();
+            let has_key = prefs.lyrics_sources().key().is_some();
+            let me_close = cx.entity().downgrade();
+            let data = self.data.clone();
+            let mut items: Vec<AnyElement> = Vec::new();
+            let make_row = |id_str: String, label_str: String, active: bool, disabled: bool, pick_id: Option<String>| {
+                let data = data.clone();
+                let track_ref = track_ref.clone();
+                let me_close = me_close.clone();
+                div()
+                    .id(SharedString::from(format!("lpick-{id_str}")))
+                    .h(px(32.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .rounded(px(10.))
+                    .text_size(px(12.5))
+                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                    .text_color(if active { accent } else { s.text })
+                    .when(disabled, |d| d.opacity(0.4))
+                    .when(!disabled, |d| {
+                        d.cursor_pointer().hover(|d| d.bg(s.text.opacity(0.08))).on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let _ = me_close.update(cx, |this, cx| {
+                                this.picker_open = false;
+                                cx.notify();
+                            });
+                            data.update(cx, |d, cx| d.fetch_from_source(&track_ref, pick_id.clone(), cx));
+                        })
+                    })
+                    .child(div().truncate().child(label_str))
+                    .when(active, |d| d.child(icon("check", 13., accent)))
+                    .into_any_element()
+            };
+            items.push(make_row("auto".into(), tr("Automatico").to_string(), false, false, None));
+            for src in ordered {
+                let active = current_source.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(src.label));
+                let disabled = src.needs_key && !has_key;
+                items.push(make_row(src.id.to_string(), tr(src.label).to_string(), active, disabled, Some(src.id.to_string())));
+            }
+            Some(
+                div()
+                    .absolute()
+                    .bottom(px(52.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("lyr-source-picker")
+                            .w(px(230.))
+                            .max_h(px(260.))
+                            .overflow_y_scroll()
+                            .p(px(6.))
+                            .rounded(px(16.))
+                            .bg(s.surface.hsla(0.95))
+                            .border_1()
+                            .border_color(s.glass_border)
+                            .shadow(vec![BoxShadow { color: black().opacity(0.4), offset: point(px(0.), px(12.)), blur_radius: px(28.), spread_radius: px(0.), inset: false }])
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .children(items),
+                    )
+                    .into_any_element(),
+            )
+        };
+
+        let capsule_tools = |show_offset: bool, cx: &mut Context<Self>| -> AnyElement {
+            let me = cx.entity().downgrade();
+            let s = self.look.read(cx).scheme.clone();
+            let text = s.text;
+            let accent = s.accent.hsla(1.);
+            let sep = crate::track_row::separator(&s);
+            let offset_label = {
+                let sign = if self.offset > 0. { "+" } else if self.offset < 0. { "−" } else { "±" };
+                format!("{sign}{} s", crate::i18n::decimal(self.offset.abs() / 1000., 1))
+            };
+            let nudge = |id: &'static str, label: SharedString, ms: f64, min_w: f32, moved: bool| {
+                let me = me.clone();
+                div()
+                    .id(id)
+                    .min_w(px(min_w))
+                    .h(px(28.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .when(moved, |d| d.text_color(accent))
+                    .hover(|d| d.bg(ink(0.1)))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = me.update(cx, |this, cx| this.nudge(ms, cx));
+                    })
+                    .child(label)
+            };
+            let prefs_ent = crate::prefs::Prefs::entity(cx);
+            let me_pick = me.clone();
+            let picker_open = self.picker_open;
+            let visible = self.hovered || picker_open;
+            div()
+                .absolute()
+                .bottom(px(10.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .when(!visible, |d| d.invisible())
+                .child(
+                    div()
+                        .relative()
+                        .rounded_full()
+                        .child(glass::glass_layer(glass_look, px(17.), glass::Pointer::default()))
+                        .child(
+                            div()
+                                .relative()
+                                .p(px(3.))
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text)
+                                .when(show_offset, |d| {
+                                    d.child(nudge("lyr-earlier", "−".into(), -250., 28., false))
+                                        .child(nudge("lyr-reset", offset_label.into(), 0., 58., self.offset != 0.))
+                                        .child(nudge("lyr-later", "+".into(), 250., 28., false))
+                                        .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(sep))
+                                })
+                                .child(
+                                    div()
+                                        .id("lyr-translate")
+                                        .h(px(28.))
+                                        .px(px(10.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .when(translate_on, |d| d.text_color(accent).bg(accent.opacity(0.14)))
+                                        .when(!translate_on, |d| d.hover(|d| d.bg(ink(0.1))))
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            prefs_ent.update(cx, |p, cx| p.update(|d| d.lyrics_translate = !d.lyrics_translate, cx));
+                                        })
+                                        .child(tr("Traduci")),
+                                )
+                                .child(
+                                    div()
+                                        .id("lyr-source-btn")
+                                        .h(px(28.))
+                                        .px(px(10.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .when(picker_open, |d| d.text_color(accent).bg(accent.opacity(0.14)))
+                                        .when(!picker_open, |d| d.hover(|d| d.bg(ink(0.1))))
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            let _ = me_pick.update(cx, |this, cx| {
+                                                this.picker_open = !this.picker_open;
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(tr("Fonte")),
+                                )
+                                // The side panel's way to the page: a rule, then "expand".
+                                .when_some(self.nav.clone().filter(|_| side), |d, nav| {
+                                    d.child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(sep)).child(
+                                        div()
+                                            .id("lyr-expand")
+                                            .min_w(px(28.))
+                                            .h(px(28.))
+                                            .px(px(8.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded_full()
+                                            .cursor_pointer()
+                                            .hover(|d| d.bg(ink(0.1)))
+                                            .on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                nav.update(cx, |n, cx| n.go(crate::nav::Route::Lyrics, cx));
+                                            })
+                                            .child(icon("g-expand", 13., text)),
+                                    )
+                                }),
+                        ),
+                )
+                .into_any_element()
+        };
+
         match self.status {
             Status::Loading => {
                 return div()
@@ -642,50 +1012,112 @@ impl Render for Lyrics {
                     .into_any_element()
             }
             Status::None => {
+                let me_h = cx.entity().downgrade();
+                let picker = source_picker(None, track.clone(), cx);
+                let tools = (!is_video).then(|| capsule_tools(false, cx));
                 return div()
-                    .p(px(24.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(10.))
-                    .text_size(px(15.))
-                    .text_color(ink(0.7))
-                    .child(icon("lyrics", 30., ink(0.7)))
-                    .child(trf("Nessun testo trovato per “{0}”.", &[&track.title]))
-                    .into_any_element()
+                    .id("lyrics-none")
+                    .relative()
+                    .size_full()
+                    .on_hover(move |hovered, _, cx| {
+                        let _ = me_h.update(cx, |this, cx| {
+                            this.hovered = *hovered;
+                            cx.notify();
+                        });
+                    })
+                    .child(
+                        div()
+                            .p(px(24.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(10.))
+                            .text_size(px(15.))
+                            .text_color(ink(0.7))
+                            .child(icon("lyrics", 30., ink(0.7)))
+                            .child(trf("Nessun testo trovato per “{0}”.", &[&track.title])),
+                    )
+                    .children(picker)
+                    .children(tools)
+                    .into_any_element();
             }
             Status::Ready => {}
         }
         let lyrics = self.lyrics.clone().expect("ready");
         let Some(synced) = lyrics.synced.as_ref().filter(|s| !s.is_empty()) else {
-            // Plain text: a page to scroll.
+            // Plain text: a page to scroll, with optional inline translation + live source picker.
+            let raw_lines: Vec<String> = lyrics.plain.clone().unwrap_or_default().lines().map(str::to_string).collect();
+            let (tr_status, tr_lines, _) = if translate_on && !raw_lines.is_empty() {
+                self.data.update(cx, |d, cx| d.translation_for(&track.id, &lyrics.source, &raw_lines, &translate_lang, cx))
+            } else {
+                (TranslationStatus::Idle, Rc::new(Vec::new()), 0)
+            };
+            let s = self.look.read(cx).scheme.clone();
+            let pill = translate_on.then(|| status_pill(tr_status, &s)).flatten();
+            let picker = source_picker(Some(lyrics.source.clone()), track.clone(), cx);
+            let tools = (!is_video).then(|| capsule_tools(false, cx));
+            let me_h = cx.entity().downgrade();
+            let body_sz = size * 0.7;
+            let tr_sz = (body_sz * 0.74).max(13.);
             return div()
-                .id(("lyrics-plain", self.generation as usize))
+                .id(("lyrics-plain-wrap", self.generation as usize))
+                .relative()
                 .size_full()
-                .overflow_y_scroll()
-                .pt(px(24.))
-                .px(px(PAD_X))
-                .child(div().text_size(px(size * 0.7)).line_height(px(size * 0.7 * 1.55)).font_weight(FontWeight::BOLD).children(
-                    lyrics.plain.clone().unwrap_or_default().lines().map(|l| div().min_h(px(size * 0.7 * 1.55)).child(l.to_string())).collect::<Vec<_>>(),
-                ))
-                .when(show_source, |d| d.child(div().mt(px(24.)).text_size(px(12.)).text_color(ink(0.5)).child(trf("Testo da {0}", &[&lyrics.source]))))
-                .child(div().h(relative(0.4)))
+                .on_hover(move |hovered, _, cx| {
+                    let _ = me_h.update(cx, |this, cx| {
+                        this.hovered = *hovered;
+                        cx.notify();
+                    });
+                })
+                .child(
+                    div()
+                        .id(("lyrics-plain", self.generation as usize))
+                        .size_full()
+                        .overflow_y_scroll()
+                        .pt(px(24.))
+                        .px(px(PAD_X))
+                        .child(div().flex().flex_col().gap(px(4.)).children(raw_lines.iter().enumerate().map(|(idx, line)| {
+                            let tr_opt = tr_lines.get(idx).and_then(|o| o.as_ref()).cloned();
+                            div()
+                                .min_h(px(body_sz * 1.45))
+                                .flex()
+                                .flex_col()
+                                .child(div().text_size(px(body_sz)).line_height(px(body_sz * 1.45)).font_weight(FontWeight::BOLD).child(line.clone()))
+                                .when_some(tr_opt, |d, t| {
+                                    d.child(div().mb(px(6.)).text_size(px(tr_sz)).line_height(px(tr_sz * 1.35)).font_weight(FontWeight::MEDIUM).text_color(ink(0.68)).child(t))
+                                })
+                        })))
+                        .when(show_source, |d| d.child(div().mt(px(24.)).text_size(px(12.)).text_color(ink(0.5)).child(trf("Testo da {0}", &[&lyrics.source]))))
+                        .child(div().h(relative(0.4))),
+                )
+                .children(pill)
+                .children(picker)
+                .children(tools)
                 .into_any_element();
         };
 
-        // The sheet, built again when the song or its duration changes.
-        // Whole lines instead of word by word, when asked.
+        // The sheet, built again when the song, its duration, words or cascade setting changes.
         let words = self.words.unwrap_or(prefs.lyrics_words);
-        if self.sheet != (self.generation, duration, words) {
-            self.lines = Rc::new(build_lines(synced, duration as f64, !words));
+        let cascade = prefs.lyrics_line_cascade;
+        if self.sheet != (self.generation, duration, words, cascade) {
+            self.lines = Rc::new(build_lines_with_cascade(synced, duration as f64, !words, cascade));
             self.spans = Rc::new(self.lines.iter().map(word_spans).collect());
-            self.sheet = (self.generation, duration, words);
+            self.sheet = (self.generation, duration, words, cascade);
             let mut st = self.motion.borrow_mut();
             st.measured = None;
             st.on = vec![(false, -1e9); self.lines.len()];
             st.blur = vec![Blur::STILL; self.lines.len()];
             st.words.clear();
         }
+
+        let (tr_status, tr_lines, tr_rev) = if translate_on {
+            let texts: Vec<String> = synced.iter().map(|l| l.text.clone()).collect();
+            self.data.update(cx, |d, cx| d.translation_for(&track.id, &lyrics.source, &texts, &translate_lang, cx))
+        } else {
+            (TranslationStatus::Idle, Rc::new(Vec::new()), 0)
+        };
+        let tr_lines_canvas = tr_lines.clone();
+        let tr_key = if translate_on { tr_rev + 1 } else { 0 };
 
         let lines = self.lines.clone();
         let spans = self.spans.clone();
@@ -726,16 +1158,20 @@ impl Render for Lyrics {
                 let main_lh = size * 1.3;
                 let bg_size = size * 0.72;
                 let bg_lh = bg_size * 1.3;
+                let tr_size = (size * 0.62).max(13.);
+                let tr_lh = tr_size * 1.32;
                 let pad_y = size * 0.36;
                 let bg_font = Font { weight: FontWeight::SEMIBOLD, ..font.clone() };
+                let tr_font = Font { weight: FontWeight::MEDIUM, ..font.clone() };
 
                 // Every line measured at this width: its box, as offsetTop/offsetHeight.
-                let key = (generation, width.round() as u32, f32::from(bounds.size.height).round() as u32, (size * 10.).round() as u32);
+                let key = (generation, width.round() as u32, f32::from(bounds.size.height).round() as u32, (size * 10.).round() as u32, tr_key);
                 if st.measured != Some(key) {
                     let mut top = PAD_TOP as f64;
                     st.boxes = lines
                         .iter()
-                        .map(|l| {
+                        .enumerate()
+                        .map(|(idx, l)| {
                             let inner = if l.instrumental {
                                 32.
                             } else {
@@ -751,6 +1187,9 @@ impl Render for Lyrics {
                                 let mut h = rows(&painted, size, &font) as f32 * main_lh;
                                 if let Some(bg) = &l.bg {
                                     h += 4. + rows(bg, bg_size, &bg_font) as f32 * bg_lh;
+                                }
+                                if let Some(tr_text) = tr_lines_canvas.get(idx).and_then(|o| o.as_deref()) {
+                                    h += 4. + rows(tr_text, tr_size, &tr_font) as f32 * tr_lh;
                                 }
                                 h
                             };
@@ -1033,12 +1472,30 @@ impl Render for Lyrics {
                             if let Ok(shaped) = window.text_system().shape_text(SharedString::from(bg.clone()), px(bg_size), &[run], Some(px(text_w)), None) {
                                 oy += px(4.);
                                 placed.clear();
-                                place(&shaped, point(text_origin.x, oy), px(bg_lh), align, px(text_w), &mut placed);
+                                oy = place(&shaped, point(text_origin.x, oy), px(bg_lh), align, px(text_w), &mut placed);
                                 for p in &placed {
                                     let _ = if p.emoji {
                                         window.paint_emoji(p.at, p.font, p.glyph, px(bg_size))
                                     } else {
                                         window.paint_glyph_fx(p.at, p.font, p.glyph, px(bg_size), ink(a * alpha), blur, 1., p.at)
+                                    };
+                                }
+                            }
+                        }
+                        if let Some(tr_text) = tr_lines_canvas.get(i).and_then(|o| o.as_deref()) {
+                            let p = (((now - st.on[i].1) / 330.).clamp(0., 1.)) as f32;
+                            let (from, to) = if on { (0.34, 0.80) } else { (0.80, 0.34) };
+                            let a = from + (to - from) * p;
+                            let run = TextRun { len: tr_text.len(), font: tr_font.clone(), color: white(), background_color: None, underline: None, strikethrough: None };
+                            if let Ok(shaped) = window.text_system().shape_text(SharedString::from(tr_text.to_string()), px(tr_size), &[run], Some(px(text_w)), None) {
+                                oy += px(4.);
+                                placed.clear();
+                                place(&shaped, point(text_origin.x, oy), px(tr_lh), align, px(text_w), &mut placed);
+                                for p in &placed {
+                                    let _ = if p.emoji {
+                                        window.paint_emoji(p.at, p.font, p.glyph, px(tr_size))
+                                    } else {
+                                        window.paint_glyph_fx(p.at, p.font, p.glyph, px(tr_size), ink(a * alpha), blur, 1., p.at)
                                     };
                                 }
                             }
@@ -1086,84 +1543,12 @@ impl Render for Lyrics {
         .size_full();
 
         let me = cx.entity().downgrade();
-        let (me1, me2, me3) = (me.clone(), me.clone(), me.clone());
+        let (me1, me2, me3) = (me.clone(), me.clone(), me);
         let (m1, m2, m3) = (self.motion.clone(), self.motion.clone(), self.motion.clone());
-        let offset_label = {
-            let sign = if self.offset > 0. { "+" } else if self.offset < 0. { "−" } else { "±" };
-            format!("{sign}{} s", crate::i18n::decimal(self.offset.abs() / 1000., 1))
-        };
-        let nudge = |id: &'static str, label: SharedString, ms: f64, min_w: f32, moved: bool| {
-            let me = me.clone();
-            div()
-                .id(id)
-                .min_w(px(min_w))
-                .h(px(28.))
-                .px(px(8.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .cursor_pointer()
-                .when(moved, |d| d.text_color(self.look.read(cx).scheme.accent.hsla(1.)))
-                .hover(|d| d.bg(ink(0.1)))
-                .on_click(move |_, _, cx| {
-                    // Not a click on the line under the capsule as well.
-                    cx.stop_propagation();
-                    let _ = me.update(cx, |this, cx| this.nudge(ms, cx));
-                })
-                .child(label)
-        };
-        let text = self.look.read(cx).scheme.text;
-        let sync = div()
-            .absolute()
-            .bottom(px(10.))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .when(!self.hovered, |d| d.invisible())
-            .child(
-                div()
-                    .relative()
-                    .rounded_full()
-                    .child(glass::glass_layer(glass_look, px(17.), glass::Pointer::default()))
-                    .child(
-                        div()
-                            .relative()
-                            .p(px(3.))
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(text)
-                            .child(nudge("lyr-earlier", "−".into(), -250., 30., false))
-                            .child(nudge("lyr-reset", offset_label.into(), 0., 64., self.offset != 0.))
-                            .child(nudge("lyr-later", "+".into(), 250., 30., false))
-                            // The side panel's way to the page: a rule, then "expand".
-                            .when_some(self.nav.clone().filter(|_| side), |d, nav| {
-                                d.child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(crate::track_row::separator(&self.look.read(cx).scheme)))
-                                    .child(
-                                        div()
-                                            .id("lyr-expand")
-                                            .min_w(px(30.))
-                                            .h(px(28.))
-                                            .px(px(8.))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded_full()
-                                            .cursor_pointer()
-                                            .hover(|d| d.bg(ink(0.1)))
-                                            .on_click(move |_, _, cx| {
-                                                cx.stop_propagation();
-                                                nav.update(cx, |n, cx| n.go(crate::nav::Route::Lyrics, cx));
-                                            })
-                                            .child(icon("g-expand", 13., text)),
-                                    )
-                            }),
-                    ),
-            );
+        let s = self.look.read(cx).scheme.clone();
+        let pill = translate_on.then(|| status_pill(tr_status, &s)).flatten();
+        let picker = source_picker(Some(lyrics.source.clone()), track.clone(), cx);
+        let sync = (!is_video).then(|| capsule_tools(true, cx));
 
         let root = div()
             .id("lyrics")
@@ -1192,9 +1577,16 @@ impl Render for Lyrics {
             })
             .on_click(move |e, _, cx| {
                 let line = m2.borrow().rects.iter().position(|r| r.contains(&e.position()));
-                if let Some(i) = line {
-                    let _ = me3.update(cx, |this, cx| this.seek(i, cx));
-                }
+                let _ = me3.update(cx, |this, cx| {
+                    if this.picker_open {
+                        this.picker_open = false;
+                        cx.notify();
+                        return;
+                    }
+                    if let Some(i) = line {
+                        this.seek(i, cx);
+                    }
+                });
             })
             .on_scroll({
                 let me = cx.entity().downgrade();
@@ -1215,7 +1607,9 @@ impl Render for Lyrics {
                 }
             })
             .child(sheet)
-            .child(sync);
+            .children(pill)
+            .children(picker)
+            .children(sync);
         if side {
             root.into_any_element()
         } else {

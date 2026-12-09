@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! `lfly-web`: the native app's web helper (it has no webview of its own). Each mode opens one
 //! page, prints one line of JSON on stdout and exits; the app runs it only when needed.
 //!
@@ -26,6 +28,8 @@ const LOGIN_URL: &str = "https://accounts.spotify.com/login?continue=https%3A%2F
 const PLAYER_URL: &str = "https://open.spotify.com/";
 const YT_LOGIN_URL: &str = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&prompt=select_account&continue=https%3A%2F%2Fmusic.youtube.com%2F";
 const YT_MUSIC: &str = "https://music.youtube.com/";
+const FIREBASE_CLIENT_ID: &str = "301589786583-6puupucj29plp9ramifbj7s0rhldrp1s.apps.googleusercontent.com";
+const FIREBASE_HANDLER: &str = "https://lfly-c6a50.firebaseapp.com/__/auth/handler";
 /// Google refuses sign-in from browsers it doesn't know; the window presents itself as Firefox
 /// (the Tauri app does the same).
 const YT_LOGIN_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:144.0) Gecko/20100101 Firefox/144.0";
@@ -49,6 +53,27 @@ const YTCFG_PROBE: &str = r#"(function () {
     return null;
   }
 })()"#;
+
+/// WebKitGTK aborts when a sign-in page (e.g. Google's anti-bot script) opens WebAudio on Linux
+/// systems without GStreamer's `autoaudiosink` (`gst-plugins-good`). Sign-in pages never need
+/// real audio, so disabling WebAudio prevents `WebKitWebProcess` from crashing after email entry.
+const NO_WEBAUDIO_SCRIPT: &str = r#"
+(function () {
+  try {
+    ['AudioContext', 'webkitAudioContext', 'OfflineAudioContext', 'webkitOfflineAudioContext'].forEach(function (k) {
+      try { Object.defineProperty(window, k, { value: undefined, configurable: true, writable: false }); } catch (e) {}
+    });
+    if (window.HTMLMediaElement && window.HTMLMediaElement.prototype) {
+      window.HTMLMediaElement.prototype.play = function () { return Promise.reject(new Error('disabled')); };
+    }
+  } catch (e) {}
+  try {
+    if (String(window.location.href).indexOf('https://lfly-c6a50.firebaseapp.com/__/auth/handler') === 0) {
+      window.ipc.postMessage(String(window.location.href));
+    }
+  } catch (e) {}
+})();
+"#;
 
 /// Reports every `/api/token` answer the page receives (fetch or XHR), with the browser's
 /// user agent, which the app then sends along with the token.
@@ -93,8 +118,9 @@ fn main() {
         "spotify-login" => login(),
         "spotify-token" => token(),
         "ytmusic-login" => ytmusic_login(),
+        "firebase-login" => firebase_login(),
         _ => {
-            eprintln!("usage: lfly-web spotify-login | spotify-token | ytmusic-login");
+            eprintln!("usage: lfly-web spotify-login | spotify-token | ytmusic-login | firebase-login");
             std::process::exit(64);
         }
     }
@@ -111,8 +137,18 @@ fn build(builder: WebViewBuilder, window: &Window) -> wry::Result<WebView> {
     #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))]
     {
         use tao::platform::unix::WindowExtUnix;
-        use wry::WebViewBuilderExtUnix;
-        builder.build_gtk(window.default_vbox().expect("gtk box"))
+        use webkit2gtk::{SettingsExt, WebViewExt};
+        use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
+        let wv = builder.build_gtk(window.default_vbox().expect("gtk box"))?;
+        // Disable WebKitGTK's GStreamer media/WebAudio pipelines in sign-in windows:
+        // wry turns WebAudio on by default, which aborts WebKitWebProcess on Linux
+        // systems without GStreamer's `autoaudiosink` plugin (e.g. Google's BotGuard iframe).
+        if let Some(settings) = wv.webview().settings() {
+            settings.set_enable_webaudio(false);
+            settings.set_enable_media(false);
+            settings.set_enable_media_stream(false);
+        }
+        Ok(wv)
     }
     #[cfg(not(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd")))]
     {
@@ -158,7 +194,15 @@ fn ytmusic_login() {
         .with_inner_size(LogicalSize::new(520.0, 720.0))
         .build(&event_loop)
         .expect("window");
-    let webview = build(WebViewBuilder::new().with_incognito(true).with_user_agent(YT_LOGIN_UA).with_url(YT_LOGIN_URL), &window).expect("webview");
+    let webview = build(
+        WebViewBuilder::new()
+            .with_incognito(true)
+            .with_user_agent(YT_LOGIN_UA)
+            .with_initialization_script_for_main_only(NO_WEBAUDIO_SCRIPT, false)
+            .with_url(YT_LOGIN_URL),
+        &window,
+    )
+    .expect("webview");
     let started = Instant::now();
     let mut asking = false;
     event_loop.run(move |event, _, flow| {
@@ -192,6 +236,85 @@ fn ytmusic_login() {
                     .map(|all| all.iter().map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>().join("; "))
                     .unwrap_or_default();
                 say(&serde_json::json!({ "cookie": cookie, "probe": probe }).to_string());
+            }
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => std::process::exit(1),
+            _ => {}
+        }
+    });
+}
+
+fn extract_id_token(url: &str) -> Option<String> {
+    if !url.starts_with(FIREBASE_HANDLER) {
+        return None;
+    }
+    let tail = url
+        .split_once('#')
+        .map(|(_, f)| f)
+        .or_else(|| url.split_once('?').map(|(_, q)| q))?;
+    for pair in tail.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "id_token" && !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn firebase_login() {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1u128, |d| d.as_nanos())
+        ^ ((std::process::id() as u128) << 64);
+    let url = format!(
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id={FIREBASE_CLIENT_ID}&redirect_uri=https%3A%2F%2Flfly-c6a50.firebaseapp.com%2F__%2Fauth%2Fhandler&response_type=id_token&scope=openid%20email%20profile&nonce={nonce:x}&prompt=select_account"
+    );
+    let event_loop = EventLoopBuilder::<Found>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let window = WindowBuilder::new()
+        .with_title("Account LFly · Google")
+        .with_inner_size(LogicalSize::new(520.0, 720.0))
+        .build(&event_loop)
+        .expect("window");
+    let nav_proxy = proxy.clone();
+    let ipc_proxy = proxy.clone();
+    let webview = build(
+        WebViewBuilder::new()
+            .with_incognito(true)
+            .with_user_agent(YT_LOGIN_UA)
+            .with_initialization_script_for_main_only(NO_WEBAUDIO_SCRIPT, false)
+            .with_ipc_handler(move |req| {
+                if let Some(tok) = extract_id_token(req.body()) {
+                    let _ = ipc_proxy.send_event(Found::Token(tok));
+                }
+            })
+            .with_navigation_handler(move |next_url| {
+                if let Some(tok) = extract_id_token(&next_url) {
+                    let _ = nav_proxy.send_event(Found::Token(tok));
+                    return false;
+                }
+                true
+            })
+            .with_url(&url),
+        &window,
+    )
+    .expect("webview");
+    let started = Instant::now();
+    event_loop.run(move |event, _, flow| {
+        *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(500));
+        match event {
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                if let Ok(cur) = webview.url() {
+                    if let Some(tok) = extract_id_token(&cur) {
+                        say(&serde_json::json!({ "id_token": tok }).to_string());
+                    }
+                }
+                if started.elapsed() > Duration::from_secs(900) {
+                    std::process::exit(1);
+                }
+            }
+            Event::UserEvent(Found::Token(tok)) => {
+                say(&serde_json::json!({ "id_token": tok }).to_string());
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => std::process::exit(1),
             _ => {}

@@ -186,8 +186,10 @@ impl SettingsPage {
             cx.observe(&crate::media::SystemMedia::entity(cx), |_, _, cx| cx.notify()),
             cx.observe(&crate::downloads::DownloadsModel::entity(cx), |_, _, cx| cx.notify()),
             cx.observe(&crate::sync::SyncModel::entity(cx), |_, _, cx| cx.notify()),
+            cx.observe(&crate::updater::UpdaterModel::entity(cx), |_, _, cx| cx.notify()),
             cx.observe(&crate::midi::MidiModel::entity(cx), |_, _, cx| cx.notify()),
             cx.observe(&crate::account::AccountModel::entity(cx), |_, _, cx| cx.notify()),
+            cx.observe(&crate::social::SocialModel::entity(cx), |_, _, cx| cx.notify()),
             cx.observe(&crate::connect::ConnectModel::entity(cx), |_, _, cx| cx.notify()),
             cx.subscribe(&model, |_, _, _: &crate::player_model::PlayerEvent, cx| cx.notify()),
         ];
@@ -1110,15 +1112,72 @@ impl SettingsPage {
     fn lyrics(&mut self, i: &Ink, p: &PrefsData, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let sources = self.lyrics_sources(i, p, window, cx);
         let prefs = Prefs::entity(cx);
-        let (p1, p2, p3, p4) = (prefs.clone(), prefs.clone(), prefs.clone(), prefs);
-        let (words, source) = (p.lyrics_words, p.lyrics_source);
+        let (p1, p1b, p2, p3, p4, p5, p6) = (prefs.clone(), prefs.clone(), prefs.clone(), prefs.clone(), prefs.clone(), prefs.clone(), prefs);
+        let (words, cascade, source, translate) = (p.lyrics_words, p.lyrics_line_cascade, p.lyrics_source, p.lyrics_translate);
+        let tr_lang = p.lyrics_translate_lang.clone();
         let data = self.lyrics.clone();
+        let translation_group = group(
+            tr("Traduzione"),
+            Some(tr("Mostra la traduzione sotto ogni riga, sia per i testi sincronizzati sia per quelli solo testo.")),
+            i,
+        )
+        .child(list(
+            vec![
+                row()
+                    .child(label(tr("Traduci i testi"), Some(tr("Puoi attivarla o spegnerla al volo anche nella vista testi.").into()), i))
+                    .child(switch("sw-lyrics-translate", translate, false, i, move |cx| {
+                        p5.update(cx, |p, cx| p.update(|d| d.lyrics_translate = !translate, cx))
+                    }))
+                    .into_any_element(),
+                row()
+                    .child(label(tr("Lingua di traduzione"), Some(lfly_core::translate::language_label(&tr_lang).to_string()), i))
+                    .child(
+                        div()
+                            .id("tr-lang-list")
+                            .flex()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap(px(6.))
+                            .max_w(px(400.))
+                            .max_h(px(164.))
+                            .overflow_y_scroll()
+                            .pr(px(4.))
+                            .children(lfly_core::translate::LANGUAGES.iter().map(|&(code, name)| {
+                                let on = tr_lang == code;
+                                let p6 = p6.clone();
+                                div()
+                                    .id(SharedString::from(format!("tr-lang-{code}")))
+                                    .h(px(28.))
+                                    .px(px(10.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded_full()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .cursor_pointer()
+                                    .when(on, |d| d.bg(i.accent).text_color(i.on_accent))
+                                    .when(!on, |d| d.bg(i.fill).text_color(i.text2).hover(|d| d.bg(i.fill2).text_color(i.s_text)))
+                                    .on_click(move |_, _, cx| {
+                                        p6.update(cx, |p, cx| p.update(|d| d.lyrics_translate_lang = code.to_string(), cx));
+                                    })
+                                    .child(name)
+                            })),
+                    )
+                    .into_any_element(),
+            ],
+            i,
+        ))
+        .into_any_element();
         vec![group(tr("Testi"), None, i)
             .child(list(
                 vec![
                     row()
                         .child(label(tr("Parola per parola"), Some(tr("Ogni sillaba si accende mentre la canti, quando la fonte ha i tempi delle parole. Spento: righe intere.").into()), i))
                         .child(switch("sw-words", words, false, i, move |cx| p1.update(cx, |p, cx| p.update(|d| d.lyrics_words = !words, cx))))
+                        .into_any_element(),
+                    row()
+                        .child(label(tr("Effetto cascata senza tempi parola"), Some(tr("Quando una fonte ha solo le righe, illumina le parole una dopo l'altra (50 ms) invece dell'intera riga come sul telefono.").into()), i))
+                        .child(switch("sw-cascade", cascade, false, i, move |cx| p1b.update(cx, |p, cx| p.update(|d| d.lyrics_line_cascade = !cascade, cx))))
                         .into_any_element(),
                     row()
                         .child(label(tr("Dimensione"), None, i))
@@ -1146,7 +1205,7 @@ impl SettingsPage {
                 ],
                 i,
             ))
-            .into_any_element(), self.full_player(i, p, cx)]
+            .into_any_element(), translation_group, self.full_player(i, p, cx)]
         .into_iter()
         .chain(sources)
         .collect()
@@ -1746,8 +1805,10 @@ impl SettingsPage {
                 ))
             }
         };
+        let lfly_social = self.social_account_group(i, cx);
         let spotify = self.spotify_group(i, cx);
         vec![
+            lfly_social,
             yt.into_any_element(),
             spotify,
             group("Discord", None, i)
@@ -1767,6 +1828,81 @@ impl SettingsPage {
     }
 
     /// The phone's Spotify row: connect, import the library, disconnect.
+    fn social_account_group(&mut self, i: &Ink, cx: &mut Context<Self>) -> AnyElement {
+        let social = crate::social::SocialModel::entity(cx);
+        let (user, signing_in) = {
+            let s = social.read(cx);
+            (s.user.clone(), s.signing_in)
+        };
+        let foot = tr("Sincronizza chat 1-a-1, stato \"In ascolto ora\" e Chat Jam tra telefono e computer con il tuo account Google.");
+        match user {
+            Some(who) => {
+                let avatar = who.photo_url.as_ref().and_then(|u| self.covers.update(cx, |c, cx| c.get(u, cx)));
+                let ask = self.asking("social-signout");
+                let me = cx.entity().downgrade();
+                let code = who.friend_code.clone();
+                let code_copy = code.clone();
+                let sub = if code.is_empty() {
+                    who.email.clone()
+                } else {
+                    format!("{} · {}", who.email, trf("Codice: {0}", &[&code]))
+                };
+                let mut rows = vec![row()
+                    .child(
+                        div()
+                            .size(px(48.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(i.fill)
+                            .children(avatar.map(|a| img(a).size_full().object_fit(ObjectFit::Cover).rounded_full())),
+                    )
+                    .child(label(&who.display_name, Some(sub), i))
+                    .when(!code.is_empty(), |d| {
+                        d.child(button("social-copy-code", tr("Copia codice"), false, false, i).on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(code_copy.clone()));
+                            crate::toast::Toasts::say(tr("Codice copiato"), cx);
+                        }))
+                    })
+                    .child(button("social-signout", if ask { tr("Sicuro? Esci") } else { tr("Esci") }, ask, false, i).on_click(move |_, _, cx| {
+                        let social = social.clone();
+                        let _ = me.update(cx, |this, cx| {
+                            if this.asking("social-signout") {
+                                this.confirm = None;
+                                social.update(cx, |s, cx| s.sign_out(cx));
+                            } else {
+                                this.confirm = Some(Confirm { what: "social-signout", at: Instant::now() });
+                            }
+                            cx.notify();
+                        });
+                    }))
+                    .into_any_element()];
+                let _ = &mut rows;
+                group(tr("Account LFly"), Some(foot), i).child(list(rows, i)).into_any_element()
+            }
+            None => {
+                let available = crate::spotify_account::SpotifyModel::available();
+                let caption = if signing_in {
+                    tr("Accedi nella finestra di Google…")
+                } else if available {
+                    tr("Usa chat, amici e Chat Jam anche sul computer.")
+                } else {
+                    tr("Manca lfly-web accanto all'app: impossibile aprire l'accesso Google.")
+                };
+                group(tr("Account LFly"), Some(foot), i)
+                    .child(list(
+                        vec![row()
+                            .child(label(tr("Accedi con Google"), Some(caption.to_string()), i))
+                            .child(button("social-in", tr("Accedi"), true, signing_in || !available, i).on_click(move |_, _, cx| {
+                                social.update(cx, |s, cx| s.sign_in(cx));
+                            }))
+                            .into_any_element()],
+                        i,
+                    ))
+                    .into_any_element()
+            }
+        }
+    }
+
     fn spotify_group(&mut self, i: &Ink, cx: &mut Context<Self>) -> AnyElement {
         use crate::spotify_account::{Busy, SpotifyModel};
         let model = SpotifyModel::entity(cx);
@@ -1861,6 +1997,27 @@ impl SettingsPage {
                 })
                 .collect()
         };
+        let upd = crate::updater::UpdaterModel::entity(cx);
+        let upd_state = upd.read(cx).state.clone();
+        let (upd_sub, upd_btn, upd_primary, upd_disabled, upd_install) = match &upd_state {
+            crate::updater::UpdateState::Idle => (tr("Controlla se c'è una versione più recente su GitHub.").to_string(), tr("Controlla").to_string(), false, false, false),
+            crate::updater::UpdateState::Checking => (tr("Controllo aggiornamenti…").to_string(), tr("Controllo…").to_string(), false, true, false),
+            crate::updater::UpdateState::UpToDate => (tr("Hai già l'ultima versione.").to_string(), tr("Controlla").to_string(), false, false, false),
+            crate::updater::UpdateState::Available(u) => (trf("Disponibile LFly {0}", &[&u.version]), tr("Aggiorna ora").to_string(), true, false, true),
+            crate::updater::UpdateState::Downloading(u, p) => (trf("Scarico LFly {0}… {1}%", &[&u.version, &((p * 100.).round() as u32)]), tr("Scarico…").to_string(), true, true, false),
+            crate::updater::UpdateState::Opened(u) => (trf("LFly {0} scaricato", &[&u.version]), tr("Controlla").to_string(), false, false, false),
+            crate::updater::UpdateState::Failed(_, Some(u)) => (trf("Download di LFly {0} non riuscito", &[&u.version]), tr("Riprova").to_string(), true, false, true),
+            crate::updater::UpdateState::Failed(_, None) => (tr("Controllo aggiornamenti non riuscito").to_string(), tr("Riprova").to_string(), false, false, false),
+        };
+        let upd_row = row()
+            .child(label(tr("Aggiornamenti"), Some(upd_sub), i))
+            .child(button("about-update", upd_btn, upd_primary, upd_disabled, i).when(!upd_disabled, |b| {
+                let upd = upd.clone();
+                b.on_click(move |_, _, cx| {
+                    upd.update(cx, |m, cx| if upd_install { m.install(cx) } else { m.check(true, cx) });
+                })
+            }))
+            .into_any_element();
         vec![
             div()
                 .mt(px(28.))
@@ -1886,6 +2043,7 @@ impl SettingsPage {
                 .child(list(
                     vec![
                         row().child(div().flex_1().child(tr("Versione"))).child(div().font_weight(FontWeight::BOLD).child(format!("{} ({})", env!("CARGO_PKG_VERSION"), tr("nativa")))).into_any_element(),
+                        upd_row,
                         row().child(div().flex_1().child(tr("Sistemi"))).child(div().text_color(i.text2).child(tr("Linux, Windows e macOS"))).into_any_element(),
                         row().child(div().flex_1().child(tr("Licenza"))).child(div().text_color(i.text2).child(tr("GPL-3.0, software libero"))).into_any_element(),
                     ],

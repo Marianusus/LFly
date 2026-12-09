@@ -121,6 +121,32 @@ pub fn import_backup(library: &Entity<LibraryModel>, cx: &mut App) {
     .detach();
 }
 
+/// Exports the computer's library into an `.lfly` backup archive readable by Android and desktop.
+pub fn export_backup(library: &Entity<LibraryModel>, cx: &mut App) {
+    let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(|| std::path::PathBuf::from("."));
+    let picked = cx.prompt_for_new_path(&dir, Some("LFly-backup.lfly"));
+    let library = library.clone();
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(mut path))) = picked.await else { return };
+        if path.extension().is_none() {
+            path.set_extension("lfly");
+        }
+        let _ = cx.update(|cx| {
+            library.update(cx, |l, cx| {
+                l.export_backup(
+                    path,
+                    |r, cx| match r {
+                        Ok(s) => Toasts::say(trf("Backup salvato: {0} playlist, {1} preferiti e {2} brani ascoltati", &[&s.playlists, &s.favorites, &s.history]), cx),
+                        Err(e) => Toasts::say(e, cx),
+                    },
+                    cx,
+                )
+            })
+        });
+    })
+    .detach();
+}
+
 /// Artwork.svelte: a collection without a cover of its own, a symbol on the theme's colours.
 pub fn artwork(name: &'static str, tone: Option<(u32, u32)>, size: f32, s: &Scheme) -> Div {
     let (a, b) = match tone {
@@ -286,7 +312,7 @@ impl Render for LibraryPage {
                 .child(icon(name, 15., if primary { s.on_accent.hsla(1.) } else { s.text }))
                 .child(label)
         };
-        let (lib1, lib2, nav1) = (self.library.clone(), self.library.clone(), self.nav.clone());
+        let (lib1, lib2, lib3, nav1) = (self.library.clone(), self.library.clone(), self.library.clone(), self.nav.clone());
         let me = cx.entity().downgrade();
         let me_sp = me.clone();
         let acts = div()
@@ -294,6 +320,7 @@ impl Render for LibraryPage {
             .flex_wrap()
             .gap(px(8.))
             .child(pill("import", "upload", tr("Importa dal telefono"), false, false).on_click(move |_, _, cx| import_backup(&lib1, cx)))
+            .child(pill("export", "download", tr("Esporta backup"), false, false).on_click(move |_, _, cx| export_backup(&lib3, cx)))
             .child(pill("spotify", "download", tr("Importa da Spotify"), false, self.spotify).on_click(move |_, _, cx| {
                 let _ = me_sp.update(cx, |this, cx| {
                     this.spotify = !this.spotify;

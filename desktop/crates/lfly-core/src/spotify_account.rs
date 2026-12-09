@@ -146,7 +146,14 @@ pub fn helper() -> Option<PathBuf> {
 /// Opens Spotify's sign-in window (blocking until it closes) and keeps the session.
 pub fn sign_in() -> Result<Saved, Error> {
     let helper = helper().ok_or_else(|| Error::Other("lfly-web is missing".into()))?;
-    let out = Command::new(helper).arg("spotify-login").stdin(Stdio::null()).stderr(Stdio::inherit()).output().map_err(|e| Error::Other(e.to_string()))?;
+    let mut cmd = Command::new(helper);
+    cmd.arg("spotify-login").stdin(Stdio::null()).stderr(Stdio::inherit());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().map_err(|e| Error::Other(e.to_string()))?;
     if !out.status.success() {
         return Err(Error::Other("closed".into()));
     }
@@ -170,13 +177,14 @@ fn mark_expired() {
 /// up to about 35 s).
 fn harvest(cookie: &str) -> Result<Tokens, Error> {
     let helper = helper().ok_or_else(|| Error::Other("lfly-web is missing".into()))?;
-    let mut child = Command::new(helper)
-        .arg("spotify-token")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| Error::Other(e.to_string()))?;
+    let mut cmd = Command::new(helper);
+    cmd.arg("spotify-token").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().map_err(|e| Error::Other(e.to_string()))?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = writeln!(stdin, "{cookie}");
     }

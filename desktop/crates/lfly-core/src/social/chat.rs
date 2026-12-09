@@ -1,0 +1,1529 @@
+//! High-level Firestore Chat, Profiles, Notes, Moments, Now Listening, Presence & Chat Jam client.
+//!
+//! 1:1 protocol parity with Android's `FirestoreChatBackend.kt`, `ProfileStore.kt`,
+//! `ChatJamManager.kt` and `firebase/firestore.rules`.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use lfly_connect::protocol::TrackRef;
+use rand::Rng;
+use serde_json::{json, Map, Value};
+use tokio::sync::Mutex;
+
+use super::auth::{self, SavedAccount};
+use super::firestore::{
+    self, fs_array, fs_bool, fs_i64, fs_map, fs_str, val_array, val_bool, val_i64, val_map,
+    val_str, val_timestamp_ms, FsDoc,
+};
+use super::{
+    chat_id_with, normalize_friend_code, normalize_username, now_ms, ChatFriend, ChatMessage,
+    ChatReply, ChatThread, FriendEntry, FriendNote, FriendPresence, JamCommand, JamSnapshot,
+    LFlyProfile, Moment, NoteTag, NowListening, PhotoChange, ProfileCard, RemoteJamPreview,
+    SharedPlaylist, SocialUser, TaggedArtist, JAM_MAX_QUEUE_WINDOW, JAM_STALE_MS,
+    MOMENT_MAX_CAPTION, NOTE_MAX_CHARS, NOTE_MAX_TAGS, NOW_LISTENING_STALE_MS,
+};
+
+const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+pub struct SocialClient {
+    http: reqwest::Client,
+    account: Mutex<Option<SavedAccount>>,
+}
+
+impl Default for SocialClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SocialClient {
+    pub fn new() -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap_or_default();
+        Self {
+            http,
+            account: Mutex::new(auth::load()),
+        }
+    }
+
+    pub async fn current_user(&self) -> Option<SocialUser> {
+        let guard = self.account.lock().await;
+        guard.as_ref().map(|a| SocialUser {
+            uid: a.uid.clone(),
+            email: a.email.clone(),
+            display_name: a.display_name.clone(),
+            photo_url: a.photo_url.clone(),
+            friend_code: a.friend_code.clone(),
+        })
+    }
+
+    pub async fn sign_in_with_google_token(&self, google_id_token: &str) -> Result<SocialUser, String> {
+        let saved = auth::exchange_google_id_token(&self.http, google_id_token).await?;
+        auth::save(&saved)?;
+        {
+            let mut guard = self.account.lock().await;
+            *guard = Some(saved);
+        }
+        self.ensure_profile().await
+    }
+
+    pub async fn sign_out(&self) {
+        let _ = self.publish_presence("away").await;
+        auth::forget();
+        let mut guard = self.account.lock().await;
+        *guard = None;
+    }
+
+    /// Returns `(uid, display_name, valid_id_token)`, refreshing via Firebase if expired.
+    async fn session(&self) -> Result<(String, String, String), String> {
+        let mut guard = self.account.lock().await;
+        let acc = guard.as_mut().ok_or("Non autenticato su LFly")?;
+        if !acc.token_valid(now_ms()) {
+            auth::refresh_id_token(&self.http, acc).await?;
+        }
+        Ok((
+            acc.uid.clone(),
+            acc.display_name.clone(),
+            acc.id_token.clone(),
+        ))
+    }
+
+    /// Ensures `users/{uid}` profile metadata and `users/{uid}/private/meta` + `codes/{code}`
+    /// exist without clobbering any fields set from Android (`bio`, `username`, `photoCustom`).
+    pub async fn ensure_profile(&self) -> Result<SocialUser, String> {
+        let (uid, mut display_name, token) = self.session().await?;
+        let mut photo_url = {
+            let guard = self.account.lock().await;
+            guard.as_ref().and_then(|a| a.photo_url.clone())
+        };
+
+        let existing_user = firestore::get_doc(&self.http, &token, &format!("users/{uid}")).await?;
+        if let Some(ref doc) = existing_user {
+            if let Some(n) = doc.get_str("name").filter(|s| !s.trim().is_empty()) {
+                display_name = n;
+            }
+            if let Some(p) = photo_of_doc(doc) {
+                photo_url = Some(p);
+            }
+        } else {
+            let mut fields = Map::new();
+            fields.insert(
+                "name".into(),
+                fs_str(display_name.chars().take(60).collect::<String>()),
+            );
+            if let Some(ref p) = photo_url {
+                if p.starts_with("http") {
+                    fields.insert("photo".into(), fs_str(p.clone()));
+                }
+            }
+            let write = firestore::write_update(
+                &format!("users/{uid}"),
+                fields,
+                None,
+                &["updatedAt"],
+                Some(false),
+            );
+            let _ = firestore::commit(&self.http, &token, vec![write]).await;
+        }
+
+        // Read or create private friend code (`users/{uid}/private/meta` + `codes/{code}`).
+        let meta =
+            firestore::get_doc(&self.http, &token, &format!("users/{uid}/private/meta")).await?;
+        let mut code = meta
+            .as_ref()
+            .and_then(|d| d.get_str("code"))
+            .and_then(|c| normalize_friend_code(&c))
+            .or_else(|| {
+                existing_user
+                    .as_ref()
+                    .and_then(|d| d.get_str("code"))
+                    .and_then(|c| normalize_friend_code(&c))
+            })
+            .unwrap_or_default();
+
+        if code.is_empty() {
+            for _ in 0..5 {
+                let candidate = generate_friend_code();
+                let mut code_fields = Map::new();
+                code_fields.insert("uid".into(), fs_str(uid.clone()));
+                let mut meta_fields = Map::new();
+                meta_fields.insert("code".into(), fs_str(candidate.clone()));
+                let writes = vec![
+                    firestore::write_update(
+                        &format!("codes/{candidate}"),
+                        code_fields,
+                        None,
+                        &[],
+                        Some(false),
+                    ),
+                    firestore::write_update(
+                        &format!("users/{uid}/private/meta"),
+                        meta_fields,
+                        Some(&["code"]),
+                        &[],
+                        None,
+                    ),
+                ];
+                if firestore::commit(&self.http, &token, writes).await.is_ok() {
+                    code = candidate;
+                    break;
+                }
+            }
+        } else {
+            let existing_code =
+                firestore::get_doc(&self.http, &token, &format!("codes/{code}")).await?;
+            if existing_code.is_none() {
+                let mut code_fields = Map::new();
+                code_fields.insert("uid".into(), fs_str(uid.clone()));
+                let write = firestore::write_update(
+                    &format!("codes/{code}"),
+                    code_fields,
+                    None,
+                    &[],
+                    Some(false),
+                );
+                let _ = firestore::commit(&self.http, &token, vec![write]).await;
+            }
+        }
+
+        let user = {
+            let mut guard = self.account.lock().await;
+            if let Some(acc) = guard.as_mut() {
+                acc.display_name = display_name.clone();
+                acc.photo_url = photo_url.clone();
+                acc.friend_code = code.clone();
+                let _ = auth::save(acc);
+                SocialUser {
+                    uid: acc.uid.clone(),
+                    email: acc.email.clone(),
+                    display_name: acc.display_name.clone(),
+                    photo_url: acc.photo_url.clone(),
+                    friend_code: acc.friend_code.clone(),
+                }
+            } else {
+                return Err("Account scollegato".into());
+            }
+        };
+        Ok(user)
+    }
+
+    // ── Profiles, Notes, Moments, Cards & Friends lists ─────────────────────
+
+    pub async fn fetch_my_profile(&self) -> Result<LFlyProfile, String> {
+        let (uid, fallback_name, token) = self.session().await?;
+        let user_path = format!("users/{uid}");
+        let meta_path = format!("users/{uid}/private/meta");
+        let (doc_opt, meta_opt) = tokio::join!(
+            firestore::get_doc(&self.http, &token, &user_path),
+            firestore::get_doc(&self.http, &token, &meta_path),
+        );
+        let mut prof = doc_opt
+            .ok()
+            .flatten()
+            .map(|d| parse_profile(&d))
+            .unwrap_or_else(|| LFlyProfile {
+                uid: uid.clone(),
+                name: fallback_name,
+                ..Default::default()
+            });
+        if let Some(code) = meta_opt
+            .ok()
+            .flatten()
+            .and_then(|d| d.get_str("code"))
+            .filter(|s| !s.is_empty())
+        {
+            prof.code = code;
+        }
+        if prof.photo_url.is_none() {
+            let guard = self.account.lock().await;
+            prof.photo_url = guard.as_ref().and_then(|a| a.photo_url.clone());
+        }
+        Ok(prof)
+    }
+
+    pub async fn fetch_profile(&self, uid: &str) -> Result<Option<LFlyProfile>, String> {
+        let (_, _, token) = self.session().await?;
+        let doc = firestore::get_doc(&self.http, &token, &format!("users/{uid}")).await?;
+        Ok(doc.map(|d| parse_profile(&d)))
+    }
+
+    /// Saves profile name, `@username`, bio, tagged artists and optional custom photo.
+    /// Claims `usernames/{new}` and releases `usernames/{old}` atomically inside one commit,
+    /// matching `ProfileStore.save()` and `firebase/firestore.rules`.
+    pub async fn save_profile(
+        &self,
+        name: &str,
+        username: &str,
+        bio: &str,
+        artists: &[TaggedArtist],
+        photo: PhotoChange,
+    ) -> Result<LFlyProfile, String> {
+        let (uid, _, token) = self.session().await?;
+        let wanted = normalize_username(username)?;
+        let clean_name: String = name.trim().chars().take(40).collect();
+        let clean_bio: String = bio.trim().chars().take(150).collect();
+
+        let existing = firestore::get_doc(&self.http, &token, &format!("users/{uid}")).await?;
+        let old_username = existing
+            .as_ref()
+            .and_then(|d| d.get_str("username"))
+            .unwrap_or_default();
+
+        let mut writes = Vec::new();
+        if !wanted.is_empty() && wanted != old_username {
+            if let Some(taken) =
+                firestore::get_doc(&self.http, &token, &format!("usernames/{wanted}")).await?
+            {
+                if taken.get_str("uid").as_deref() != Some(uid.as_str()) {
+                    return Err("Questo username è già occupato".into());
+                }
+            } else {
+                let mut uf = Map::new();
+                uf.insert("uid".into(), fs_str(uid.clone()));
+                writes.push(firestore::write_update(
+                    &format!("usernames/{wanted}"),
+                    uf,
+                    None,
+                    &[],
+                    Some(false),
+                ));
+            }
+        }
+        if !old_username.is_empty() && old_username != wanted {
+            writes.push(json!({
+                "delete": firestore::doc_name(&format!("usernames/{old_username}"))
+            }));
+        }
+
+        let mut fields = Map::new();
+        fields.insert("name".into(), fs_str(clean_name.clone()));
+        fields.insert("username".into(), fs_str(wanted.clone()));
+        fields.insert("bio".into(), fs_str(clean_bio.clone()));
+        fields.insert(
+            "artists".into(),
+            fs_array(
+                artists
+                    .iter()
+                    .take(10)
+                    .map(|a| {
+                        let mut m = Map::new();
+                        m.insert("id".into(), fs_str(a.id.clone()));
+                        m.insert("name".into(), fs_str(a.name.clone()));
+                        if let Some(ref img) = a.image {
+                            if img.starts_with("http") {
+                                m.insert("image".into(), fs_str(img.clone()));
+                            }
+                        }
+                        fs_map(m)
+                    })
+                    .collect(),
+            ),
+        );
+
+        let mut mask = vec!["name", "username", "bio", "artists"];
+        match photo {
+            PhotoChange::Keep => {}
+            PhotoChange::Remove => {
+                mask.push("photoCustom");
+            }
+            PhotoChange::Set(ref data_uri) => {
+                if data_uri.len() > 120_000 {
+                    return Err("Foto profilo troppo grande".into());
+                }
+                fields.insert("photoCustom".into(), fs_str(data_uri.clone()));
+                mask.push("photoCustom");
+            }
+        }
+
+        writes.push(firestore::write_update(
+            &format!("users/{uid}"),
+            fields,
+            Some(&mask),
+            &["updatedAt"],
+            None,
+        ));
+        firestore::commit(&self.http, &token, writes).await?;
+
+        let updated = self.fetch_my_profile().await?;
+        {
+            let mut guard = self.account.lock().await;
+            if let Some(acc) = guard.as_mut() {
+                if !updated.name.is_empty() {
+                    acc.display_name = updated.name.clone();
+                }
+                acc.photo_url = updated.photo_url.clone();
+                let _ = auth::save(acc);
+            }
+        }
+        Ok(updated)
+    }
+
+    pub async fn fetch_card(&self, uid: &str) -> Result<Option<ProfileCard>, String> {
+        let (_, _, token) = self.session().await?;
+        let doc = firestore::get_doc(&self.http, &token, &format!("users/{uid}/shared/card")).await?;
+        Ok(doc.map(|d| parse_card(&d)))
+    }
+
+    pub async fn publish_card(&self, card: &ProfileCard) -> Result<(), String> {
+        let (me, _, token) = self.session().await?;
+        let mut fields = Map::new();
+        fields.insert(
+            "top".into(),
+            fs_array(card.top.iter().take(9).map(track_to_fs).collect()),
+        );
+        fields.insert("friends".into(), fs_i64(card.friends as i64));
+        fields.insert("shared".into(), fs_i64(card.shared as i64));
+        fields.insert("hours".into(), fs_i64(card.hours as i64));
+        let w = firestore::write_update(
+            &format!("users/{me}/shared/card"),
+            fields,
+            None,
+            &["at"],
+            None,
+        );
+        firestore::commit(&self.http, &token, vec![w]).await
+    }
+
+    pub async fn delete_shared_doc(&self, doc_name: &str) -> Result<(), String> {
+        let (me, _, token) = self.session().await?;
+        firestore::delete_doc(&self.http, &token, &format!("users/{me}/shared/{doc_name}")).await
+    }
+
+    pub async fn fetch_friends_of(&self, uid: &str) -> Result<Option<Vec<FriendEntry>>, String> {
+        let (_, _, token) = self.session().await?;
+        let Some(doc) =
+            firestore::get_doc(&self.http, &token, &format!("users/{uid}/shared/friends")).await?
+        else {
+            return Ok(None);
+        };
+        let list = doc
+            .get_array("list")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(val_map)
+            .filter_map(|m| {
+                let uid = m.get("uid").and_then(val_str)?;
+                let name = m.get("name").and_then(val_str).unwrap_or_default();
+                let username = m.get("username").and_then(val_str).unwrap_or_default();
+                Some(FriendEntry { uid, name, username })
+            })
+            .collect();
+        Ok(Some(list))
+    }
+
+    pub async fn publish_friends(&self, list: &[FriendEntry]) -> Result<(), String> {
+        let (me, _, token) = self.session().await?;
+        let mut fields = Map::new();
+        fields.insert(
+            "list".into(),
+            fs_array(
+                list.iter()
+                    .take(500)
+                    .map(|e| {
+                        let mut m = Map::new();
+                        m.insert("uid".into(), fs_str(e.uid.clone()));
+                        m.insert("name".into(), fs_str(e.name.clone()));
+                        m.insert("username".into(), fs_str(e.username.clone()));
+                        fs_map(m)
+                    })
+                    .collect(),
+            ),
+        );
+        let w = firestore::write_update(
+            &format!("users/{me}/shared/friends"),
+            fields,
+            None,
+            &["at"],
+            None,
+        );
+        firestore::commit(&self.http, &token, vec![w]).await
+    }
+
+    pub async fn fetch_my_note(&self) -> Result<Option<FriendNote>, String> {
+        let (me, _, token) = self.session().await?;
+        let Some(doc) =
+            firestore::get_doc(&self.http, &token, &format!("users/{me}/shared/note")).await?
+        else {
+            return Ok(None);
+        };
+        let Some(note) = parse_note(&doc) else {
+            return Ok(None);
+        };
+        if !note.is_fresh(now_ms()) {
+            let _ = firestore::delete_doc(&self.http, &token, &format!("users/{me}/shared/note")).await;
+            return Ok(None);
+        }
+        Ok(Some(note))
+    }
+
+    pub async fn post_note(
+        &self,
+        text: &str,
+        track: Option<&TrackRef>,
+        tags: &[NoteTag],
+    ) -> Result<(), String> {
+        let (me, _, token) = self.session().await?;
+        let words: String = text.trim().chars().take(NOTE_MAX_CHARS).collect();
+        if words.is_empty() && track.is_none() {
+            return Err("Scrivi una nota o scegli un brano".into());
+        }
+        let mut fields = Map::new();
+        fields.insert("text".into(), fs_str(words));
+        if let Some(t) = track {
+            fields.insert("track".into(), track_to_fs(t));
+        }
+        if !tags.is_empty() {
+            let tag_vals: Vec<Value> = tags
+                .iter()
+                .take(NOTE_MAX_TAGS)
+                .map(|t| {
+                    let mut m = Map::new();
+                    m.insert("uid".into(), fs_str(t.uid.clone()));
+                    m.insert("name".into(), fs_str(t.name.chars().take(40).collect::<String>()));
+                    fs_map(m)
+                })
+                .collect();
+            fields.insert("tags".into(), fs_array(tag_vals));
+        }
+        let w = firestore::write_update(
+            &format!("users/{me}/shared/note"),
+            fields,
+            None,
+            &["at"],
+            None,
+        );
+        firestore::commit(&self.http, &token, vec![w]).await
+    }
+
+    pub async fn delete_note(&self) -> Result<(), String> {
+        self.delete_shared_doc("note").await
+    }
+
+    pub async fn fetch_moments(&self, owner_uid: &str) -> Result<Vec<Moment>, String> {
+        let (_, _, token) = self.session().await?;
+        let query = json!({
+            "from": [{ "collectionId": "moments" }],
+            "orderBy": [{
+                "field": { "fieldPath": "at" },
+                "direction": "DESCENDING",
+            }],
+            "limit": 60,
+        });
+        let docs =
+            firestore::run_query(&self.http, &token, &format!("users/{owner_uid}"), query).await?;
+        Ok(docs.iter().filter_map(parse_moment).collect())
+    }
+
+    pub async fn post_moment(
+        &self,
+        image_data_uri: &str,
+        track: Option<&TrackRef>,
+        caption: &str,
+    ) -> Result<String, String> {
+        let (me, _, token) = self.session().await?;
+        if !image_data_uri.starts_with("data:image/") || image_data_uri.len() > 400_000 {
+            return Err("Immagine momento non valida o troppo grande".into());
+        }
+        let id = uuid::Uuid::new_v4().to_string().replace('-', "");
+        let mut fields = Map::new();
+        fields.insert("image".into(), fs_str(image_data_uri.to_string()));
+        fields.insert(
+            "caption".into(),
+            fs_str(caption.trim().chars().take(MOMENT_MAX_CAPTION).collect::<String>()),
+        );
+        if let Some(t) = track {
+            fields.insert("track".into(), track_to_fs(t));
+        }
+        let w = firestore::write_update(
+            &format!("users/{me}/moments/{id}"),
+            fields,
+            None,
+            &["at"],
+            Some(false),
+        );
+        firestore::commit(&self.http, &token, vec![w]).await?;
+        Ok(id)
+    }
+
+    pub async fn delete_moment(&self, moment_id: &str) -> Result<(), String> {
+        let (me, _, token) = self.session().await?;
+        firestore::delete_doc(&self.http, &token, &format!("users/{me}/moments/{moment_id}")).await
+    }
+
+    // ── Conversations & Messages ────────────────────────────────────────────
+
+    /// Lists all conversations for the signed-in user along with friend profiles, presence,
+    /// Now Listening, 24h Notes, typing state, active Jam preview, and messages.
+    pub async fn fetch_threads(
+        &self,
+        active_chat_id: Option<&str>,
+    ) -> Result<Vec<ChatThread>, String> {
+        let (me, _, token) = self.session().await?;
+        let query = json!({
+            "from": [{ "collectionId": "chats" }],
+            "where": {
+                "fieldFilter": {
+                    "field": { "fieldPath": "members" },
+                    "op": "ARRAY_CONTAINS",
+                    "value": fs_str(me.clone()),
+                }
+            }
+        });
+        let chat_docs = firestore::run_query(&self.http, &token, "", query).await?;
+        let now = now_ms();
+
+        let mut threads = Vec::with_capacity(chat_docs.len());
+        for doc in chat_docs {
+            let chat_id = doc.id.clone();
+            let members: Vec<String> = doc
+                .get_array("members")
+                .unwrap_or_default()
+                .iter()
+                .filter_map(val_str)
+                .collect();
+            let Some(other_uid) = members.into_iter().find(|u| u != &me) else {
+                continue;
+            };
+            let nickname = doc
+                .get_map("names")
+                .and_then(|m| m.get(&other_uid))
+                .and_then(val_str)
+                .filter(|s| !s.trim().is_empty());
+            let created_at_ms = doc.get_timestamp_ms("createdAt").unwrap_or(0);
+            let my_read_at_ms = doc
+                .get_map("read")
+                .and_then(|m| m.get(&me))
+                .and_then(val_timestamp_ms)
+                .unwrap_or(0);
+            let friend_read_at_ms = doc
+                .get_map("read")
+                .and_then(|m| m.get(&other_uid))
+                .and_then(val_timestamp_ms)
+                .unwrap_or(0);
+            let friend_typing_at_ms = doc
+                .get_map("typing")
+                .and_then(|m| m.get(&other_uid))
+                .and_then(val_timestamp_ms)
+                .unwrap_or(0);
+
+            let is_active = active_chat_id == Some(chat_id.as_str());
+            let msg_limit = if is_active { 150 } else { 1 };
+
+            let user_path = format!("users/{other_uid}");
+            let now_path = format!("users/{other_uid}/shared/now");
+            let pres_path = format!("users/{other_uid}/shared/presence");
+            let note_path = format!("users/{other_uid}/shared/note");
+            let jam_path = format!("chats/{chat_id}/live/jam");
+
+            let (user_res, now_res, pres_res, note_res, jam_res, msgs_res) = tokio::join!(
+                firestore::get_doc(&self.http, &token, &user_path),
+                firestore::get_doc(&self.http, &token, &now_path),
+                firestore::get_doc(&self.http, &token, &pres_path),
+                firestore::get_doc(&self.http, &token, &note_path),
+                firestore::get_doc(&self.http, &token, &jam_path),
+                self.fetch_messages_with_token(&token, &me, &other_uid, &chat_id, msg_limit),
+            );
+
+            let profile = user_res.ok().flatten();
+            let own_name = profile
+                .as_ref()
+                .and_then(|p| p.get_str("name"))
+                .filter(|s| !s.trim().is_empty());
+            let name = nickname
+                .or_else(|| own_name.clone())
+                .unwrap_or_else(|| "Amico".into());
+            let photo_url = profile.as_ref().and_then(photo_of_doc);
+            let username = profile
+                .as_ref()
+                .and_then(|p| p.get_str("username"))
+                .filter(|s| !s.trim().is_empty());
+
+            let listening = now_res
+                .ok()
+                .flatten()
+                .and_then(|d| parse_now_listening(&d))
+                .filter(|nl| (now - nl.at_ms) <= NOW_LISTENING_STALE_MS);
+
+            let presence = pres_res.ok().flatten().map(|d| {
+                let state = d.get_str("state").unwrap_or_else(|| "away".into());
+                let at_ms = d.get_timestamp_ms("at").unwrap_or(0);
+                FriendPresence { state, at_ms }
+            });
+
+            let note = note_res
+                .ok()
+                .flatten()
+                .and_then(|d| parse_note(&d))
+                .filter(|n| n.is_fresh(now));
+
+            let jam = jam_res
+                .ok()
+                .flatten()
+                .and_then(|d| parse_jam_preview(&chat_id, &d))
+                .filter(|p| p.is_live(now));
+
+            let messages = msgs_res.unwrap_or_default();
+            let last_message = messages.last().cloned();
+
+            threads.push(ChatThread {
+                friend: ChatFriend {
+                    chat_id,
+                    uid: other_uid,
+                    name,
+                    own_name,
+                    photo_url,
+                    username,
+                    added_at_ms: created_at_ms,
+                },
+                messages: if is_active { messages } else { Vec::new() },
+                last_message,
+                created_at_ms,
+                my_read_at_ms,
+                friend_read_at_ms,
+                friend_typing_at_ms,
+                listening,
+                note,
+                presence,
+                jam,
+            });
+        }
+
+        threads.sort_by_key(|t| std::cmp::Reverse(t.last_activity_ms()));
+        Ok(threads)
+    }
+
+    async fn fetch_messages_with_token(
+        &self,
+        token: &str,
+        me: &str,
+        other_uid: &str,
+        chat_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ChatMessage>, String> {
+        let query = json!({
+            "from": [{ "collectionId": "messages" }],
+            "orderBy": [{
+                "field": { "fieldPath": "sentAt" },
+                "direction": "DESCENDING",
+            }],
+            "limit": limit as i64,
+        });
+        let docs =
+            firestore::run_query(&self.http, token, &format!("chats/{chat_id}"), query).await?;
+        let mut msgs: Vec<ChatMessage> = docs
+            .iter()
+            .filter_map(|d| parse_message(chat_id, me, other_uid, d))
+            .collect();
+        msgs.reverse();
+        Ok(msgs)
+    }
+
+    /// Adds a friend by their `XXXX-XXXX` invite code (or `lfly://...` link).
+    pub async fn add_friend(&self, nickname: Option<&str>, raw_code: &str) -> Result<String, String> {
+        let (me, my_name, token) = self.session().await?;
+        let code = normalize_friend_code(raw_code)
+            .ok_or("Codice non valido (usa il formato XXXX-XXXX)")?;
+        let code_doc = firestore::get_doc(&self.http, &token, &format!("codes/{code}"))
+            .await?
+            .ok_or("Nessun account trovato con questo codice")?;
+        let other_uid = code_doc
+            .get_str("uid")
+            .filter(|s| !s.is_empty())
+            .ok_or("Codice non valido")?;
+        if other_uid == me {
+            return Err("Non puoi aggiungere te stesso".into());
+        }
+
+        let chat_id = chat_id_with(&me, &other_uid);
+        if firestore::get_doc(&self.http, &token, &format!("chats/{chat_id}"))
+            .await?
+            .is_some()
+        {
+            if let Some(nick) = nickname.map(str::trim).filter(|s| !s.is_empty()) {
+                let _ = self.set_nickname(&chat_id, &other_uid, nick).await;
+            }
+            return Ok(chat_id);
+        }
+
+        let mut members = vec![me.clone(), other_uid.clone()];
+        members.sort();
+
+        let mut names = Map::new();
+        names.insert(me.clone(), fs_str(my_name.chars().take(40).collect::<String>()));
+        if let Some(nick) = nickname.map(str::trim).filter(|s| !s.is_empty()) {
+            names.insert(other_uid.clone(), fs_str(nick.chars().take(40).collect::<String>()));
+        }
+
+        let mut fields = Map::new();
+        fields.insert(
+            "members".into(),
+            fs_array(members.into_iter().map(fs_str).collect()),
+        );
+        fields.insert("inviteCode".into(), fs_str(code));
+        fields.insert("names".into(), fs_map(names));
+
+        let w = firestore::write_update(
+            &format!("chats/{chat_id}"),
+            fields,
+            None,
+            &["createdAt"],
+            Some(false),
+        );
+        firestore::commit(&self.http, &token, vec![w]).await?;
+        Ok(chat_id)
+    }
+
+    pub async fn set_nickname(
+        &self,
+        chat_id: &str,
+        other_uid: &str,
+        nickname: &str,
+    ) -> Result<(), String> {
+        let (_, _, token) = self.session().await?;
+        let clean: String = nickname.trim().chars().take(40).collect();
+        let mut names = Map::new();
+        names.insert(other_uid.to_string(), fs_str(clean));
+        let mut fields = Map::new();
+        fields.insert("names".into(), fs_map(names));
+        let mask_path = format!("names.{other_uid}");
+        let w = firestore::write_update(
+            &format!("chats/{chat_id}"),
+            fields,
+            Some(&[mask_path.as_str()]),
+            &[],
+            Some(true),
+        );
+        firestore::commit(&self.http, &token, vec![w]).await
+    }
+
+    pub async fn set_typing(&self, chat_id: &str, typing: bool) -> Result<(), String> {
+        let (me, _, token) = self.session().await?;
+        let typing_path = format!("typing.{me}");
+        let w = if typing {
+            firestore::write_update(
+                &format!("chats/{chat_id}"),
+                Map::new(),
+                Some(&[]),
+                &[typing_path.as_str()],
+                Some(true),
+            )
+        } else {
+            firestore::write_update(
+                &format!("chats/{chat_id}"),
+                Map::new(),
+                Some(&[typing_path.as_str()]),
+                &[],
+                Some(true),
+            )
+        };
+        firestore::commit(&self.http, &token, vec![w]).await
+    }
+
+    /// Sends a message (text, optional shared track, optional shared playlist, optional image, optional reply).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_message(
+        &self,
+        chat_id: &str,
+        text: &str,
+        track: Option<&TrackRef>,
+        playlist: Option<&SharedPlaylist>,
+        image: Option<&str>,
+        reply_to: Option<&ChatReply>,
+    ) -> Result<String, String> {
+        let (me, _, token) = self.session().await?;
+        let trimmed: String = text.trim().chars().take(4000).collect();
+        let valid_img = image.filter(|s| s.starts_with("data:image/") && s.len() <= 400_000);
+        if trimmed.is_empty() && track.is_none() && playlist.is_none() && valid_img.is_none() {
+            return Err("Messaggio vuoto".into());
+        }
+        let msg_id = uuid::Uuid::new_v4().to_string().replace('-', "");
+        let mut fields = Map::new();
+        fields.insert("from".into(), fs_str(me.clone()));
+        fields.insert("text".into(), fs_str(trimmed));
+        if let Some(t) = track {
+            fields.insert("track".into(), track_to_fs(t));
+        }
+        if let Some(p) = playlist {
+            fields.insert("playlist".into(), playlist_to_fs(p));
+        }
+        if let Some(img) = valid_img {
+            fields.insert("image".into(), fs_str(img.to_string()));
+        }
+        if let Some(r) = reply_to {
+            let mut rm = Map::new();
+            rm.insert("id".into(), fs_str(r.id.clone()));
+            rm.insert("text".into(), fs_str(r.text.chars().take(120).collect::<String>()));
+            rm.insert(
+                "from".into(),
+                fs_str(if r.from_me { me.clone() } else { String::new() }),
+            );
+            fields.insert("replyTo".into(), fs_map(rm));
+        }
+        // NOTE: Never include `hearts` or `reactions` on create (`firebase/firestore.rules` L134-135).
+        let msg_write = firestore::write_update(
+            &format!("chats/{chat_id}/messages/{msg_id}"),
+            fields,
+            None,
+            &["sentAt"],
+            Some(false),
+        );
+
+        let read_mask = format!("read.{me}");
+        let typing_mask = format!("typing.{me}");
+        let chat_write = firestore::write_update(
+            &format!("chats/{chat_id}"),
+            Map::new(),
+            Some(&[typing_mask.as_str()]),
+            &["lastAt", read_mask.as_str()],
+            Some(true),
+        );
+
+        firestore::commit(&self.http, &token, vec![msg_write, chat_write]).await?;
+        Ok(msg_id)
+    }
+
+    pub async fn set_reaction(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        emoji: Option<&str>,
+    ) -> Result<(), String> {
+        let (me, _, token) = self.session().await?;
+        let clean = emoji
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(16).collect::<String>());
+        let rel = format!("chats/{chat_id}/messages/{message_id}");
+
+        let heart_transform = if clean.as_deref() == Some("❤️") {
+            json!({
+                "fieldPath": "hearts",
+                "appendMissingElements": { "values": [fs_str(me.clone())] }
+            })
+        } else {
+            json!({
+                "fieldPath": "hearts",
+                "removeAllFromArray": { "values": [fs_str(me.clone())] }
+            })
+        };
+
+        let reaction_mask = format!("reactions.{me}");
+        let mut fields = Map::new();
+        if let Some(ref e) = clean {
+            let mut rmap = Map::new();
+            rmap.insert(me.clone(), fs_str(e.clone()));
+            fields.insert("reactions".into(), fs_map(rmap));
+        }
+        let write = json!({
+            "update": {
+                "name": firestore::doc_name(&rel),
+                "fields": fields,
+            },
+            "updateMask": { "fieldPaths": [reaction_mask] },
+            "updateTransforms": [heart_transform],
+            "currentDocument": { "exists": true },
+        });
+        firestore::commit(&self.http, &token, vec![write]).await
+    }
+
+    pub async fn delete_message(&self, chat_id: &str, message_id: &str) -> Result<(), String> {
+        let (_, _, token) = self.session().await?;
+        firestore::delete_doc(&self.http, &token, &format!("chats/{chat_id}/messages/{message_id}"))
+            .await
+    }
+
+    pub async fn mark_read(&self, chat_id: &str) -> Result<(), String> {
+        let (me, _, token) = self.session().await?;
+        let read_path = format!("read.{me}");
+        let write = firestore::write_update(
+            &format!("chats/{chat_id}"),
+            Map::new(),
+            Some(&[]),
+            &[read_path.as_str()],
+            Some(true),
+        );
+        firestore::commit(&self.http, &token, vec![write]).await
+    }
+
+    pub async fn publish_now_listening(
+        &self,
+        track: Option<&TrackRef>,
+        playing: bool,
+    ) -> Result<(), String> {
+        let (me, _, token) = self.session().await?;
+        let path = format!("users/{me}/shared/now");
+        let Some(t) = track else {
+            return firestore::delete_doc(&self.http, &token, &path).await;
+        };
+        let mut fields = Map::new();
+        fields.insert("track".into(), track_to_fs(t));
+        fields.insert("playing".into(), fs_bool(playing));
+        let write = firestore::write_update(&path, fields, None, &["at"], None);
+        firestore::commit(&self.http, &token, vec![write]).await
+    }
+
+    pub async fn publish_presence(&self, state: &str) -> Result<(), String> {
+        let (me, _, token) = self.session().await?;
+        let valid = match state {
+            "app" | "music" | "away" => state,
+            _ => "away",
+        };
+        let mut fields = Map::new();
+        fields.insert("state".into(), fs_str(valid));
+        let write = firestore::write_update(
+            &format!("users/{me}/shared/presence"),
+            fields,
+            None,
+            &["at"],
+            None,
+        );
+        firestore::commit(&self.http, &token, vec![write]).await
+    }
+
+    // ── Chat Jam (chats/{id}/live/jam & live/jam_cmd) ───────────────────────
+
+    pub async fn fetch_jam(&self, chat_id: &str) -> Result<Option<JamSnapshot>, String> {
+        let (_, _, token) = self.session().await?;
+        let Some(doc) =
+            firestore::get_doc(&self.http, &token, &format!("chats/{chat_id}/live/jam")).await?
+        else {
+            return Ok(None);
+        };
+        Ok(parse_jam_snapshot(&doc))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn push_jam_host(
+        &self,
+        chat_id: &str,
+        allow_guest_control: bool,
+        is_playing: bool,
+        position_ms: i64,
+        seq: i64,
+        track: Option<&TrackRef>,
+        queue: &[TrackRef],
+        current_index: usize,
+    ) -> Result<(), String> {
+        let (me, my_name, token) = self.session().await?;
+        let (window_queue, window_idx) = build_queue_window(queue, current_index);
+        let mut fields = Map::new();
+        fields.insert("active".into(), fs_bool(true));
+        fields.insert("hostUid".into(), fs_str(me));
+        fields.insert("hostName".into(), fs_str(my_name));
+        fields.insert("allowGuestControl".into(), fs_bool(allow_guest_control));
+        fields.insert("isPlaying".into(), fs_bool(is_playing));
+        fields.insert("positionMs".into(), fs_i64(position_ms.max(0)));
+        fields.insert("seq".into(), fs_i64(seq));
+        fields.insert("currentIndex".into(), fs_i64(window_idx as i64));
+        fields.insert(
+            "queue".into(),
+            fs_array(window_queue.iter().map(track_to_fs).collect()),
+        );
+        if let Some(t) = track {
+            fields.insert("track".into(), track_to_fs(t));
+        }
+        let write = firestore::write_update(
+            &format!("chats/{chat_id}/live/jam"),
+            fields,
+            None,
+            &["updatedAt"],
+            None,
+        );
+        firestore::commit(&self.http, &token, vec![write]).await
+    }
+
+    pub async fn end_jam(&self, chat_id: &str) -> Result<(), String> {
+        let (me, _, token) = self.session().await?;
+        let mut fields = Map::new();
+        fields.insert("active".into(), fs_bool(false));
+        fields.insert("hostUid".into(), fs_str(me));
+        let write = firestore::write_update(
+            &format!("chats/{chat_id}/live/jam"),
+            fields,
+            None,
+            &["updatedAt"],
+            None,
+        );
+        firestore::commit(&self.http, &token, vec![write]).await
+    }
+
+    pub async fn fetch_jam_cmd(&self, chat_id: &str) -> Result<Option<JamCommand>, String> {
+        let (_, _, token) = self.session().await?;
+        let Some(doc) =
+            firestore::get_doc(&self.http, &token, &format!("chats/{chat_id}/live/jam_cmd"))
+                .await?
+        else {
+            return Ok(None);
+        };
+        let Some(id) = doc.get_str("id") else {
+            return Ok(None);
+        };
+        let Some(from) = doc.get_str("from") else {
+            return Ok(None);
+        };
+        let Some(action) = doc.get_str("action") else {
+            return Ok(None);
+        };
+        let position_ms = doc.get_i64("positionMs").unwrap_or(0);
+        let track = doc.get_map("track").and_then(fs_to_track);
+        let at_ms = doc.get_timestamp_ms("at").unwrap_or(0);
+        Ok(Some(JamCommand {
+            id,
+            from,
+            action,
+            position_ms,
+            track,
+            at_ms,
+        }))
+    }
+
+    pub async fn send_jam_cmd(
+        &self,
+        chat_id: &str,
+        action: &str,
+        position_ms: i64,
+        track: Option<&TrackRef>,
+    ) -> Result<(), String> {
+        let (me, _, token) = self.session().await?;
+        let mut fields = Map::new();
+        fields.insert("id".into(), fs_str(uuid::Uuid::new_v4().to_string()));
+        fields.insert("from".into(), fs_str(me));
+        fields.insert("action".into(), fs_str(action));
+        fields.insert("positionMs".into(), fs_i64(position_ms.max(0)));
+        if let Some(t) = track {
+            fields.insert("track".into(), track_to_fs(t));
+        }
+        let write = firestore::write_update(
+            &format!("chats/{chat_id}/live/jam_cmd"),
+            fields,
+            None,
+            &["at"],
+            None,
+        );
+        firestore::commit(&self.http, &token, vec![write]).await
+    }
+}
+
+// ── Schema mappers (1:1 with FirestoreChatBackend.kt & ProfileStore.kt) ─────
+
+/// Mirrors `ProfileStore.photoOf(doc)`: prefers custom JPEG data URI (`photoCustom`),
+/// then `photo` (Google URL written by Android), then legacy `photoUrl`.
+fn photo_of_doc(doc: &FsDoc) -> Option<String> {
+    doc.get_str("photoCustom")
+        .filter(|s| s.starts_with("data:image/"))
+        .or_else(|| doc.get_str("photo").filter(|s| s.starts_with("http")))
+        .or_else(|| doc.get_str("photoUrl").filter(|s| s.starts_with("http")))
+}
+
+fn parse_profile(doc: &FsDoc) -> LFlyProfile {
+    let artists = doc
+        .get_array("artists")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(val_map)
+        .filter_map(|m| {
+            let id = m.get("id").and_then(val_str)?;
+            let name = m.get("name").and_then(val_str)?;
+            let image = m
+                .get("image")
+                .and_then(val_str)
+                .filter(|u| u.starts_with("http"));
+            Some(TaggedArtist { id, name, image })
+        })
+        .collect();
+    let own_photo = doc
+        .get_str("photoCustom")
+        .is_some_and(|s| s.starts_with("data:image/"));
+    LFlyProfile {
+        uid: doc.id.clone(),
+        name: doc.get_str("name").unwrap_or_default(),
+        username: doc.get_str("username").unwrap_or_default(),
+        bio: doc.get_str("bio").unwrap_or_default(),
+        photo_url: photo_of_doc(doc),
+        code: doc.get_str("code").unwrap_or_default(),
+        artists,
+        own_photo,
+    }
+}
+
+fn parse_card(doc: &FsDoc) -> ProfileCard {
+    let top = doc
+        .get_array("top")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(val_map)
+        .filter_map(fs_to_track)
+        .collect();
+    ProfileCard {
+        top,
+        friends: doc.get_i64("friends").unwrap_or(0).max(0) as usize,
+        shared: doc.get_i64("shared").unwrap_or(0).max(0) as usize,
+        hours: doc.get_i64("hours").unwrap_or(0).max(0) as usize,
+    }
+}
+
+fn parse_note(doc: &FsDoc) -> Option<FriendNote> {
+    let text: String = doc
+        .get_str("text")
+        .unwrap_or_default()
+        .chars()
+        .take(NOTE_MAX_CHARS)
+        .collect();
+    let track = doc.get_map("track").and_then(fs_to_track);
+    if text.trim().is_empty() && track.is_none() {
+        return None;
+    }
+    let tags = doc
+        .get_array("tags")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(val_map)
+        .filter_map(|m| {
+            let uid = m.get("uid").and_then(val_str)?;
+            let name: String = m
+                .get("name")
+                .and_then(val_str)
+                .unwrap_or_default()
+                .chars()
+                .take(40)
+                .collect();
+            Some(NoteTag { uid, name })
+        })
+        .take(NOTE_MAX_TAGS)
+        .collect();
+    let at_ms = doc.get_timestamp_ms("at").unwrap_or_else(now_ms);
+    Some(FriendNote {
+        text,
+        track,
+        at_ms,
+        tags,
+    })
+}
+
+fn parse_moment(doc: &FsDoc) -> Option<Moment> {
+    let image = doc
+        .get_str("image")
+        .filter(|s| s.starts_with("data:image/"))?;
+    let track = doc.get_map("track").and_then(fs_to_track);
+    let caption = doc.get_str("caption").unwrap_or_default();
+    let at_ms = doc.get_timestamp_ms("at").unwrap_or_else(now_ms);
+    Some(Moment {
+        id: doc.id.clone(),
+        image,
+        track,
+        caption,
+        at_ms,
+    })
+}
+
+fn generate_friend_code() -> String {
+    let mut rng = rand::thread_rng();
+    let mut out = String::with_capacity(9);
+    for i in 0..8 {
+        if i == 4 {
+            out.push('-');
+        }
+        let idx = rng.gen_range(0..CODE_ALPHABET.len());
+        out.push(CODE_ALPHABET[idx] as char);
+    }
+    out
+}
+
+pub fn build_queue_window(queue: &[TrackRef], current_index: usize) -> (Vec<TrackRef>, usize) {
+    if queue.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let idx = current_index.min(queue.len() - 1);
+    let start = idx.saturating_sub(3);
+    let end = (start + JAM_MAX_QUEUE_WINDOW).min(queue.len());
+    (queue[start..end].to_vec(), idx - start)
+}
+
+pub fn track_to_fs(t: &TrackRef) -> Value {
+    let mut m = Map::new();
+    m.insert("id".into(), fs_str(t.id.clone()));
+    m.insert("title".into(), fs_str(t.title.clone()));
+    m.insert("artist".into(), fs_str(t.artist.clone()));
+    if let Some(ref album) = t.album {
+        m.insert("album".into(), fs_str(album.clone()));
+    }
+    m.insert("durationMs".into(), fs_i64(t.duration_ms.max(0)));
+    if let Some(ref cover) = t.cover_url {
+        if cover.starts_with("http") {
+            m.insert("coverUrl".into(), fs_str(cover.clone()));
+        }
+    }
+    let provider = if t.provider.is_empty() {
+        "YouTube"
+    } else {
+        t.provider.as_str()
+    };
+    m.insert("provider".into(), fs_str(provider));
+    if let Some(ref aid) = t.artist_id {
+        m.insert("artistId".into(), fs_str(aid.clone()));
+    }
+    m.insert("isVideo".into(), fs_bool(t.is_video));
+    fs_map(m)
+}
+
+pub fn fs_to_track(m: &Map<String, Value>) -> Option<TrackRef> {
+    let id = m.get("id").and_then(val_str)?;
+    let title = m.get("title").and_then(val_str)?;
+    let artist = m.get("artist").and_then(val_str).unwrap_or_default();
+    let album = m.get("album").and_then(val_str);
+    let duration_ms = m.get("durationMs").and_then(val_i64).unwrap_or(0);
+    let cover_url = m
+        .get("coverUrl")
+        .and_then(val_str)
+        .filter(|u| u.starts_with("http"));
+    let provider = m
+        .get("provider")
+        .and_then(val_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "YouTube".into());
+    let artist_id = m.get("artistId").and_then(val_str);
+    let is_video = m.get("isVideo").and_then(val_bool).unwrap_or(false);
+    Some(TrackRef {
+        id,
+        title,
+        artist,
+        album,
+        duration_ms,
+        cover_url,
+        provider,
+        artist_id,
+        album_id: None,
+        is_video,
+        stream_url: None,
+    })
+}
+
+fn playlist_to_fs(p: &SharedPlaylist) -> Value {
+    let mut m = Map::new();
+    m.insert("name".into(), fs_str(p.name.clone()));
+    if let Some(ref c) = p.cover {
+        if c.starts_with("http") {
+            m.insert("cover".into(), fs_str(c.clone()));
+        }
+    }
+    m.insert(
+        "tracks".into(),
+        fs_array(p.tracks.iter().take(200).map(track_to_fs).collect()),
+    );
+    fs_map(m)
+}
+
+fn fs_to_playlist(m: &Map<String, Value>) -> Option<SharedPlaylist> {
+    let name = m.get("name").and_then(val_str)?;
+    let cover = m.get("cover").and_then(val_str);
+    let tracks = m
+        .get("tracks")
+        .and_then(val_array)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(val_map)
+        .filter_map(fs_to_track)
+        .collect();
+    Some(SharedPlaylist {
+        name,
+        cover,
+        tracks,
+    })
+}
+
+fn parse_now_listening(doc: &FsDoc) -> Option<NowListening> {
+    let track = doc.get_map("track").and_then(fs_to_track)?;
+    let playing = doc.get_bool("playing").unwrap_or(false);
+    let at_ms = doc.get_timestamp_ms("at").unwrap_or(0);
+    Some(NowListening {
+        track,
+        playing,
+        at_ms,
+    })
+}
+
+fn parse_jam_preview(chat_id: &str, doc: &FsDoc) -> Option<RemoteJamPreview> {
+    if doc.get_bool("active") != Some(true) {
+        return None;
+    }
+    let host_uid = doc.get_str("hostUid")?;
+    let host_name = doc.get_str("hostName").unwrap_or_default();
+    let track = doc.get_map("track").and_then(fs_to_track);
+    let is_playing = doc.get_bool("isPlaying").unwrap_or(false);
+    let updated_at_ms = doc.get_timestamp_ms("updatedAt").unwrap_or(0);
+    let allow_guest_control = doc.get_bool("allowGuestControl").unwrap_or(true);
+    Some(RemoteJamPreview {
+        chat_id: chat_id.to_string(),
+        host_uid,
+        host_name,
+        track,
+        is_playing,
+        updated_at_ms,
+        allow_guest_control,
+    })
+}
+
+fn parse_jam_snapshot(doc: &FsDoc) -> Option<JamSnapshot> {
+    let active = doc.get_bool("active").unwrap_or(false);
+    let host_uid = doc.get_str("hostUid").unwrap_or_default();
+    let host_name = doc.get_str("hostName").unwrap_or_default();
+    let allow_guest_control = doc.get_bool("allowGuestControl").unwrap_or(true);
+    let is_playing = doc.get_bool("isPlaying").unwrap_or(false);
+    let position_ms = doc.get_i64("positionMs").unwrap_or(0);
+    let seq = doc.get_i64("seq").unwrap_or(0);
+    let current_index = doc.get_i64("currentIndex").unwrap_or(0).max(0) as usize;
+    let track = doc.get_map("track").and_then(fs_to_track);
+    let queue = doc
+        .get_array("queue")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(val_map)
+        .filter_map(fs_to_track)
+        .collect();
+    let updated_at_ms = doc.get_timestamp_ms("updatedAt").unwrap_or(0);
+    let stale = now_ms() - updated_at_ms > JAM_STALE_MS;
+    Some(JamSnapshot {
+        active: active && !stale,
+        host_uid,
+        host_name,
+        allow_guest_control,
+        is_playing,
+        position_ms,
+        seq,
+        current_index,
+        track,
+        queue,
+        updated_at_ms,
+    })
+}
+
+fn parse_message(chat_id: &str, me: &str, other_uid: &str, doc: &FsDoc) -> Option<ChatMessage> {
+    let from = doc.get_str("from")?;
+    let text = doc.get_str("text").unwrap_or_default();
+    let track = doc.get_map("track").and_then(fs_to_track);
+    let playlist = doc.get_map("playlist").and_then(fs_to_playlist);
+    let image = doc
+        .get_str("image")
+        .filter(|s| s.starts_with("data:image/"));
+    let audio = doc
+        .get_str("audio")
+        .filter(|s| s.starts_with("data:audio/"));
+    let audio_duration_ms = doc.get_i64("audioMs").unwrap_or(0).max(0);
+    let reply_to = doc.get_map("replyTo").and_then(|rm| {
+        let rid = rm.get("id").and_then(val_str)?;
+        let rtext = rm.get("text").and_then(val_str).unwrap_or_default();
+        let rfrom = rm.get("from").and_then(val_str).unwrap_or_default();
+        Some(ChatReply {
+            id: rid,
+            text: rtext,
+            from_me: rfrom == me,
+        })
+    });
+    let hearts: Vec<String> = doc
+        .get_array("hearts")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(val_str)
+        .collect();
+    let reactions: HashMap<String, String> = doc
+        .get_map("reactions")
+        .map(|rm| {
+            rm.iter()
+                .filter_map(|(k, v)| val_str(v).filter(|s| !s.is_empty()).map(|s| (k.clone(), s)))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let sent_at_ms = doc.get_timestamp_ms("sentAt").unwrap_or_else(now_ms);
+    Some(ChatMessage {
+        id: doc.id.clone(),
+        chat_id: chat_id.to_string(),
+        from_me: from == me,
+        text,
+        track,
+        playlist,
+        image,
+        audio,
+        audio_duration_ms,
+        reply_to,
+        sent_at_ms,
+        my_reaction: reactions.get(me).cloned(),
+        friend_reaction: reactions.get(other_uid).cloned(),
+        heart_by_me: hearts.iter().any(|u| u == me),
+        heart_by_friend: hearts.iter().any(|u| u == other_uid),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_roundtrip_matches_android_schema() {
+        let t = TrackRef {
+            id: "dQw4w9WgXcQ".into(),
+            title: "Never Gonna Give You Up".into(),
+            artist: "Rick Astley".into(),
+            album: Some("Whenever You Need Somebody".into()),
+            duration_ms: 213_000,
+            cover_url: Some("https://lh3.googleusercontent.com/test".into()),
+            provider: "YouTube".into(),
+            artist_id: Some("UC123".into()),
+            album_id: None,
+            is_video: false,
+            stream_url: None,
+        };
+        let encoded = track_to_fs(&t);
+        let map = val_map(&encoded).expect("map");
+        assert_eq!(val_str(map.get("provider").unwrap()), Some("YouTube".into()));
+        assert_eq!(val_bool(map.get("isVideo").unwrap()), Some(false));
+        let decoded = fs_to_track(map).expect("track");
+        assert_eq!(decoded, t);
+    }
+
+    #[test]
+    fn photo_of_prefers_custom_then_photo_then_photo_url() {
+        let mut fields = Map::new();
+        fields.insert("photo".into(), fs_str("https://example.com/google.jpg"));
+        let doc = FsDoc { id: "u1".into(), fields: fields.clone() };
+        assert_eq!(photo_of_doc(&doc).as_deref(), Some("https://example.com/google.jpg"));
+
+        fields.insert("photoCustom".into(), fs_str("data:image/jpeg;base64,AAAA"));
+        let doc2 = FsDoc { id: "u1".into(), fields };
+        assert_eq!(photo_of_doc(&doc2).as_deref(), Some("data:image/jpeg;base64,AAAA"));
+    }
+
+    #[test]
+    fn generated_friend_codes_pass_normalization() {
+        for _ in 0..30 {
+            let code = generate_friend_code();
+            assert_eq!(normalize_friend_code(&code), Some(code));
+        }
+    }
+
+    #[test]
+    fn queue_window_keeps_three_tracks_before_current() {
+        let tracks: Vec<TrackRef> = (0..50)
+            .map(|i| TrackRef {
+                id: format!("id_{i}"),
+                title: format!("T{i}"),
+                artist: "A".into(),
+                album: None,
+                duration_ms: 1000,
+                cover_url: None,
+                provider: "YouTube".into(),
+                artist_id: None,
+                album_id: None,
+                is_video: false,
+                stream_url: None,
+            })
+            .collect();
+        let (win, idx) = build_queue_window(&tracks, 10);
+        assert_eq!(win.len(), JAM_MAX_QUEUE_WINDOW);
+        assert_eq!(idx, 3);
+        assert_eq!(win[idx].id, "id_10");
+    }
+}

@@ -1,0 +1,1413 @@
+//! LFly Social state for the native desktop app: Firebase Account, Profiles, 24h Notes,
+//! Moments, Friends & 1-to-1 Chat, Typing, "Now Listening" / Presence, Voice Notes, and
+//! synchronized Chat Jam (Host & Guest).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::*;
+use lfly_connect::protocol::{
+    TrackRef, CMD_NEXT, CMD_PAUSE, CMD_PLAY, CMD_PREVIOUS, CMD_SEEK, EDIT_ADD, EDIT_NEXT,
+};
+use lfly_core::social::chat::SocialClient;
+use lfly_core::social::{
+    now_ms, ChatReply, ChatThread, FriendEntry, FriendNote, LFlyProfile, Moment, NoteTag,
+    PhotoChange, PrivacyPrefs, ProfileCard, SharedPlaylist, SocialUser, TaggedArtist,
+    JAM_MAX_QUEUE_WINDOW,
+};
+
+use crate::core::{runtime, Core};
+use crate::i18n::tr;
+use crate::player_model::{PlayerEvent, PlayerModel};
+use crate::toast::Toasts;
+
+const PRIVACY_STORE_KEY: &str = "social-privacy";
+const NUDGE_STORE_KEY: &str = "social-jam-nudge";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum JamSession {
+    #[default]
+    Idle,
+    Host {
+        chat_id: String,
+        friend_name: String,
+        allow_guest_control: bool,
+    },
+    Guest {
+        chat_id: String,
+        friend_name: String,
+        host_name: String,
+        allow_guest_control: bool,
+        is_playing: bool,
+    },
+}
+
+impl JamSession {
+    pub fn is_active(&self) -> bool {
+        !matches!(self, JamSession::Idle)
+    }
+
+    pub fn chat_id(&self) -> Option<&str> {
+        match self {
+            JamSession::Idle => None,
+            JamSession::Host { chat_id, .. } | JamSession::Guest { chat_id, .. } => Some(chat_id),
+        }
+    }
+
+    pub fn is_host(&self) -> bool {
+        matches!(self, JamSession::Host { .. })
+    }
+
+    pub fn allow_guest_control(&self) -> bool {
+        match self {
+            JamSession::Idle => false,
+            JamSession::Host { allow_guest_control, .. }
+            | JamSession::Guest { allow_guest_control, .. } => *allow_guest_control,
+        }
+    }
+}
+
+pub struct SocialModel {
+    core: Arc<Core>,
+    client: Arc<SocialClient>,
+    pub user: Option<SocialUser>,
+    pub my_profile: Option<LFlyProfile>,
+    pub my_note: Option<FriendNote>,
+    pub privacy: PrivacyPrefs,
+    pub signing_in: bool,
+    pub threads: Vec<ChatThread>,
+    pub active_chat_id: Option<String>,
+    pub chat_open: bool,
+    pub jam: JamSession,
+    pub jam_track: Option<TrackRef>,
+    pub jam_queue: Vec<TrackRef>,
+    pub jam_index: usize,
+    pub jam_nudge_ms: i64,
+    pub busy_add: bool,
+    pub busy_send: bool,
+    pub busy_profile: bool,
+    pub error: Option<String>,
+    /// Cached per-uid social profile details (fetched on demand when opening Profile/Info).
+    pub profiles: HashMap<String, LFlyProfile>,
+    pub cards: HashMap<String, Option<ProfileCard>>,
+    pub moments: HashMap<String, Vec<Moment>>,
+    pub friend_lists: HashMap<String, Option<Vec<FriendEntry>>>,
+    /// Currently playing voice note message ID (if any).
+    pub playing_voice_id: Option<String>,
+    voice_child: Option<std::process::Child>,
+    last_published_now: Option<(Option<String>, bool)>,
+    last_typing_sent: HashMap<String, Instant>,
+    _subs: Vec<Subscription>,
+    _poll_task: Option<Task<()>>,
+    _presence_task: Option<Task<()>>,
+    _jam_task: Option<Task<()>>,
+    _voice_task: Option<Task<()>>,
+}
+
+struct SocialGlobal(Entity<SocialModel>);
+impl Global for SocialGlobal {}
+
+fn load_privacy() -> PrivacyPrefs {
+    lfly_core::store::get(PRIVACY_STORE_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+fn save_privacy(p: &PrivacyPrefs) {
+    if let Ok(v) = serde_json::to_value(p) {
+        let _ = lfly_core::store::set(PRIVACY_STORE_KEY, &v);
+    }
+}
+
+fn load_nudge() -> i64 {
+    lfly_core::store::get(NUDGE_STORE_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .clamp(-500, 500)
+}
+
+impl SocialModel {
+    pub fn start(core: Arc<Core>, player: Entity<PlayerModel>, cx: &mut App) -> Entity<Self> {
+        let client = Arc::new(SocialClient::new());
+        let saved_user = lfly_core::social::auth::load().map(|a| SocialUser {
+            uid: a.uid,
+            email: a.email,
+            display_name: a.display_name,
+            photo_url: a.photo_url,
+            friend_code: a.friend_code,
+        });
+        let signed_in = saved_user.is_some();
+        let privacy = load_privacy();
+        let jam_nudge_ms = load_nudge();
+
+        let e = cx.new(|cx| {
+            let sub = cx.subscribe(&player, |this: &mut Self, p, ev: &PlayerEvent, cx| {
+                if matches!(ev, PlayerEvent::StateChanged) {
+                    let (track, playing) = {
+                        let m = p.read(cx);
+                        (m.current().cloned(), m.playing())
+                    };
+                    this.on_playback_changed(track, playing, cx);
+                }
+            });
+            Self {
+                core,
+                client,
+                user: saved_user,
+                my_profile: None,
+                my_note: None,
+                privacy,
+                signing_in: false,
+                threads: Vec::new(),
+                active_chat_id: None,
+                chat_open: false,
+                jam: JamSession::Idle,
+                jam_track: None,
+                jam_queue: Vec::new(),
+                jam_index: 0,
+                jam_nudge_ms,
+                busy_add: false,
+                busy_send: false,
+                busy_profile: false,
+                error: None,
+                profiles: HashMap::new(),
+                cards: HashMap::new(),
+                moments: HashMap::new(),
+                friend_lists: HashMap::new(),
+                playing_voice_id: None,
+                voice_child: None,
+                last_published_now: None,
+                last_typing_sent: HashMap::new(),
+                _subs: vec![sub],
+                _poll_task: None,
+                _presence_task: None,
+                _jam_task: None,
+                _voice_task: None,
+            }
+        });
+        cx.set_global(SocialGlobal(e.clone()));
+        if signed_in {
+            e.update(cx, |m, cx| m.boot_signed_in(cx));
+        }
+        e
+    }
+
+    pub fn entity(cx: &App) -> Entity<Self> {
+        cx.global::<SocialGlobal>().0.clone()
+    }
+
+    pub fn try_entity(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<SocialGlobal>().map(|g| g.0.clone())
+    }
+
+    pub fn unread_count(&self) -> usize {
+        self.threads.iter().filter(|t| t.unread()).count()
+    }
+
+    pub fn set_chat_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.chat_open == open {
+            return;
+        }
+        self.chat_open = open;
+        if open && self.user.is_some() {
+            self.refresh_now(cx);
+        }
+    }
+
+    /// Launches `lfly-web firebase-login` and signs into LFly Social (Firebase Auth).
+    pub fn sign_in(&mut self, cx: &mut Context<Self>) {
+        if self.signing_in {
+            return;
+        }
+        self.signing_in = true;
+        self.error = None;
+        cx.notify();
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let helper_res = cx
+                .background_executor()
+                .spawn(async move { lfly_core::social::auth::sign_in_with_helper() })
+                .await;
+            let exchanged = match helper_res {
+                Ok(Some(id_token)) => {
+                    let c = client.clone();
+                    match runtime()
+                        .spawn(async move { c.sign_in_with_google_token(&id_token).await })
+                        .await
+                    {
+                        Ok(Ok(user)) => Ok(Some(user)),
+                        Ok(Err(e)) => Err(e),
+                        Err(e) => Err(e.to_string()),
+                    }
+                }
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.signing_in = false;
+                match exchanged {
+                    Ok(Some(user)) => {
+                        this.user = Some(user);
+                        this.error = None;
+                        this.boot_signed_in(cx);
+                        Toasts::say(tr("Accesso LFly completato"), cx);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        log::warn!("LFly Social sign-in: {e}");
+                        this.error = Some(e);
+                        Toasts::say(tr("Accesso LFly non riuscito"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.leave_jam(cx);
+        self.stop_voice_note(cx);
+        self._poll_task = None;
+        self._presence_task = None;
+        self.user = None;
+        self.my_profile = None;
+        self.my_note = None;
+        self.threads.clear();
+        self.profiles.clear();
+        self.cards.clear();
+        self.moments.clear();
+        self.friend_lists.clear();
+        self.active_chat_id = None;
+        self.last_published_now = None;
+        self.error = None;
+        let client = self.client.clone();
+        runtime().spawn(async move {
+            client.sign_out().await;
+        });
+        cx.notify();
+    }
+
+    fn boot_signed_in(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime()
+                .spawn(async move {
+                    let user = client.ensure_profile().await?;
+                    let profile = client.fetch_my_profile().await.ok();
+                    let note = client.fetch_my_note().await.ok().flatten();
+                    Ok::<_, String>((user, profile, note))
+                })
+                .await;
+            if let Ok(Ok((user, profile, note))) = res {
+                let _ = this.update(cx, |this, cx| {
+                    this.user = Some(user.clone());
+                    if let Some(p) = profile {
+                        this.profiles.insert(user.uid.clone(), p.clone());
+                        this.my_profile = Some(p);
+                    }
+                    this.my_note = note;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
+        self.start_polling(cx);
+        self.start_presence_heartbeat(cx);
+        self.refresh_now(cx);
+    }
+
+    fn start_polling(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        self._poll_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let (signed_in, open, active_id) = this
+                    .read_with(cx, |this, _| {
+                        (this.user.is_some(), this.chat_open, this.active_chat_id.clone())
+                    })
+                    .unwrap_or((false, false, None));
+                if !signed_in {
+                    break;
+                }
+                let wait = if open {
+                    Duration::from_millis(2200)
+                } else {
+                    Duration::from_secs(12)
+                };
+                cx.background_executor().timer(wait).await;
+
+                let (still_in, active_now) = this
+                    .read_with(cx, |this, _| (this.user.is_some(), this.active_chat_id.clone()))
+                    .unwrap_or((false, None));
+                if !still_in {
+                    break;
+                }
+                let target_id = active_now.or(active_id);
+                let c = client.clone();
+                let res = runtime()
+                    .spawn(async move {
+                        let threads = c.fetch_threads(target_id.as_deref()).await?;
+                        let my_note = c.fetch_my_note().await.ok().flatten();
+                        Ok::<_, String>((threads, my_note))
+                    })
+                    .await;
+                if let Ok(Ok((threads, my_note))) = res {
+                    let _ = this.update(cx, |this, cx| {
+                        this.my_note = my_note;
+                        this.apply_threads(threads, cx);
+                    });
+                }
+            }
+        }));
+    }
+
+    fn start_presence_heartbeat(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let core = self.core.clone();
+        self._presence_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let (signed_in, share_presence) = this
+                    .read_with(cx, |this, _| (this.user.is_some(), this.privacy.share_presence))
+                    .unwrap_or((false, false));
+                if !signed_in {
+                    break;
+                }
+                if share_presence {
+                    let playing = core.player.is_playing();
+                    let state = if playing { "music" } else { "app" };
+                    let c = client.clone();
+                    let _ = runtime()
+                        .spawn(async move { c.publish_presence(state).await })
+                        .await;
+                }
+                cx.background_executor().timer(Duration::from_secs(90)).await;
+            }
+        }));
+    }
+
+    pub fn refresh_now(&mut self, cx: &mut Context<Self>) {
+        if self.user.is_none() {
+            return;
+        }
+        let client = self.client.clone();
+        let active_id = self.active_chat_id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime()
+                .spawn(async move {
+                    let threads = client.fetch_threads(active_id.as_deref()).await?;
+                    let my_note = client.fetch_my_note().await.ok().flatten();
+                    Ok::<_, String>((threads, my_note))
+                })
+                .await;
+            match res {
+                Ok(Ok((threads, my_note))) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.my_note = my_note;
+                        this.apply_threads(threads, cx);
+                    });
+                }
+                Ok(Err(e)) => log::warn!("Social refresh: {e}"),
+                Err(e) => log::warn!("Social refresh join: {e}"),
+            }
+        })
+        .detach();
+    }
+
+    fn apply_threads(&mut self, mut threads: Vec<ChatThread>, cx: &mut Context<Self>) {
+        if self.active_chat_id.is_none() {
+            if let Some(first) = threads.first() {
+                self.active_chat_id = Some(first.friend.chat_id.clone());
+            }
+        }
+        let active_id = self.active_chat_id.clone();
+        for t in &mut threads {
+            if Some(&t.friend.chat_id) == active_id.as_ref() && t.unread() && self.chat_open {
+                let cid = t.friend.chat_id.clone();
+                let c = self.client.clone();
+                runtime().spawn(async move {
+                    let _ = c.mark_read(&cid).await;
+                });
+                t.my_read_at_ms = now_ms();
+            }
+        }
+        self.threads = threads;
+        cx.notify();
+    }
+
+    pub fn select_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        if self.active_chat_id.as_deref() == Some(chat_id.as_str()) {
+            return;
+        }
+        self.active_chat_id = Some(chat_id.clone());
+        let client = self.client.clone();
+        runtime().spawn(async move {
+            let _ = client.mark_read(&chat_id).await;
+        });
+        cx.notify();
+        self.refresh_now(cx);
+    }
+
+    pub fn add_friend(&mut self, nickname: String, code: String, cx: &mut Context<Self>) {
+        if self.busy_add || self.user.is_none() {
+            return;
+        }
+        self.busy_add = true;
+        self.error = None;
+        cx.notify();
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let nick_opt = if nickname.trim().is_empty() {
+                None
+            } else {
+                Some(nickname)
+            };
+            let res = runtime()
+                .spawn(async move { client.add_friend(nick_opt.as_deref(), &code).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy_add = false;
+                match res {
+                    Ok(Ok(chat_id)) => {
+                        this.active_chat_id = Some(chat_id);
+                        this.error = None;
+                        Toasts::say(tr("Amico aggiunto"), cx);
+                        this.refresh_now(cx);
+                    }
+                    Ok(Err(e)) => {
+                        this.error = Some(e.clone());
+                        Toasts::say(e, cx);
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        this.error = Some(msg.clone());
+                        Toasts::say(msg, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_nickname(
+        &mut self,
+        chat_id: String,
+        other_uid: String,
+        nickname: String,
+        cx: &mut Context<Self>,
+    ) {
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime()
+                .spawn(async move { client.set_nickname(&chat_id, &other_uid, &nickname).await })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(Ok(())) = res {
+                    Toasts::say(tr("Soprannome aggiornato"), cx);
+                    this.refresh_now(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn notify_typing(&mut self, chat_id: String, typing: bool) {
+        if self.user.is_none() {
+            return;
+        }
+        if typing {
+            let due = self
+                .last_typing_sent
+                .get(&chat_id)
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(4));
+            if !due {
+                return;
+            }
+            self.last_typing_sent.insert(chat_id.clone(), Instant::now());
+        } else {
+            self.last_typing_sent.remove(&chat_id);
+        }
+        let client = self.client.clone();
+        runtime().spawn(async move {
+            let _ = client.set_typing(&chat_id, typing).await;
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_message(
+        &mut self,
+        chat_id: String,
+        text: String,
+        track: Option<TrackRef>,
+        playlist: Option<SharedPlaylist>,
+        image: Option<String>,
+        reply_to: Option<ChatReply>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy_send || self.user.is_none() {
+            return;
+        }
+        self.busy_send = true;
+        self.last_typing_sent.remove(&chat_id);
+        cx.notify();
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime()
+                .spawn(async move {
+                    client
+                        .send_message(
+                            &chat_id,
+                            &text,
+                            track.as_ref(),
+                            playlist.as_ref(),
+                            image.as_deref(),
+                            reply_to.as_ref(),
+                        )
+                        .await
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy_send = false;
+                match res {
+                    Ok(Ok(_)) => this.refresh_now(cx),
+                    Ok(Err(e)) => Toasts::say(e, cx),
+                    Err(e) => Toasts::say(e.to_string(), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_reaction(
+        &mut self,
+        chat_id: String,
+        message_id: String,
+        emoji: String,
+        current_mine: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let next = if current_mine.as_deref() == Some(emoji.as_str()) {
+            None
+        } else {
+            Some(emoji)
+        };
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime()
+                .spawn(async move {
+                    client
+                        .set_reaction(&chat_id, &message_id, next.as_deref())
+                        .await
+                })
+                .await;
+            if let Ok(Ok(())) = res {
+                let _ = this.update(cx, |this, cx| this.refresh_now(cx));
+            }
+        })
+        .detach();
+    }
+
+    pub fn delete_message(&mut self, chat_id: String, message_id: String, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime()
+                .spawn(async move { client.delete_message(&chat_id, &message_id).await })
+                .await;
+            if let Ok(Ok(())) = res {
+                let _ = this.update(cx, |this, cx| this.refresh_now(cx));
+            }
+        })
+        .detach();
+    }
+
+    // ── Profiles, Notes, Moments & Privacy ──────────────────────────────────
+
+    pub fn load_profile_bundle(&mut self, uid: String, cx: &mut Context<Self>) {
+        if self.user.is_none() || uid.is_empty() {
+            return;
+        }
+        let client = self.client.clone();
+        let is_me = self.user.as_ref().is_some_and(|u| u.uid == uid);
+        cx.spawn(async move |this, cx| {
+            let u = uid.clone();
+            let res = runtime()
+                .spawn(async move {
+                    let (prof, card, moments, friends) = tokio::join!(
+                        async {
+                            if is_me {
+                                client.fetch_my_profile().await.ok()
+                            } else {
+                                client.fetch_profile(&u).await.ok().flatten()
+                            }
+                        },
+                        client.fetch_card(&u),
+                        client.fetch_moments(&u),
+                        client.fetch_friends_of(&u),
+                    );
+                    (prof, card.ok().flatten(), moments.ok().unwrap_or_default(), friends.ok().flatten())
+                })
+                .await;
+            if let Ok((prof, card, moments, friends)) = res {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(p) = prof {
+                        if is_me {
+                            this.my_profile = Some(p.clone());
+                        }
+                        this.profiles.insert(uid.clone(), p);
+                    }
+                    this.cards.insert(uid.clone(), card);
+                    this.moments.insert(uid.clone(), moments);
+                    this.friend_lists.insert(uid, friends);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn save_profile(
+        &mut self,
+        name: String,
+        username: String,
+        bio: String,
+        artists: Vec<TaggedArtist>,
+        photo: PhotoChange,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy_profile || self.user.is_none() {
+            return;
+        }
+        self.busy_profile = true;
+        cx.notify();
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime()
+                .spawn(async move {
+                    client
+                        .save_profile(&name, &username, &bio, &artists, photo)
+                        .await
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy_profile = false;
+                match res {
+                    Ok(Ok(updated)) => {
+                        if let Some(ref mut u) = this.user {
+                            if !updated.name.is_empty() {
+                                u.display_name = updated.name.clone();
+                            }
+                            u.photo_url = updated.photo_url.clone();
+                        }
+                        this.profiles.insert(updated.uid.clone(), updated.clone());
+                        this.my_profile = Some(updated);
+                        Toasts::say(tr("Profilo aggiornato"), cx);
+                    }
+                    Ok(Err(e)) => Toasts::say(e, cx),
+                    Err(e) => Toasts::say(e.to_string(), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_privacy(&mut self, next: PrivacyPrefs, cx: &mut Context<Self>) {
+        let prev = self.privacy.clone();
+        self.privacy = next.clone();
+        save_privacy(&next);
+        cx.notify();
+        if self.user.is_none() {
+            return;
+        }
+        let client = self.client.clone();
+        let threads_entries: Vec<FriendEntry> = self
+            .threads
+            .iter()
+            .map(|t| FriendEntry {
+                uid: t.friend.uid.clone(),
+                name: t
+                    .friend
+                    .own_name
+                    .clone()
+                    .unwrap_or_else(|| t.friend.name.clone()),
+                username: t.friend.username.clone().unwrap_or_default(),
+            })
+            .collect();
+        let cur_state = self.core.player.state();
+        let cur_track = cur_state.queue.get(cur_state.index.max(0) as usize).cloned();
+        let playing = cur_state.playing;
+
+        runtime().spawn(async move {
+            if prev.share_listening && !next.share_listening {
+                let _ = client.delete_shared_doc("now").await;
+                let _ = client.delete_shared_doc("card").await;
+            } else if !prev.share_listening && next.share_listening {
+                let _ = client.publish_now_listening(cur_track.as_ref(), playing).await;
+            }
+            if prev.share_presence && !next.share_presence {
+                let _ = client.delete_shared_doc("presence").await;
+            } else if !prev.share_presence && next.share_presence {
+                let _ = client
+                    .publish_presence(if playing { "music" } else { "app" })
+                    .await;
+            }
+            if prev.share_friends && !next.share_friends {
+                let _ = client.delete_shared_doc("friends").await;
+            } else if !prev.share_friends && next.share_friends {
+                let _ = client.publish_friends(&threads_entries).await;
+            }
+        });
+    }
+
+    pub fn post_note(
+        &mut self,
+        text: String,
+        track: Option<TrackRef>,
+        tags: Vec<NoteTag>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.user.is_none() {
+            return;
+        }
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime()
+                .spawn(async move { client.post_note(&text, track.as_ref(), &tags).await })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(Ok(())) => {
+                    Toasts::say(tr("Nota pubblicata"), cx);
+                    this.refresh_now(cx);
+                }
+                Ok(Err(e)) => Toasts::say(e, cx),
+                Err(e) => Toasts::say(e.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_note(&mut self, cx: &mut Context<Self>) {
+        if self.user.is_none() {
+            return;
+        }
+        self.my_note = None;
+        cx.notify();
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = runtime().spawn(async move { client.delete_note().await }).await;
+            let _ = this.update(cx, |_, cx| {
+                Toasts::say(tr("Nota rimossa"), cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn post_moment(
+        &mut self,
+        image_data_uri: String,
+        track: Option<TrackRef>,
+        caption: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(uid) = self.user.as_ref().map(|u| u.uid.clone()) else {
+            return;
+        };
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime()
+                .spawn(async move { client.post_moment(&image_data_uri, track.as_ref(), &caption).await })
+                .await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(Ok(_)) => {
+                    Toasts::say(tr("Momento pubblicato"), cx);
+                    this.load_profile_bundle(uid, cx);
+                }
+                Ok(Err(e)) => Toasts::say(e, cx),
+                Err(e) => Toasts::say(e.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_moment(&mut self, moment_id: String, cx: &mut Context<Self>) {
+        let Some(uid) = self.user.as_ref().map(|u| u.uid.clone()) else {
+            return;
+        };
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime()
+                .spawn(async move { client.delete_moment(&moment_id).await })
+                .await;
+            if let Ok(Ok(())) = res {
+                let _ = this.update(cx, |this, cx| {
+                    this.load_profile_bundle(uid, cx);
+                    Toasts::say(tr("Momento eliminato"), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    // ── Voice note playback ─────────────────────────────────────────────────
+
+    pub fn toggle_voice_note(
+        &mut self,
+        message_id: String,
+        audio_data_uri: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.playing_voice_id.as_deref() == Some(message_id.as_str()) {
+            self.stop_voice_note(cx);
+            return;
+        }
+        self.stop_voice_note(cx);
+        let Some(bytes) = lfly_core::social::decode_data_uri(&audio_data_uri) else {
+            Toasts::say(tr("Nota vocale non leggibile"), cx);
+            return;
+        };
+        let Some(cache) = dirs::cache_dir().map(|d| d.join("lfly").join("voice")) else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(&cache);
+        let file = cache.join(format!("{message_id}.m4a"));
+        if std::fs::write(&file, &bytes).is_err() {
+            return;
+        }
+
+        // Try ffplay, then mpv, then afplay (macOS) for compact AAC/M4A voice notes.
+        let candidates: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
+            &[("afplay", &[]), ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"])]
+        } else {
+            &[
+                ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"]),
+                ("mpv", &["--no-video", "--really-quiet"]),
+            ]
+        };
+        let mut spawned = None;
+        for (bin, args) in candidates {
+            let mut cmd = std::process::Command::new(bin);
+            cmd.args(*args)
+                .arg(&file)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
+            }
+            if let Ok(child) = cmd.spawn() {
+                spawned = Some(child);
+                break;
+            }
+        }
+        let Some(child) = spawned else {
+            Toasts::say(tr("Installa ffplay o mpv per ascoltare le note vocali"), cx);
+            return;
+        };
+
+        self.playing_voice_id = Some(message_id.clone());
+        self.voice_child = Some(child);
+        cx.notify();
+
+        self._voice_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                let done = this
+                    .update(cx, |this, cx| {
+                        let exited = this
+                            .voice_child
+                            .as_mut()
+                            .is_none_or(|c| c.try_wait().ok().flatten().is_some());
+                        if exited {
+                            this.voice_child = None;
+                            if this.playing_voice_id.as_deref() == Some(message_id.as_str()) {
+                                this.playing_voice_id = None;
+                                cx.notify();
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(true);
+                if done {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub fn stop_voice_note(&mut self, cx: &mut Context<Self>) {
+        self._voice_task = None;
+        if let Some(mut c) = self.voice_child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if self.playing_voice_id.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn on_playback_changed(
+        &mut self,
+        track: Option<TrackRef>,
+        playing: bool,
+        _cx: &mut Context<Self>,
+    ) {
+        if self.user.is_none() {
+            return;
+        }
+        let key = (track.as_ref().map(|t| t.id.clone()), playing);
+        if self.last_published_now.as_ref() == Some(&key) {
+            return;
+        }
+        self.last_published_now = Some(key);
+        let client = self.client.clone();
+        let share_listening = self.privacy.share_listening;
+        let share_presence = self.privacy.share_presence;
+        runtime().spawn(async move {
+            if share_listening {
+                let _ = client.publish_now_listening(track.as_ref(), playing).await;
+            }
+            if share_presence {
+                let _ = client
+                    .publish_presence(if playing { "music" } else { "app" })
+                    .await;
+            }
+        });
+    }
+
+    // ── Chat Jam (Host & Guest synchronized playback) ───────────────────────
+
+    pub fn start_jam(
+        &mut self,
+        chat_id: String,
+        friend_name: String,
+        allow_guest_control: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.user.is_none() {
+            return;
+        }
+        self.leave_jam(cx);
+        let st = self.core.player.state();
+        let idx = st.index.max(0) as usize;
+        self.jam_track = st.queue.get(idx).cloned();
+        self.jam_queue = st.queue.iter().take(JAM_MAX_QUEUE_WINDOW).cloned().collect();
+        self.jam_index = idx;
+        self.jam = JamSession::Host {
+            chat_id: chat_id.clone(),
+            friend_name,
+            allow_guest_control,
+        };
+        cx.notify();
+
+        let client = self.client.clone();
+        let core = self.core.clone();
+        let my_uid = self.user.as_ref().map(|u| u.uid.clone()).unwrap_or_default();
+        let started_at_ms = now_ms();
+
+        self._jam_task = Some(cx.spawn(async move |this, cx| {
+            let mut seq: i64 = 0;
+            let mut last_track_id: Option<String> = None;
+            let mut last_playing: Option<bool> = None;
+            let mut last_pos_ms: i64 = -1;
+            let mut last_pushed_at = Instant::now() - Duration::from_secs(30);
+            let mut last_queue_sig: u64 = 0;
+            let mut last_cmd_id = String::new();
+            let mut last_cmd_poll = Instant::now() - Duration::from_secs(10);
+
+            loop {
+                let allow_ctrl = match this.read_with(cx, |this, _| this.jam.clone()) {
+                    Ok(JamSession::Host {
+                        chat_id: ref cid,
+                        allow_guest_control,
+                        ..
+                    }) if cid == &chat_id => allow_guest_control,
+                    _ => break,
+                };
+
+                if last_cmd_poll.elapsed() >= Duration::from_millis(1100) {
+                    last_cmd_poll = Instant::now();
+                    let c = client.clone();
+                    let cid = chat_id.clone();
+                    if let Ok(Ok(Some(cmd))) =
+                        runtime().spawn(async move { c.fetch_jam_cmd(&cid).await }).await
+                    {
+                        if cmd.id != last_cmd_id
+                            && cmd.from != my_uid
+                            && (cmd.at_ms == 0 || cmd.at_ms >= started_at_ms - 2_000)
+                        {
+                            last_cmd_id = cmd.id.clone();
+                            if allow_ctrl {
+                                match cmd.action.as_str() {
+                                    "play" => core.player.run(CMD_PLAY, 0),
+                                    "pause" => core.player.run(CMD_PAUSE, 0),
+                                    "next" => core.player.run(CMD_NEXT, 0),
+                                    "previous" => core.player.run(CMD_PREVIOUS, 0),
+                                    "seek" => core.player.run(CMD_SEEK, cmd.position_ms),
+                                    "queue_add" => {
+                                        if let Some(t) = cmd.track {
+                                            core.player.edit_queue(EDIT_ADD, vec![t], 0, 0);
+                                        }
+                                    }
+                                    "queue_next" => {
+                                        if let Some(t) = cmd.track {
+                                            core.player.edit_queue(EDIT_NEXT, vec![t], 0, 0);
+                                        }
+                                    }
+                                    "play_track" => {
+                                        if let Some(t) = cmd.track {
+                                            core.player.play_queue(vec![t], 0, 0, true);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                last_pushed_at = Instant::now() - Duration::from_secs(30);
+                            }
+                        }
+                    }
+                }
+
+                let st = core.player.state();
+                let current_idx = st.index.max(0) as usize;
+                let current_track = st.queue.get(current_idx).cloned();
+                let cur_id = current_track.as_ref().map(|t| t.id.clone());
+                let queue_sig = queue_signature(&st.queue, current_idx);
+                let elapsed_ms = last_pushed_at.elapsed().as_millis() as i64;
+                let expected_pos = if last_playing == Some(true) && last_pos_ms >= 0 {
+                    last_pos_ms + elapsed_ms
+                } else {
+                    last_pos_ms
+                };
+                let seeked = last_pos_ms >= 0 && (st.position_ms - expected_pos).abs() > 1_100;
+                let interval = if st.playing {
+                    Duration::from_millis(2_500)
+                } else {
+                    Duration::from_secs(14)
+                };
+                let changed = cur_id != last_track_id
+                    || Some(st.playing) != last_playing
+                    || queue_sig != last_queue_sig
+                    || seeked
+                    || last_pushed_at.elapsed() >= interval;
+
+                if changed {
+                    seq += 1;
+                    last_track_id = cur_id;
+                    last_playing = Some(st.playing);
+                    last_pos_ms = st.position_ms;
+                    last_queue_sig = queue_sig;
+                    last_pushed_at = Instant::now();
+
+                    let (win_q, win_idx) =
+                        lfly_core::social::chat::build_queue_window(&st.queue, current_idx);
+                    let _ = this.update(cx, |this, cx| {
+                        this.jam_track = current_track.clone();
+                        this.jam_queue = win_q;
+                        this.jam_index = win_idx;
+                        cx.notify();
+                    });
+
+                    let c = client.clone();
+                    let cid = chat_id.clone();
+                    let q = st.queue.clone();
+                    let ct = current_track.clone();
+                    let playing = st.playing;
+                    let pos = st.position_ms;
+                    let _ = runtime()
+                        .spawn(async move {
+                            c.push_jam_host(
+                                &cid,
+                                allow_ctrl,
+                                playing,
+                                pos,
+                                seq,
+                                ct.as_ref(),
+                                &q,
+                                current_idx,
+                            )
+                            .await
+                        })
+                        .await;
+                }
+
+                cx.background_executor().timer(Duration::from_millis(550)).await;
+            }
+        }));
+    }
+
+    pub fn join_jam(&mut self, chat_id: String, friend_name: String, cx: &mut Context<Self>) {
+        if self.user.is_none() {
+            return;
+        }
+        self.leave_jam(cx);
+        let preview = self
+            .threads
+            .iter()
+            .find(|t| t.friend.chat_id == chat_id)
+            .and_then(|t| t.jam.clone());
+        let host_name = preview
+            .as_ref()
+            .map(|p| p.host_name.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| friend_name.clone());
+        let allow_guest_control = preview.as_ref().is_none_or(|p| p.allow_guest_control);
+        let is_playing = preview.as_ref().is_some_and(|p| p.is_playing);
+        self.jam_track = preview.and_then(|p| p.track);
+        self.jam_queue.clear();
+        self.jam_index = 0;
+
+        self.jam = JamSession::Guest {
+            chat_id: chat_id.clone(),
+            friend_name: friend_name.clone(),
+            host_name,
+            allow_guest_control,
+            is_playing,
+        };
+        cx.notify();
+
+        let client = self.client.clone();
+        let core = self.core.clone();
+        let my_uid = self.user.as_ref().map(|u| u.uid.clone()).unwrap_or_default();
+
+        self._jam_task = Some(cx.spawn(async move |this, cx| {
+            let mut last_track_id: Option<String> = None;
+            loop {
+                let (still_guest, nudge_ms) = this
+                    .read_with(cx, |this, _| {
+                        let ok = matches!(
+                            this.jam,
+                            JamSession::Guest { chat_id: ref cid, .. } if cid == &chat_id
+                        );
+                        (ok, this.jam_nudge_ms)
+                    })
+                    .unwrap_or((false, 0));
+                if !still_guest {
+                    break;
+                }
+
+                let c = client.clone();
+                let cid = chat_id.clone();
+                let fetched = runtime()
+                    .spawn(async move { c.fetch_jam(&cid).await })
+                    .await;
+
+                if let Ok(Ok(snap_opt)) = fetched {
+                    match snap_opt {
+                        Some(snap) if snap.active && snap.host_uid != my_uid => {
+                            let _ = this.update(cx, |this, cx| {
+                                if let JamSession::Guest {
+                                    host_name,
+                                    allow_guest_control,
+                                    is_playing,
+                                    ..
+                                } = &mut this.jam
+                                {
+                                    if !snap.host_name.is_empty() {
+                                        *host_name = snap.host_name.clone();
+                                    }
+                                    *allow_guest_control = snap.allow_guest_control;
+                                    *is_playing = snap.is_playing;
+                                }
+                                this.jam_track = snap.track.clone();
+                                this.jam_queue = snap.queue.clone();
+                                this.jam_index = snap.current_index;
+                                cx.notify();
+                            });
+
+                            if let Some(track) = snap.track {
+                                let elapsed = if snap.is_playing {
+                                    (now_ms() - snap.updated_at_ms).clamp(0, 12_000)
+                                } else {
+                                    0
+                                };
+                                let target_pos = (snap.position_ms + elapsed + nudge_ms).max(0);
+                                let track_changed =
+                                    last_track_id.as_deref() != Some(track.id.as_str());
+                                let local = core.player.state();
+                                let local_cur = local.queue.get(local.index.max(0) as usize);
+                                let local_diff_track =
+                                    local_cur.map(|t| t.id.as_str()) != Some(track.id.as_str());
+
+                                if track_changed || local_diff_track {
+                                    last_track_id = Some(track.id.clone());
+                                    let (q, idx) = if snap.queue.is_empty() {
+                                        (vec![track], 0)
+                                    } else {
+                                        let idx = snap.current_index.min(snap.queue.len() - 1);
+                                        (snap.queue, idx as i32)
+                                    };
+                                    core.player.play_queue(q, idx, target_pos, snap.is_playing);
+                                } else {
+                                    if local.playing != snap.is_playing {
+                                        core.player.run(
+                                            if snap.is_playing { CMD_PLAY } else { CMD_PAUSE },
+                                            0,
+                                        );
+                                    }
+                                    let drift = (local.position_ms - target_pos).abs();
+                                    if drift > 1_800 {
+                                        core.player.run(CMD_SEEK, target_pos);
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            let _ = this.update(cx, |this, cx| {
+                                this.jam = JamSession::Idle;
+                                this.jam_track = None;
+                                this.jam_queue.clear();
+                                this._jam_task = None;
+                                Toasts::say(tr("La Jam è terminata"), cx);
+                                cx.notify();
+                            });
+                            break;
+                        }
+                    }
+                }
+
+                cx.background_executor().timer(Duration::from_millis(1400)).await;
+            }
+        }));
+    }
+
+    pub fn set_allow_guest_control(&mut self, allowed: bool, cx: &mut Context<Self>) {
+        if let JamSession::Host { allow_guest_control, .. } = &mut self.jam {
+            *allow_guest_control = allowed;
+            cx.notify();
+        }
+    }
+
+    pub fn set_jam_nudge_ms(&mut self, ms: i64, cx: &mut Context<Self>) {
+        let clamped = ms.clamp(-500, 500);
+        self.jam_nudge_ms = clamped;
+        let _ = lfly_core::store::set(NUDGE_STORE_KEY, &serde_json::json!(clamped));
+        cx.notify();
+    }
+
+    pub fn add_track_to_jam(&mut self, track: TrackRef, as_next: bool, cx: &mut Context<Self>) {
+        match &self.jam {
+            JamSession::Host { .. } => {
+                if self.core.player.state().queue.is_empty() {
+                    self.core.player.play_queue(vec![track], 0, 0, true);
+                } else {
+                    self.core.player.edit_queue(
+                        if as_next { EDIT_NEXT } else { EDIT_ADD },
+                        vec![track],
+                        0,
+                        0,
+                    );
+                }
+                Toasts::say(tr("Brano aggiunto alla Jam"), cx);
+            }
+            JamSession::Guest { allow_guest_control: true, .. } => {
+                self.send_guest_command(
+                    if as_next { "queue_next" } else { "queue_add" },
+                    0,
+                    Some(track),
+                );
+                Toasts::say(tr("Brano aggiunto alla Jam"), cx);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn play_track_in_jam(&mut self, track: TrackRef) {
+        match &self.jam {
+            JamSession::Host { .. } => {
+                self.core.player.play_queue(vec![track], 0, 0, true);
+            }
+            JamSession::Guest { allow_guest_control: true, .. } => {
+                self.send_guest_command("play_track", 0, Some(track));
+            }
+            _ => {}
+        }
+    }
+
+    pub fn send_guest_command(
+        &mut self,
+        action: &'static str,
+        position_ms: i64,
+        track: Option<TrackRef>,
+    ) {
+        let JamSession::Guest {
+            ref chat_id,
+            allow_guest_control: true,
+            ..
+        } = self.jam
+        else {
+            return;
+        };
+        let cid = chat_id.clone();
+        let client = self.client.clone();
+        runtime().spawn(async move {
+            let _ = client
+                .send_jam_cmd(&cid, action, position_ms, track.as_ref())
+                .await;
+        });
+    }
+
+    /// Intercepts player transport controls while acting as a Jam Guest: forwards allowed
+    /// actions to the host (`live/jam_cmd`) and swallows them if guest control is disabled.
+    pub fn intercept_guest_transport(&mut self, action: &str, value: i64) -> bool {
+        let JamSession::Guest {
+            allow_guest_control,
+            is_playing,
+            ..
+        } = self.jam
+        else {
+            return false;
+        };
+        let mapped = match action {
+            "play" => Some(("play", 0)),
+            "pause" => Some(("pause", 0)),
+            "toggle" => Some((if is_playing { "pause" } else { "play" }, 0)),
+            "next" => Some(("next", 0)),
+            "previous" => Some(("previous", 0)),
+            "seek" => Some(("seek", value.max(0))),
+            _ => None,
+        };
+        let Some((cmd, pos)) = mapped else {
+            return false;
+        };
+        if allow_guest_control {
+            self.send_guest_command(cmd, pos, None);
+        }
+        true
+    }
+
+    pub fn leave_jam(&mut self, cx: &mut Context<Self>) {
+        let prev = std::mem::replace(&mut self.jam, JamSession::Idle);
+        self.jam_track = None;
+        self.jam_queue.clear();
+        self.jam_index = 0;
+        self._jam_task = None;
+        if let JamSession::Host { chat_id, .. } = prev {
+            let client = self.client.clone();
+            runtime().spawn(async move {
+                let _ = client.end_jam(&chat_id).await;
+            });
+        }
+        cx.notify();
+    }
+}
+
+fn queue_signature(queue: &[TrackRef], index: usize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    index.hash(&mut h);
+    for t in queue.iter().take(JAM_MAX_QUEUE_WINDOW) {
+        t.id.hash(&mut h);
+    }
+    h.finish()
+}

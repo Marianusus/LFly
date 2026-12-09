@@ -188,7 +188,14 @@ fn group(tokens: Vec<Token>) -> Vec<Group> {
 }
 
 /// [whole_lines]: Settings → Testi asks for lines instead of word by word.
+#[cfg(test)]
 pub fn build_lines(lines: &[LyricLine], duration_ms: f64, whole_lines: bool) -> Vec<LineModel> {
+    build_lines_with_cascade(lines, duration_ms, whole_lines, true)
+}
+
+/// Like [`build_lines`], with [cascade] controlling lines without word timings:
+/// `false` lights the whole line at once (matching the phone), `true` staggers words by 50 ms.
+pub fn build_lines_with_cascade(lines: &[LyricLine], duration_ms: f64, whole_lines: bool, cascade: bool) -> Vec<LineModel> {
     lines
         .iter()
         .enumerate()
@@ -200,10 +207,11 @@ pub fn build_lines(lines: &[LyricLine], duration_ms: f64, whole_lines: bool) -> 
                 _ => next,
             };
             let words = l.words.as_ref().filter(|w| !whole_lines && !w.is_empty());
+            let stagger = if cascade { STAGGER_MS } else { 0. };
             let tokens: Vec<Token> = match words {
                 Some(words) => words.iter().flat_map(|w| split(&w.text, w.ms as f64, (w.end_ms - w.ms).max(0) as f64)).collect(),
                 None => {
-                    // No word timings: the words show one after the other as the line starts.
+                    // No word timings: either whole line at `ms` (phone) or 50 ms stagger per word.
                     let mut n = 0.;
                     chunks(&l.text)
                         .into_iter()
@@ -211,7 +219,7 @@ pub fn build_lines(lines: &[LyricLine], duration_ms: f64, whole_lines: bool) -> 
                             if is_space(c) {
                                 Token { text: c.into(), start: 0., dur: 0., space: true }
                             } else {
-                                let t = Token { text: c.into(), start: ms + n * STAGGER_MS, dur: 0., space: false };
+                                let t = Token { text: c.into(), start: ms + n * stagger, dur: 0., space: false };
                                 n += 1.;
                                 t
                             }
@@ -559,6 +567,9 @@ mod tests {
         assert_eq!(m[0].groups.len(), 3);
         assert_eq!(m[0].groups[2].tokens[0].start, 1050.);
         assert_eq!(m[0].end, 3000.);
+        let whole = build_lines_with_cascade(&[line(1000, "uno due")], 10_000., false, false);
+        assert_eq!(whole[0].groups[0].tokens[0].start, 1000.);
+        assert_eq!(whole[0].groups[2].tokens[0].start, 1000.);
         assert_eq!(m[0].exit, 3050.);
         assert!(m[1].instrumental);
         assert_eq!(m[1].end, 10_000.);

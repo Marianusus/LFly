@@ -62,6 +62,12 @@ pub struct NowPlaying {
     idle: Option<Task<()>>,
     /// The control last pressed, and when: its 0.6 s press bounce.
     press: Option<(&'static str, Instant)>,
+    /// Smoothly animates the NowBar between centred (0) and left-aligned beside the panel (1).
+    panel_open: Spring,
+    /// Smoothly slides the top toggle pill between Lyrics (0) and Queue (1).
+    panel_tab: Spring,
+    /// Active panel transition: `(started_at, previous_panel, current_panel)`.
+    panel_anim: Option<(Instant, Option<Panel>, Option<Panel>)>,
     /// OutputMenu.svelte `open`.
     output_open: bool,
     /// When the menu opened: OutputMenu.svelte's `pop` (240 ms, up 8 px, fading in).
@@ -133,6 +139,9 @@ impl NowPlaying {
             frame_at: Instant::now(),
             idle: None,
             press: None,
+            panel_open: Spring::new(if panel.is_some() { 1. } else { 0. }, 1., 14.),
+            panel_tab: Spring::new(if panel == Some(Panel::Queue) { 1. } else { 0. }, 1., 16.),
+            panel_anim: None,
             output_open: std::env::var_os("LFLY_NP_OUTPUT").is_some(),
             output_at: Instant::now(),
             ambient,
@@ -143,7 +152,13 @@ impl NowPlaying {
     }
 
     fn set_panel(&mut self, p: Panel, cx: &mut Context<Self>) {
-        self.panel = if self.panel == Some(p) { None } else { Some(p) };
+        let prev = self.panel;
+        let next = if self.panel == Some(p) { None } else { Some(p) };
+        if prev == next {
+            return;
+        }
+        self.panel = next;
+        self.panel_anim = Some((Instant::now(), prev, next));
         let v = match self.panel {
             Some(Panel::Lyrics) => "lyrics",
             Some(Panel::Queue) => "queue",
@@ -242,16 +257,37 @@ impl Render for NowPlaying {
             self.over_art = false;
         }
         // Still springs start from this frame, not from the idle gap before it.
-        let was_moving = self.controls.moving() || self.bright.moving();
+        let was_moving = self.controls.moving() || self.bright.moving() || self.panel_open.moving() || self.panel_tab.moving();
         let (goal_c, goal_b) = self.goals();
         self.controls.goal = goal_c;
         self.bright.goal = goal_b;
+        let goal_open = if self.panel.is_some() { 1. } else { 0. };
+        self.panel_open.goal = goal_open;
+        if let Some(p) = self.panel {
+            self.panel_tab.goal = if p == Panel::Queue { 1. } else { 0. };
+        }
         let dt = if was_moving { self.frame_at.elapsed().as_secs_f32().min(0.1) } else { 0. };
         self.frame_at = Instant::now();
         if reduce {
-            (self.controls.pos, self.bright.pos) = (goal_c, goal_b);
+            (self.controls.pos, self.bright.pos, self.panel_open.pos, self.panel_tab.pos) = (goal_c, goal_b, goal_open, self.panel_tab.goal);
+            self.panel_anim = None;
         }
         let (fade, bright) = (self.controls.step(dt), self.bright.step(dt));
+        let open_t = self.panel_open.step(dt).clamp(0., 1.);
+        let tab_t = self.panel_tab.step(dt).clamp(0., 1.);
+        let anim_progress = self.panel_anim.and_then(|(at, prev, next)| {
+            let p = (at.elapsed().as_secs_f32() / 0.30).min(1.);
+            if p >= 1. {
+                None
+            } else {
+                // Smooth cubic ease-out
+                let eased = 1. - (1. - p).powi(3);
+                Some((eased, prev, next))
+            }
+        });
+        if anim_progress.is_none() {
+            self.panel_anim = None;
+        }
         let pressed = self.press.filter(|(_, at)| !reduce && at.elapsed().as_secs_f32() < 0.6);
         let url = track.as_ref().and_then(|t| t.cover_url.clone());
         // The player's ink is white: a dark base under it even in the light looks (no cover yet).
@@ -263,7 +299,14 @@ impl Render for NowPlaying {
             a.height = h;
             a.bg = bg;
         });
-        if (self.controls.moving() || self.bright.moving() || pressed.is_some()) && crate::presented(window) {
+        if (self.controls.moving()
+            || self.bright.moving()
+            || self.panel_open.moving()
+            || self.panel_tab.moving()
+            || anim_progress.is_some()
+            || pressed.is_some())
+            && crate::presented(window)
+        {
             window.request_animation_frame();
         }
 
@@ -286,16 +329,18 @@ impl Render for NowPlaying {
             let me = me.clone();
             div()
                 .id(id)
+                .flex_1()
                 .h(px(32.))
                 .px(px(14.))
                 .flex()
                 .items_center()
+                .justify_center()
                 .gap(px(7.))
                 .rounded_full()
                 .text_size(px(13.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
-                .when(on, |d| d.bg(white().opacity(0.92)).text_color(rgb(0x111111)))
+                .when(on, |d| d.text_color(rgb(0x111111)))
                 .when(!on, |d| d.text_color(white().opacity(0.75)).hover(|d| d.text_color(white())))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
@@ -305,27 +350,35 @@ impl Render for NowPlaying {
                 .when(!narrow, |d| d.child(label))
         };
         let maximized = window.is_maximized();
-        let drag = |d: Div| {
-            d.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-        };
         let bar = div()
+            .id("np-topbar")
             .relative()
+            .w_full()
             .flex()
             .items_center()
-            .gap(px(16.))
+            .gap(px(12.))
             .pt(px(18.))
             .px(px(24.))
             // Clear of the traffic lights (three 14 px lights over 52 px, then a gap).
             .when(crate::SYSTEM_WINDOW_BUTTONS, |d| d.pl(px(crate::MAC_TRAFFIC_LIGHTS.0 + 64.)))
-            .child(drag(div().flex_1().flex_basis(relative(0.)).flex().child(close)))
+            .when(!cfg!(target_os = "windows"), |d| {
+                d.on_mouse_down(MouseButton::Left, |e, window, _| crate::handle_drag_mouse_down(e, window))
+            })
+            .child(close)
+            .child({
+                let drag = div().id("np-drag").flex_1().h(px(40.));
+                if cfg!(target_os = "windows") {
+                    crate::window_drag(drag)
+                } else {
+                    drag
+                }
+            })
             .child(
-                drag(div())
-                    .flex_1()
-                    .flex_basis(relative(0.))
+                div()
                     .flex()
-                    .justify_end()
                     .items_center()
                     .gap(px(12.))
+                    .flex_none()
                     .child(
                         div()
                             .relative()
@@ -335,25 +388,35 @@ impl Render for NowPlaying {
                                 div()
                                     .relative()
                                     .p(px(4.))
-                                    .flex()
-                                    .gap(px(2.))
-                                    .child(toggle("np-lyrics", Panel::Lyrics, "lyrics", tr("Testo")))
-                                    .child(toggle("np-queue", Panel::Queue, "queue", tr("Coda"))),
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top(px(4.))
+                                            .bottom(px(4.))
+                                            .left(px(4.))
+                                            .right(px(4.))
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .top_0()
+                                                    .bottom_0()
+                                                    .left(relative(tab_t * 0.5))
+                                                    .w(relative(0.5))
+                                                    .rounded_full()
+                                                    .bg(white().opacity(0.92 * open_t)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex()
+                                            .gap(px(2.))
+                                            .child(toggle("np-lyrics", Panel::Lyrics, "lyrics", tr("Testo")))
+                                            .child(toggle("np-queue", Panel::Queue, "queue", tr("Coda"))),
+                                    ),
                             ),
                     )
-                    .when(!crate::SYSTEM_WINDOW_BUTTONS, |d| d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(crate::window_button("np-min", "wc-min", false, white(), white().opacity(0.7)).on_click(|_, w, _| w.minimize_window()))
-                            .child(
-                                crate::window_button("np-max", if maximized { "wc-restore" } else { "wc-max" }, false, white(), white().opacity(0.7))
-                                    .on_click(|_, w, _| w.zoom_window()),
-                            )
-                            .child(crate::window_button("np-close-win", "wc-close", true, white(), white().opacity(0.7)).on_click(|_, w, _| w.remove_window())),
-                    )),
+                    .when(!crate::SYSTEM_WINDOW_BUTTONS, |d| d.child(crate::window_controls("np", maximized, white(), white().opacity(0.7)))),
             );
 
         let ambient = self.ambient.clone();
@@ -405,7 +468,7 @@ impl Render for NowPlaying {
         // --NowBarWidth: min(30cqw, 52cqh) × 1.1, a quarter of it kept clear before the middle.
         let nb = (0.30 * w).min(0.52 * h) * 1.1;
         let right_gap = nb / 4.;
-        let left_gap = if with_panel { w / 2. - nb - right_gap } else { (w - nb) / 2. };
+        let left_gap = (w - nb) / 2. * (1. - open_t) + (w / 2. - nb - right_gap) * open_t;
         let outside = prefs.np_timeline_outside;
         let nb_top = h / 2. - nb * if outside { 0.625 } else { 0.6 };
         // --default-font-size: 3cqw of the NowBar, 8 to 38.4 px.
@@ -843,10 +906,9 @@ impl Render for NowPlaying {
             .child(device);
 
         let narrow = w <= 900.;
-        let side = self.panel.map(|p| {
-            // Lyrics padding: from the middle less 0.3 of the gap, to 0.35 of the left margin.
-            let (x, side_w) = if narrow { (24., w - 48.) } else { (w / 2. - right_gap * 0.3, w / 2. + right_gap * 0.3 - left_gap * 0.35) };
-            let inner = match p {
+        let (side_x, side_w) = if narrow { (24., w - 48.) } else { (w / 2. - right_gap * 0.3, w / 2. + right_gap * 0.3 - left_gap * 0.35) };
+        let build_panel = |p: Panel, cx: &mut Context<Self>| -> AnyElement {
+            match p {
                 Panel::Lyrics => {
                     self.lyrics.update(cx, |l, _| {
                         l.variant = Variant::Panel;
@@ -863,9 +925,57 @@ impl Render for NowPlaying {
                         .child(div().max_w(px(520.)).pt(px(h * 0.1)).pb(px(h * 0.2)).px(px(8.)).child(q))
                         .into_any_element()
                 }
+            }
+        };
+        let mut side_layers: Vec<AnyElement> = Vec::new();
+        if let Some((eased, prev, next)) = anim_progress {
+            // Direction: Lyrics -> Queue slides left-to-right (+1), Queue -> Lyrics slides right-to-left (-1).
+            let dir: f32 = match (prev, next) {
+                (Some(Panel::Lyrics), Some(Panel::Queue)) => 1.,
+                (Some(Panel::Queue), Some(Panel::Lyrics)) => -1.,
+                _ => 1.,
             };
-            div().absolute().left(px(x)).w(px(side_w.max(200.))).top(px(58.)).bottom_0().child(inner)
-        });
+            if let Some(p) = prev {
+                let inner = build_panel(p, cx);
+                side_layers.push(
+                    div()
+                        .absolute()
+                        .left(px(side_x - dir * 20. * eased))
+                        .w(px(side_w.max(200.)))
+                        .top(px(58.))
+                        .bottom_0()
+                        .opacity((1. - eased).clamp(0., 1.))
+                        .child(inner)
+                        .into_any_element(),
+                );
+            }
+            if let Some(p) = next {
+                let inner = build_panel(p, cx);
+                side_layers.push(
+                    div()
+                        .absolute()
+                        .left(px(side_x + dir * 28. * (1. - eased)))
+                        .w(px(side_w.max(200.)))
+                        .top(px(58.))
+                        .bottom_0()
+                        .opacity(eased.clamp(0., 1.))
+                        .child(inner)
+                        .into_any_element(),
+                );
+            }
+        } else if let Some(p) = self.panel {
+            let inner = build_panel(p, cx);
+            side_layers.push(
+                div()
+                    .absolute()
+                    .left(px(side_x))
+                    .w(px(side_w.max(200.)))
+                    .top(px(58.))
+                    .bottom_0()
+                    .child(inner)
+                    .into_any_element(),
+            );
+        }
         // Narrow with a panel open: the panel alone, as before.
         let nowbar = (!(narrow && with_panel)).then(|| div().absolute().left(px(left_gap)).top(px(nb_top)).child(player));
 
@@ -877,7 +987,7 @@ impl Render for NowPlaying {
             .on_mouse_move(move |_, _, cx| {
                 let _ = me_move.update(cx, |this, cx| this.moved(cx));
             })
-            .children(side)
+            .children(side_layers)
             .children(nowbar);
 
         div()

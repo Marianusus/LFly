@@ -378,6 +378,28 @@ pub(crate) async fn resolve(yt: &YtMusic, track: &Track) -> Option<Lyrics> {
     }
 }
 
+/// Fetches lyrics for `track` strictly from the single requested source `source_id` (e.g. "LRCLIB",
+/// "BETTER_LYRICS", "MUSIXMATCH") for the live provider picker.
+pub(crate) async fn resolve_from_source(yt: &YtMusic, track: &Track, source_id: &str) -> Option<Lyrics> {
+    let provider = Provider::of(source_id)?;
+    let q = query_for(track);
+    if q.title.trim().is_empty() {
+        return None;
+    }
+    let prefs = yt.lyrics_prefs();
+    let key = prefs.key().map(str::to_string);
+    if provider.needs_key() && key.is_none() {
+        return None;
+    }
+    let hits = ask(yt, provider, &q, key.as_deref()).await;
+    let instrumental = rank::instrumental(&q, &hits);
+    match best_of(provider, &q, hits) {
+        Some(best) => Some(to_model(best, instrumental)),
+        None if instrumental => Some(Lyrics { instrumental: true, source: "Instrumental".into(), ..Lyrics::default() }),
+        None => None,
+    }
+}
+
 fn lrc_stamp(ms: i64) -> String {
     let ms = ms.max(0);
     format!("{:02}:{:02}.{:02}", ms / 60_000, ms / 1000 % 60, ms % 1000 / 10)

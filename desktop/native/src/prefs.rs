@@ -13,7 +13,13 @@ pub struct PrefsData {
     pub lyrics_center: bool,
     /// Word by word when the source has the timings; off: whole lines.
     pub lyrics_words: bool,
+    /// For line-synced lyrics without word timings: light words one by one (50 ms) instead of the whole line.
+    pub lyrics_line_cascade: bool,
     pub lyrics_source: bool,
+    /// Show inline lyrics translation (both synced and plain).
+    pub lyrics_translate: bool,
+    /// Target language code for lyrics translation ("it", "en", "ro", ...).
+    pub lyrics_translate_lang: String,
     /// "home", "library", "liked" or "search".
     pub start_page: String,
     /// "system", "reduce" or "full".
@@ -71,7 +77,15 @@ fn read() -> PrefsData {
         lyrics_size: text("lyricsSize", "m", &["s", "m", "l"]),
         lyrics_center: s.get("lyricsAlign").and_then(Value::as_str) == Some("center"),
         lyrics_words: flag("lyricsWords", true),
+        lyrics_line_cascade: flag("lyricsLineCascade", false),
         lyrics_source: flag("lyricsSource", true),
+        lyrics_translate: flag("lyricsTranslate", false),
+        lyrics_translate_lang: s
+            .get("lyricsTranslateLang")
+            .and_then(Value::as_str)
+            .filter(|v| lfly_core::translate::LANGUAGES.iter().any(|(c, _)| c == v))
+            .unwrap_or("it")
+            .to_string(),
         start_page: text("startPage", "home", &["home", "library", "liked", "search"]),
         motion: text("motion", "system", &["system", "reduce", "full"]),
         pause_history: flag("pauseHistory", false),
@@ -123,7 +137,10 @@ impl Prefs {
             ("lyricsSize", json!(v.lyrics_size)),
             ("lyricsAlign", json!(if v.lyrics_center { "center" } else { "left" })),
             ("lyricsWords", json!(v.lyrics_words)),
+            ("lyricsLineCascade", json!(v.lyrics_line_cascade)),
             ("lyricsSource", json!(v.lyrics_source)),
+            ("lyricsTranslate", json!(v.lyrics_translate)),
+            ("lyricsTranslateLang", json!(v.lyrics_translate_lang)),
             ("startPage", json!(v.start_page)),
             ("motion", json!(v.motion)),
             ("pauseHistory", json!(v.pause_history)),

@@ -205,6 +205,18 @@ impl LibraryModel {
         .detach();
     }
 
+    /// Exports favorites, playlists, history and playlist mixes to an `.lfly` archive.
+    pub fn export_backup(&mut self, path: std::path::PathBuf, done: impl FnOnce(Result<lfly_core::library::ExportSummary, String>, &mut App) + 'static, cx: &mut Context<Self>) {
+        cx.spawn(async move |_, cx| {
+            let r = cx
+                .background_executor()
+                .spawn(async move { lfly_core::library::dir().and_then(|d| lfly_core::library::export_backup(&path, &d, env!("CARGO_PKG_VERSION"))) })
+                .await;
+            let _ = cx.update(|cx| done(r, cx));
+        })
+        .detach();
+    }
+
     /// `addToPlaylist`: the songs not in it yet, at its end; [done] gets how many went in.
     pub fn add_to_playlist(&mut self, id: String, tracks: Vec<Value>, done: impl FnOnce(usize, &mut App) + 'static, cx: &mut Context<Self>) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);

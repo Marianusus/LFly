@@ -405,28 +405,20 @@ impl Render for RightPanel {
         };
         let ui2 = self.ui.clone();
         let maximized = window.is_maximized();
-        let drag = |d: Div| d.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move());
         let top = div()
             .flex_none()
             .child(
-                drag(div())
+                div()
                     .flex()
-                    .justify_end()
+                    .items_center()
                     .gap(px(6.))
                     .pt(px(10.))
                     .px(px(12.))
-                    .when(!crate::SYSTEM_WINDOW_BUTTONS, |d| d.child(
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(crate::window_button("rp-min", "wc-min", false, s.text, s.text2).on_click(|_, w, _| w.minimize_window()))
-                            .child(crate::window_button("rp-max", if maximized { "wc-restore" } else { "wc-max" }, false, s.text, s.text2).on_click(|_, w, _| w.zoom_window()))
-                            .child(crate::window_button("rp-close-win", "wc-close", true, s.text, s.text2).on_click(|_, w, _| w.remove_window())),
-                    )),
+                    .child(crate::window_drag(div().id("rp-drag-top").flex_1().h(px(28.))))
+                    .when(!crate::SYSTEM_WINDOW_BUTTONS, |d| d.child(crate::window_controls("rp", maximized, s.text, s.text2))),
             )
             .child(
-                drag(div())
+                div()
                     .flex()
                     .items_center()
                     .gap(px(8.))

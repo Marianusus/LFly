@@ -102,10 +102,42 @@ pub(crate) fn transcript_lines(root: &Value) -> Vec<Line> {
     lines
 }
 
+/// Parses YouTube timedtext `fmt=json3` caption events into timed lines.
+pub(crate) fn json3_caption_lines(root: &Value) -> Vec<Line> {
+    let mut lines: Vec<Line> = root
+        .get("events")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|ev| {
+            let start = ev.get("tStartMs")?.as_i64()?;
+            let dur = ev.get("dDurationMs").and_then(Value::as_i64);
+            let text: String = ev
+                .get("segs")
+                .and_then(Value::as_array)?
+                .iter()
+                .filter_map(|s| s.get("utf8").and_then(Value::as_str))
+                .collect();
+            let text = text.replace('\n', " ");
+            let text = text.trim_matches(|c: char| c == ' ' || c == '\n' || c == '♪').trim().to_string();
+            (!text.is_empty()).then(|| Line::new(start, dur.filter(|d| *d > 0).map(|d| start + d), text))
+        })
+        .collect();
+    lines.sort_by_key(|l| l.start);
+    lines
+}
+
 pub(crate) async fn captions(yt: &YtMusic, q: &Query) -> Result<Vec<Hit>, String> {
     let Some(video) = q.video_id.as_deref() else { return Ok(Vec::new()) };
-    let root = yt.transcript_json(video).await.map_err(|e| e.to_string())?;
-    let lines = transcript_lines(&root);
+    let mut lines = match yt.transcript_json(video).await {
+        Ok(root) => transcript_lines(&root),
+        Err(_) => Vec::new(),
+    };
+    if lines.is_empty() {
+        if let Ok(json3) = yt.caption_json3(video).await {
+            lines = json3_caption_lines(&json3);
+        }
+    }
     Ok(query_hit("Sottotitoli di YouTube", q, (!lines.is_empty()).then_some(Sheet::Synced(lines))))
 }
 

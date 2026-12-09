@@ -69,3 +69,9 @@ so:
 - `gpui-pre/src/window.rs`: `Window::paint_glyph_fx(origin, font, glyph, size, color, blur, scale,
   pivot)`, like `paint_glyph` but always a grayscale `MonochromeSprite` (sharp, blurred or scaled
   glyphs look alike), blurred glyphs on whole pixels, the scale a sprite transform about `pivot`.
+
+## Windows resize edges (`WM_NCHITTEST`)
+
+- `gpui-pre-windows/src/events.rs`: `handle_hit_test_msg` checks all four edges and corners using
+  `GetClientRect` with a minimum 8 logical px grab band (instead of only the top edge and relying on
+  `DefWindowProcW`'s thin side/bottom borders), so client-drawn windows resize reliably on Windows.

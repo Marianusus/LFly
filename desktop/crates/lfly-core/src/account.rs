@@ -50,12 +50,14 @@ pub fn forget() {
 pub fn sign_in_with_helper() -> Result<Option<lfly_yt::Account>, String> {
     use lfly_yt::account;
     let helper = crate::spotify_account::helper().ok_or("lfly-web is missing")?;
-    let out = std::process::Command::new(helper)
-        .arg("ytmusic-login")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::inherit())
-        .output()
-        .map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(helper);
+    cmd.arg("ytmusic-login").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::inherit());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Ok(None);
     }

@@ -45,6 +45,7 @@ impl Sidebar {
             cx.observe(&library, |_, _, cx| cx.notify()),
             cx.observe(&crate::downloads::DownloadsModel::entity(cx), |_, _, cx| cx.notify()),
             cx.observe(&crate::account::AccountModel::entity(cx), |_, _, cx| cx.notify()),
+            cx.observe(&crate::social::SocialModel::entity(cx), |_, _, cx| cx.notify()),
             cx.observe(&look, |_, _, cx| cx.notify()),
             cx.observe(&covers, |_, _, cx| cx.notify()),
         ];
@@ -58,6 +59,7 @@ struct C {
     text2: Hsla,
     text3: Hsla,
     accent: Rgb,
+    on_accent: Hsla,
     tint: Hsla,
     separator: Hsla,
 }
@@ -87,6 +89,7 @@ impl Render for Sidebar {
                     text2: s.text2,
                     text3: s.text3,
                     accent: s.accent,
+                    on_accent: s.on_accent.hsla(1.),
                     tint: s.glass_tint,
                     // apply.ts --lfly-separator.
                     separator: if s.light { Rgb::hex(0x15151a).hsla(0.1) } else { Rgb::hex(0xffffff).hsla(0.1) },
@@ -104,7 +107,7 @@ impl Render for Sidebar {
             radius: 999.,
         };
         let reduce = crate::prefs::Prefs::reduce_motion(cx);
-        let tab_key = ["home", "search", "library", "console"].contains(&key.as_str()).then_some(key.as_str());
+        let tab_key = ["home", "search", "library", "chat", "console"].contains(&key.as_str()).then_some(key.as_str());
         let tabs_pill = self.tabs_pill.render(tab_key, &pill_look, reduce, window);
         let list_key = (key == "liked" || key == "downloads" || key.starts_with("playlist:")).then_some(key.as_str());
         let list_pill = self.list_pill.render(list_key, &crate::pill::PillLook { radius: 16., ..pill_look }, reduce, window);
@@ -154,6 +157,83 @@ impl Render for Sidebar {
                     ),
                 )
                 .when(wide, |d| d.child(div().whitespace_nowrap().child(label)))
+        };
+
+        let (chat_unread, jam_active) = crate::social::SocialModel::try_entity(cx).map_or((0, false), |s| {
+            let s = s.read(cx);
+            (s.unread_count(), s.jam.is_active())
+        });
+        let chat_item = {
+            let on = key == "chat";
+            let group: SharedString = "sb-chat".into();
+            div()
+                .id("chat")
+                .group(group.clone())
+                .relative()
+                .w_full()
+                .h(px(40.))
+                .px(px(14.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .rounded_full()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if on { c.text } else { c.text2 })
+                .cursor_pointer()
+                .child(tabs_marks.mark("chat"))
+                .when(!on, |s| s.hover(|s| s.text_color(c.text).bg(c.text.opacity(0.06))).active(|s| s.bg(c.text.opacity(0.11))))
+                .on_click(go(Route::Chat))
+                .child(
+                    div().w(px(22.)).flex().justify_center().flex_none().child(
+                        icon("users", 19., if on { accent } else { c.text2 })
+                            .when(!on, |i| i.group_hover(group.clone(), |s| s.text_color(c.text))),
+                    ),
+                )
+                .when(wide, |d| {
+                    d.child(div().flex_1().whitespace_nowrap().child(tr("Amici")))
+                        .when(jam_active, |d| {
+                            d.child(
+                                div()
+                                    .px(px(6.))
+                                    .py(px(1.5))
+                                    .rounded_full()
+                                    .bg(rgb(0x22c55e))
+                                    .text_color(black())
+                                    .text_size(px(9.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("JAM"),
+                            )
+                        })
+                        .when(chat_unread > 0, |d| {
+                            d.child(
+                                div()
+                                    .min_w(px(18.))
+                                    .h(px(18.))
+                                    .px(px(5.))
+                                    .rounded_full()
+                                    .bg(accent)
+                                    .text_color(c.on_accent)
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(chat_unread.to_string()),
+                            )
+                        })
+                })
+                .when(!wide && (chat_unread > 0 || jam_active), |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(8.))
+                            .right(px(10.))
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(if jam_active { rgb(0x22c55e).into() } else { accent }),
+                    )
+                })
         };
 
         // `.entry`: 6 px padding, a 40 px art, name 500 13.5px and a 12px subtitle.
@@ -374,6 +454,7 @@ impl Render for Sidebar {
                             .child(item("home", tr("Home"), "home", 20., Route::Home))
                             .child(item("search", tr("Cerca"), "search", 20., Route::Search))
                             .child(item("library", tr("Libreria"), "library", 20., Route::Library))
+                            .child(chat_item)
                             .child(item("console", tr("Console"), "console", 20., Route::Console)),
                     )
                     .child(

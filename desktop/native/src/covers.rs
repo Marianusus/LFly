@@ -22,20 +22,38 @@ impl Covers {
     }
 
     /// The image if it is here; otherwise starts loading it and returns None (observers are
-    /// notified when it arrives).
+    /// notified when it arrives). Supports both HTTP(S) URLs and `data:image/...` base64 URIs
+    /// (profile custom photos, chat photos, and moments).
     pub fn get(&mut self, url: &str, cx: &mut Context<Self>) -> Option<Arc<Image>> {
-        if let Some(img) = self.images.get(url) {
+        let key = if url.len() > 256 {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            url.hash(&mut h);
+            format!("data:{:016x}:{}", h.finish(), url.len())
+        } else {
+            url.to_string()
+        };
+        if let Some(img) = self.images.get(&key) {
             return Some(img.clone());
         }
-        if self.loading.insert(url.to_string()) {
+        if url.starts_with("data:image/") {
+            if let Some(bytes) = lfly_core::social::decode_data_uri(url) {
+                if let Some(img) = art::image(bytes) {
+                    self.images.insert(key, img.clone());
+                    return Some(img);
+                }
+            }
+            return None;
+        }
+        if self.loading.insert(key.clone()) {
             let core = self.core.clone();
             let url = url.to_string();
             cx.spawn(async move |this, cx| {
-                let bytes = core.fetch(url.clone()).await;
+                let bytes = core.fetch(url).await;
                 let _ = this.update(cx, |this, cx| {
                     if let Some(img) = bytes.and_then(art::image) {
                         ARRIVED.with(|a| a.borrow_mut().insert(img.id(), Instant::now()));
-                        this.images.insert(url, img);
+                        this.images.insert(key, img);
                         cx.notify();
                     }
                 });
