@@ -4,14 +4,19 @@ import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.security.MessageDigest
+import org.bouncycastle.math.ec.rfc7748.X25519
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.Cipher
 import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
  * LFly Connect: play on one device, control it from any other, and move the music between them.
  *
- * Plain Kotlin on purpose (Gson and the JDK only, nothing from Android), so the phone app and the
- * coming desktop app compile this same file and cannot drift apart.
+ * Plain Kotlin on purpose (Gson, the JDK and BouncyCastle's X25519, nothing from Android); the
+ * desktop app speaks the same protocol in Rust (`lfly-connect`), checked against shared vectors.
  *
  * How it works:
  *  - Every LFly announces itself on the local network over DNS-SD as [SERVICE_TYPE], with the TXT
@@ -24,7 +29,8 @@ import javax.crypto.spec.SecretKeySpec
  *    ([State]), commands ([Command]) and hand-overs ([Transfer]).
  */
 object ConnectProtocol {
-    const val VERSION = 1
+    /** 2: every link is end-to-end encrypted and both ends prove who they are ([Ephemeral]). */
+    const val VERSION = 2
     const val SERVICE_TYPE = "_lfly-connect._tcp"
 
     const val TXT_ID = "id"
@@ -96,13 +102,25 @@ object ConnectProtocol {
     sealed interface Message
 
     /** First message from the controller. */
-    data class Hello(val device: Device, val protocol: Int = VERSION) : Message
+    data class Hello(val device: Device, val protocol: Int = VERSION, val epk: String? = null) : Message
 
     /** Host's answer to [Hello]: a nonce to prove the account with, and whether pairing is needed. */
-    data class Challenge(val device: Device, val nonce: String) : Message
+    data class Challenge(
+        val device: Device,
+        val nonce: String,
+        /** The host's one-link X25519 key, in hex. */
+        val epk: String? = null,
+        /** Proof of the host's account, bound to this link. */
+        val acct: String? = null,
+        /** Proof of an earlier pairing with this controller, bound to this link. */
+        val pair: String? = null,
+    ) : Message
 
     /** Controller's proof: HMAC-SHA256(accountKey, nonce) in hex, or null without an account. */
-    data class Proof(val hmac: String?) : Message
+    data class Proof(val hmac: String?, val pair: String? = null) : Message
+
+    /** Any message after [Welcome], encrypted for this link ([Sealer]). */
+    data class Sealed(val c: String) : Message
 
     /** The host waits for its owner to accept; [code] is shown on both screens to compare. */
     data class PairPending(val code: String) : Message
@@ -190,10 +208,30 @@ object ConnectProtocol {
             "transfer" -> Transfer::class.java
             "queue_edit" -> QueueEdit::class.java
             "library" -> Library::class.java
+            "sealed" -> Sealed::class.java
             else -> return null
         }
-        gson.fromJson(json, cls)
+        gson.fromJson(json, cls).takeIf(::complete)
     }.getOrNull()
+
+    /** Gson leaves missing fields null even where Kotlin says they cannot be: such a message is refused. */
+    private fun complete(m: Message): Boolean {
+        fun present(vararg v: Any?) = v.all { it != null }
+        fun device(d: Device?) = d != null && present(d.id, d.name, d.kind)
+        return when (m) {
+            is Hello -> device(m.device)
+            is Challenge -> device(m.device) && present(m.nonce)
+            is Proof -> true
+            is PairPending -> present(m.code)
+            is Welcome -> true
+            is State -> present(m.deviceId, m.queue, m.repeat)
+            is Command -> present(m.action)
+            is QueueEdit -> present(m.op, m.tracks)
+            is Transfer -> present(m.queue, m.fromDeviceId)
+            is Library -> true
+            is Sealed -> present(m.c)
+        }
+    }
 
     private fun typeOf(message: Message): String = when (message) {
         is Hello -> "hello"
@@ -206,6 +244,7 @@ object ConnectProtocol {
         is Transfer -> "transfer"
         is QueueEdit -> "queue_edit"
         is Library -> "library"
+        is Sealed -> "sealed"
     }
 
     // ---- Account proof ----
@@ -216,20 +255,124 @@ object ConnectProtocol {
     /** Public tag of the account, for [TXT_OWNER]: says "same account" in the picker, proves nothing. */
     fun ownerTag(accountSecret: String): String = hex(sha256("lfly-connect-owner:$accountSecret")).take(12)
 
-    fun proof(accountKey: ByteArray, nonce: String): String {
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(accountKey, "HmacSHA256"))
-        return hex(mac.doFinal(nonce.toByteArray()))
+    // ---- Link security (protocol 2), as `lfly-connect/src/protocol.rs` ----
+    //
+    // Each link runs an X25519 exchange between two one-link keys. Its `base` (hash of the transcript
+    // and of the shared secret) is known only to the two ends: proofs are HMACs over it (a proof
+    // cannot be replayed or relayed to another link), the pairing code and the secret remembered
+    // after a pairing come from it (a device in the middle makes the two screens show different
+    // codes), and every message after [Welcome] is AES-256-GCM under keys derived from it.
+
+    const val ROLE_HOST = "host"
+    const val ROLE_CLIENT = "client"
+
+    private val random = SecureRandom()
+
+    /** This end's key for one link. */
+    class Ephemeral(private val secret: ByteArray = ByteArray(32).also { random.nextBytes(it) }) {
+        /** Public key in hex, for [Hello.epk] / [Challenge.epk]. */
+        val public: String = hex(ByteArray(32).also { X25519.scalarMultBase(secret, 0, it, 0) })
+
+        /** The link's shared base, or null for a malformed or weak peer key. */
+        fun agree(peer: String?, hostId: String, clientId: String, iAmHost: Boolean): ByteArray? {
+            val bytes = peer?.let(::unhex)?.takeIf { it.size == 32 } ?: return null
+            val shared = ByteArray(32)
+            if (!X25519.calculateAgreement(secret, 0, bytes, 0, shared, 0)) return null
+            val hostEpk = if (iAmHost) public else peer
+            val clientEpk = if (iAmHost) peer else public
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update("lfly-connect-v2|$hostId|$clientId|$hostEpk|$clientEpk|".toByteArray())
+            digest.update(shared)
+            return digest.digest()
+        }
     }
 
-    /** The four digits both screens show while pairing, from both ids and the nonce. */
-    fun pairingCode(hostId: String, clientId: String, nonce: String): String {
-        val digest = sha256("$hostId|$clientId|$nonce")
-        val n = ((digest[0].toInt() and 0xff) shl 8 or (digest[1].toInt() and 0xff)) % 10_000
+    private fun authBytes(key: ByteArray, role: String, base: ByteArray): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key, "HmacSHA256"))
+        mac.update("lfly-connect-auth|$role|".toByteArray())
+        return mac.doFinal(base)
+    }
+
+    /** Proof that [role] holds [key] (account key or pairing secret), bound to this link. */
+    fun auth(key: ByteArray, role: String, base: ByteArray): String = hex(authBytes(key, role, base))
+
+    /** Checks a proof in constant time. */
+    fun verifyAuth(key: ByteArray, role: String, base: ByteArray, given: String?): Boolean {
+        val bytes = given?.let(::unhex) ?: return false
+        return MessageDigest.isEqual(authBytes(key, role, base), bytes)
+    }
+
+    private fun tagged(tag: String, base: ByteArray): ByteArray {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(tag.toByteArray())
+        digest.update(base)
+        return digest.digest()
+    }
+
+    /** The secret both ends remember after the owner accepted a pairing on this link. */
+    fun pairSecret(base: ByteArray): ByteArray = tagged("lfly-connect-pair|", base)
+
+    /** The four digits both screens show while pairing. */
+    fun pairingCode(base: ByteArray): String {
+        val d = tagged("lfly-connect-code|", base)
+        val n = ((d[0].toInt() and 0xff) shl 8 or (d[1].toInt() and 0xff)) % 10_000
         return n.toString().padStart(4, '0')
     }
 
+    private fun frameNonce(dir: Int, count: Long): ByteArray =
+        ByteArray(12).also { n ->
+            n[0] = dir.toByte()
+            for (i in 0 until 8) n[4 + i] = (count ushr (56 - 8 * i)).toByte()
+        }
+
+    /** Sends one direction of a link: AES-256-GCM, nonce = direction byte and a counter. */
+    class Sealer internal constructor(private val key: ByteArray, private val dir: Int) {
+        private var count = 0L
+
+        /** [message] as the encoded [Sealed] message to send. */
+        @Synchronized
+        fun seal(message: Message): String = seal(encode(message))
+
+        @Synchronized
+        fun seal(text: String): String {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, frameNonce(dir, count++)))
+            return encode(Sealed(Base64.getEncoder().encodeToString(cipher.doFinal(text.toByteArray()))))
+        }
+    }
+
+    /** Reads the other direction; a message out of order or altered is refused. */
+    class Opener internal constructor(private val key: ByteArray, private val dir: Int) {
+        private var count = 0L
+
+        /**
+         * The text inside a [Sealed] message, or null when altered or out of order (the link should
+         * then be closed). [decode] it: null there is only a newer kind of message, to skip.
+         */
+        @Synchronized
+        fun open(sealed: Sealed): String? = runCatching {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, frameNonce(dir, count)))
+            String(cipher.doFinal(Base64.getDecoder().decode(sealed.c))).also { count++ }
+        }.getOrNull()
+    }
+
+    /** The two halves of a link's encryption for this end. */
+    fun channel(base: ByteArray, iAmHost: Boolean): Pair<Sealer, Opener> {
+        val c2h = tagged("lfly-connect-c2h|", base)
+        val h2c = tagged("lfly-connect-h2c|", base)
+        return if (iAmHost) Sealer(h2c, 2) to Opener(c2h, 1) else Sealer(c2h, 1) to Opener(h2c, 2)
+    }
+
+    fun newNonce(): String = hex(ByteArray(16).also { random.nextBytes(it) })
+
     private fun sha256(text: String): ByteArray = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
 
-    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+    fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+
+    fun unhex(text: String): ByteArray? {
+        if (text.length % 2 != 0) return null
+        return runCatching { ByteArray(text.length / 2) { text.substring(it * 2, it * 2 + 2).toInt(16).toByte() } }.getOrNull()
+    }
 }

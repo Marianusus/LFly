@@ -869,7 +869,10 @@ impl SocialModel {
             return;
         }
         self.stop_voice_note(cx);
-        let Some(bytes) = lfly_core::social::decode_data_uri(&audio_data_uri) else {
+        // From someone else: only a small MP4/M4A container, played with the demuxer forced to MP4.
+        let Some(bytes) = lfly_core::social::decode_data_uri(&audio_data_uri)
+            .filter(|b| lfly_core::social::media::is_safe_voice(b))
+        else {
             Toasts::say(tr("Nota vocale non leggibile"), cx);
             return;
         };
@@ -877,18 +880,18 @@ impl SocialModel {
             return;
         };
         let _ = std::fs::create_dir_all(&cache);
-        let file = cache.join(format!("{message_id}.m4a"));
+        let file = cache.join(format!("{}.m4a", lfly_core::social::media::safe_file_stem(&message_id)));
         if std::fs::write(&file, &bytes).is_err() {
             return;
         }
 
         // Try ffplay, then mpv, then afplay (macOS) for compact AAC/M4A voice notes.
         let candidates: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
-            &[("afplay", &[]), ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"])]
+            &[("afplay", &[]), ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet", "-f", "mov"])]
         } else {
             &[
-                ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"]),
-                ("mpv", &["--no-video", "--really-quiet"]),
+                ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet", "-f", "mov"]),
+                ("mpv", &["--no-video", "--really-quiet", "--demuxer=lavf", "--demuxer-lavf-format=mov", "--no-ytdl"]),
             ]
         };
         let mut spawned = None;

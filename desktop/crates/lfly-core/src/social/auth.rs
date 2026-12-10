@@ -1,8 +1,8 @@
 //! Firebase Auth REST client for LFly Social (`lfly-c6a50`).
 //!
 //! Signs in with Google via the `lfly-web firebase-login` helper, exchanges the Google OIDC
-//! `id_token` at `identitytoolkit.googleapis.com/v1/accounts:signInWithIdp`, persists the
-//! resulting Firebase refresh token in `~/.config/lfly/social.json` (`0600`), and refreshes the
+//! `id_token` at `identitytoolkit.googleapis.com/v1/accounts:signInWithIdp`, keeps the
+//! resulting Firebase refresh token in the system keyring (`secret_store`), and refreshes the
 //! short-lived `idToken` transparently via `securetoken.googleapis.com/v1/token`.
 
 use std::path::PathBuf;
@@ -40,30 +40,51 @@ fn path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("lfly").join("social.json"))
 }
 
+/// The refresh token (the only long-lived secret) lives in the system keyring; the rest of the
+/// account (name, photo, uid) stays in `social.json`, written `0600`, without any token.
+const SECRET_NAME: &str = "social-refresh-token";
+
+/// What was last written to the keyring, so routine saves do not call it again.
+static LAST_SECRET: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 pub fn load() -> Option<SavedAccount> {
     let p = path()?;
-    let bytes = std::fs::read(p).ok()?;
-    let saved: SavedAccount = serde_json::from_slice(&bytes).ok()?;
+    let bytes = std::fs::read(&p).ok()?;
+    let mut saved: SavedAccount = serde_json::from_slice(&bytes).ok()?;
+    if !saved.refresh_token.is_empty() {
+        // An older social.json with the token in clear: move the token to the keyring.
+        if saved.is_signed_in() {
+            let _ = save(&saved);
+        }
+        return saved.is_signed_in().then_some(saved);
+    }
+    saved.refresh_token = super::secret_store::get(SECRET_NAME).ok().flatten()?;
+    *LAST_SECRET.lock().unwrap() = Some(saved.refresh_token.clone());
+    saved.id_token.clear();
+    saved.expires_at_ms = 0;
     saved.is_signed_in().then_some(saved)
 }
 
 pub fn save(saved: &SavedAccount) -> Result<(), String> {
     let path = path().ok_or("Nessuna cartella di configurazione")?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let bytes = serde_json::to_vec_pretty(saved).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        let mut last = LAST_SECRET.lock().unwrap();
+        if last.as_deref() != Some(saved.refresh_token.as_str()) {
+            super::secret_store::set(SECRET_NAME, &saved.refresh_token)?;
+            *last = Some(saved.refresh_token.clone());
+        }
     }
-    std::fs::rename(tmp, path).map_err(|e| e.to_string())
+    let mut public = saved.clone();
+    public.refresh_token.clear();
+    public.id_token.clear();
+    public.expires_at_ms = 0;
+    let json = serde_json::to_string_pretty(&public).map_err(|e| e.to_string())?;
+    super::secret_store::write_private(&path, &json)
 }
 
 pub fn forget() {
+    super::secret_store::delete(SECRET_NAME);
+    *LAST_SECRET.lock().unwrap() = None;
     if let Some(p) = path() {
         let _ = std::fs::remove_file(p);
     }

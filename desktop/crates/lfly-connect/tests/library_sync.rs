@@ -40,7 +40,7 @@ fn at(port: u16) -> ConnectDevice {
 #[tokio::test]
 async fn the_same_account_gets_the_merged_library_back() {
     let lib = Arc::new(Lib { offered: Mutex::new(None) });
-    let host = Host::start(me("phone", "phone"), Some("secret"), Vec::<String>::new(), lib.clone(), |_| {}).await.unwrap();
+    let host = Host::start(me("phone", "phone"), Some("secret"), Vec::<(String, [u8; 32])>::new(), lib.clone(), |_| {}).await.unwrap();
     let offered = json!({ "favorites": [{ "id": "from-pc" }], "playlists": [], "history": [] });
     let merged = exchange(me("pc", "desktop"), "secret", &at(host.port()), offered).await.unwrap();
     let ids: Vec<&str> = merged["favorites"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
@@ -49,20 +49,16 @@ async fn the_same_account_gets_the_merged_library_back() {
 }
 
 #[tokio::test]
-async fn another_account_is_refused_without_a_pairing_prompt_kept_open() {
+async fn another_account_gets_nothing_and_no_pairing_prompt() {
     let lib = Arc::new(Lib { offered: Mutex::new(None) });
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
-    let host = Host::start(me("phone", "phone"), Some("secret"), Vec::<String>::new(), lib.clone(), move |e| seen.lock().unwrap().push(e)).await.unwrap();
+    let host = Host::start(me("phone", "phone"), Some("secret"), Vec::<(String, [u8; 32])>::new(), lib.clone(), move |e| seen.lock().unwrap().push(e)).await.unwrap();
     let r = exchange(me("pc", "desktop"), "another", &at(host.port()), json!({ "favorites": [] })).await;
     assert!(r.is_err());
     assert!(lib.offered.lock().unwrap().is_none());
-    // The request the host showed is withdrawn when the link closes.
-    for _ in 0..50 {
-        if events.lock().unwrap().iter().any(|e| matches!(e, HostEvent::PairGone { .. })) {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    panic!("the pairing request stayed open");
+    // The library never left, and the host's owner was never asked about a pairing: a host that
+    // cannot prove the account on this link gets nothing.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!events.lock().unwrap().iter().any(|e| matches!(e, HostEvent::PairRequest { .. })));
 }

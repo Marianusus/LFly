@@ -6,6 +6,12 @@ service cloud.firestore {
   match /databases/{db}/documents {
     function signedIn() { return request.auth != null; }
 
+    // A photo from a listener: only a real JPEG ("/9j/" is FF D8 FF in base64), never another format.
+    function jpegUri(s, maxLen) {
+      return s is string && s.size() > 27 && s.size() <= maxLen
+        && s[0:27] == 'data:image/jpeg;base64,/9j/';
+    }
+
     // A friend: someone this listener has a conversation with (chat ids are the two uids, sorted).
     function isFriendOf(uid) {
       let me = request.auth.uid;
@@ -25,7 +31,10 @@ service cloud.firestore {
           // Friend code belongs in users/{uid}/private/meta, never newly written to the public doc.
           && (!('code' in d) || (resource != null && d.code == resource.data.get('code', null)))
           // A chosen photo: a small JPEG kept in the profile itself.
-          && (!('photoCustom' in d) || (d.photoCustom is string && d.photoCustom.size() <= 120000))
+          && (!('photoCustom' in d) || jpegUri(d.photoCustom, 120000))
+          // The Google photo: only an address on Google's own image host.
+          && (!('photo' in d) || d.photo == null
+            || (d.photo is string && d.photo.size() <= 512 && d.photo.matches('^https://([a-z0-9-]+[.])*googleusercontent[.]com/.*$')))
           && name is string
           && (name == '' || getAfter(/databases/$(db)/documents/usernames/$(name)).data.uid == request.auth.uid);
       }
@@ -50,13 +59,32 @@ service cloud.firestore {
               && request.resource.data.get('text', '').size() <= 60));
       }
 
+      // End-to-end chat keys: one public X25519 + Ed25519 pair per device. Private keys never
+      // leave the device. Friends read them to encrypt messages; only the owner adds or removes.
+      match /devices/{dev} {
+        function keyOk(k) { return k is string && k.matches('^[A-Za-z0-9+/]{43}=$'); }
+        function deviceOk() {
+          let d = request.resource.data;
+          return d.keys().hasOnly(['x25519', 'ed25519', 'name', 'platform', 'addedAt'])
+            && keyOk(d.x25519) && keyOk(d.ed25519)
+            && d.get('name', '') is string && d.get('name', '').size() <= 60
+            && d.get('platform', '') in ['', 'android', 'desktop', 'ios'];
+        }
+        allow read: if signedIn() && (request.auth.uid == uid || isFriendOf(uid));
+        allow create: if signedIn() && request.auth.uid == uid && deviceOk();
+        // Keys of a device never change (old messages are verified with them): only its name.
+        allow update: if signedIn() && request.auth.uid == uid && deviceOk()
+          && request.resource.data.x25519 == resource.data.x25519
+          && request.resource.data.ed25519 == resource.data.ed25519;
+        allow delete: if signedIn() && request.auth.uid == uid;
+      }
+
       // Moments: a photo taken while listening, with the song. Seen only by friends; posted and
       // deleted only by the owner, never changed.
       match /moments/{id} {
         allow read: if signedIn() && (request.auth.uid == uid || isFriendOf(uid));
         allow create: if signedIn() && request.auth.uid == uid
-          && request.resource.data.image is string
-          && request.resource.data.image.size() <= 400000
+          && jpegUri(request.resource.data.image, 400000)
           && request.resource.data.get('caption', '') is string
           && request.resource.data.get('caption', '').size() <= 120;
         allow delete: if signedIn() && request.auth.uid == uid;
@@ -122,17 +150,32 @@ service cloud.firestore {
                 && after[request.auth.uid].size() > 0
                 && after[request.auth.uid].size() <= 16));
         }
+        function e2eOk(e) {
+          return e is map
+            && e.keys().hasOnly(['v', 'dev', 'epk', 'n', 'ct', 'keys', 'sig'])
+            && e.keys().hasAll(['v', 'dev', 'epk', 'n', 'ct', 'keys', 'sig'])
+            && e.v == 1
+            && e.dev is string && e.dev.size() <= 64
+            && e.epk is string && e.epk.size() == 44
+            && e.n is string && e.n.size() == 16
+            && e.ct is string && e.ct.size() <= 700000
+            && e['keys'] is map && e['keys'].size() >= 1 && e['keys'].size() <= 32
+            && e.sig is string && e.sig.size() == 88;
+        }
         allow read: if signedIn() && request.auth.uid in members();
         allow create: if signedIn() && request.auth.uid in members()
           && request.resource.data.from == request.auth.uid
           && request.resource.data.text is string && request.resource.data.text.size() <= 4000
           // A photo: a small JPEG kept in the message itself.
-          && (!('image' in request.resource.data) || (request.resource.data.image is string && request.resource.data.image.size() <= 400000))
+          && (!('image' in request.resource.data) || jpegUri(request.resource.data.image, 400000))
+          && messageId.size() <= 64 && messageId.matches('^[A-Za-z0-9_-]+$')
           // A short voice note: compact M4A/AAC kept in the message itself (<= 30s).
           && (!('audio' in request.resource.data) || (request.resource.data.audio is string && request.resource.data.audio.size() <= 360000))
           && (!('audioMs' in request.resource.data) || (request.resource.data.audioMs is int && request.resource.data.audioMs >= 0 && request.resource.data.audioMs <= 60000))
           && !('hearts' in request.resource.data)
-          && !('reactions' in request.resource.data);
+          && !('reactions' in request.resource.data)
+          // End-to-end envelope: fixed shape, bounded size (the content itself is unreadable here).
+          && (!('e2e' in request.resource.data) || e2eOk(request.resource.data.e2e));
         allow update: if signedIn() && request.auth.uid in members()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hearts', 'reactions'])
           && heartsOnlyMine()
@@ -144,8 +187,15 @@ service cloud.firestore {
       // Live Jam (Spotify-style online synchronized listening) & Voice Call (WebRTC signaling).
       // Strictly restricted to the two members of the conversation.
       match /live/{doc} {
-        allow read, write: if signedIn() && request.auth.uid in members()
+        allow read, delete: if signedIn() && request.auth.uid in members()
           && doc in ['jam', 'jam_cmd', 'call'];
+        // The caller's photo travels in the call document: same checks as a profile photo.
+        allow create, update: if signedIn() && request.auth.uid in members()
+          && doc in ['jam', 'jam_cmd', 'call']
+          && (!('callerPhoto' in request.resource.data) || request.resource.data.callerPhoto == null
+            || jpegUri(request.resource.data.callerPhoto, 120000)
+            || (request.resource.data.callerPhoto is string && request.resource.data.callerPhoto.size() <= 512
+              && request.resource.data.callerPhoto.matches('^https://([a-z0-9-]+[.])*googleusercontent[.]com/.*$')));
         match /{sub}/{itemId} {
           allow read, write: if signedIn() && request.auth.uid in members()
             && doc == 'call'

@@ -98,8 +98,12 @@ internal fun momentStamp(context: Context): MomentStamp {
 
 /** The bitmap of a data-URI photo. */
 internal fun decodePhoto(image: String): Bitmap? = runCatching {
-    val bytes = Base64.decode(image.substringAfter(','), Base64.DEFAULT)
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    val bytes = org.sonora.android.chat.MediaGuard.safeJpeg(image) ?: return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }.getOrNull()
 
 /** A JPEG data URI of [bitmap], small enough for a Firestore document. */

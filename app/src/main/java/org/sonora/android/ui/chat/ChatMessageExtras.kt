@@ -300,8 +300,13 @@ internal fun ZoomablePhotoViewer(image: String, onClose: () -> Unit) {
 
 /** Saves a chat data-URI JPEG photo into Pictures/LFly. */
 internal fun saveChatPhotoToGallery(context: Context, dataUri: String): Boolean = runCatching {
-    val payload = dataUri.substringAfter(',')
-    val bytes = Base64.decode(payload, Base64.DEFAULT)
+    // Decoded and compressed again: only pixels reach the gallery, nothing hidden in the file.
+    val safe = org.sonora.android.chat.MediaGuard.safeJpeg(dataUri) ?: return false
+    val bitmap = android.graphics.BitmapFactory.decodeByteArray(safe, 0, safe.size) ?: return false
+    val bytes = java.io.ByteArrayOutputStream().use { out ->
+        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+        out.toByteArray()
+    }
     val fileName = "LFly_chat_${System.currentTimeMillis()}.jpg"
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val values = ContentValues().apply {

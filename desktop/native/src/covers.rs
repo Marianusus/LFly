@@ -37,7 +37,8 @@ impl Covers {
             return Some(img.clone());
         }
         if url.starts_with("data:image/") {
-            if let Some(bytes) = lfly_core::social::decode_data_uri(url) {
+            // Photos from other listeners: only a real, reasonably sized JPEG reaches a decoder.
+            if let Some(bytes) = lfly_core::social::media::safe_jpeg_from_data_uri(url) {
                 if let Some(img) = art::image(bytes) {
                     self.images.insert(key, img.clone());
                     return Some(img);

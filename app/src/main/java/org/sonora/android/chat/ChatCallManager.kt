@@ -142,7 +142,7 @@ object ChatCallManager {
                     pendingOfferSdp = offer
                     isCaller = false
                     val callerName = doc.getString("callerName")?.takeIf { it.isNotBlank() } ?: thread.friend.name
-                    val callerPhoto = thread.friend.photoUrl ?: doc.getString("callerPhoto")
+                    val callerPhoto = thread.friend.photoUrl ?: doc.getString("callerPhoto")?.takeIf { MediaGuard.isAcceptablePhoto(it) }
                     _state.value = ChatCallState(
                         status = ChatCallStatus.INCOMING,
                         chatId = chatId,

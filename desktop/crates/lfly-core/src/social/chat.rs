@@ -12,6 +12,8 @@ use serde_json::{json, Map, Value};
 use tokio::sync::Mutex;
 
 use super::auth::{self, SavedAccount};
+use super::e2e::{self, DeviceKeys, DevicePublic, Envelope};
+use std::collections::BTreeMap;
 use super::firestore::{
     self, fs_array, fs_bool, fs_i64, fs_map, fs_str, val_array, val_bool, val_i64, val_map,
     val_str, val_timestamp_ms, FsDoc,
@@ -29,7 +31,45 @@ const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 pub struct SocialClient {
     http: reqwest::Client,
     account: Mutex<Option<SavedAccount>>,
+    /// This computer's end-to-end keys for the signed-in uid: (uid, deviceId, keys, published).
+    device: Mutex<Option<(String, String, DeviceKeys, bool)>>,
+    /// uid -> (fetched at, deviceId -> public keys).
+    devices: Mutex<HashMap<String, CachedDevices>>,
+    /// Decrypted payloads by (chat, message); None = never readable here. Bounded.
+    opened: Mutex<OpenedCache>,
+    /// Friends seen with device keys: never fall back to plain text with them again.
+    e2e_friends: Mutex<std::collections::HashSet<String>>,
 }
+
+#[derive(Default)]
+struct OpenedCache {
+    map: HashMap<(String, String), Option<Map<String, Value>>>,
+    order: std::collections::VecDeque<(String, String)>,
+}
+
+impl OpenedCache {
+    const MAX: usize = 400;
+    fn get(&self, k: &(String, String)) -> Option<&Option<Map<String, Value>>> {
+        self.map.get(k)
+    }
+    fn put(&mut self, k: (String, String), v: Option<Map<String, Value>>) {
+        if self.map.insert(k.clone(), v).is_none() {
+            self.order.push_back(k);
+            while self.order.len() > Self::MAX {
+                if let Some(old) = self.order.pop_front() {
+                    self.map.remove(&old);
+                }
+            }
+        }
+    }
+}
+
+/// Message fields that travel only inside the end-to-end envelope (same as Android).
+const SECRET_FIELDS: [&str; 7] = ["text", "track", "image", "playlist", "audio", "audioMs", "replyTo"];
+const LOCKED_TEXT: &str = "🔒 Messaggio cifrato end-to-end: aggiorna LFly per leggerlo";
+const UNREADABLE_TEXT: &str = "🔒 Messaggio cifrato non leggibile su questo dispositivo";
+const DEVICES_TTL_MS: i64 = 60_000;
+type CachedDevices = (i64, BTreeMap<String, DevicePublic>);
 
 impl Default for SocialClient {
     fn default() -> Self {
@@ -46,7 +86,181 @@ impl SocialClient {
         Self {
             http,
             account: Mutex::new(auth::load()),
+            device: Mutex::new(None),
+            devices: Mutex::new(HashMap::new()),
+            opened: Mutex::new(OpenedCache::default()),
+            e2e_friends: Mutex::new(Default::default()),
         }
+    }
+
+    /// This computer's keys for `uid` (keyring read off the async workers); None if unavailable.
+    async fn device(&self, uid: &str) -> Option<(String, DeviceKeys)> {
+        let mut guard = self.device.lock().await;
+        if let Some((u, id, keys, _)) = guard.as_ref() {
+            if u == uid {
+                return Some((id.clone(), keys.clone()));
+            }
+        }
+        let owner = uid.to_string();
+        match tokio::task::spawn_blocking(move || e2e::load_or_create_device(&owner)).await {
+            Ok(Ok((id, keys))) => {
+                *guard = Some((uid.to_string(), id.clone(), keys.clone(), false));
+                Some((id, keys))
+            }
+            Ok(Err(e)) => {
+                log::warn!("e2e keys unavailable: {e}");
+                None
+            }
+            Err(e) => {
+                log::warn!("e2e keys task: {e}");
+                None
+            }
+        }
+    }
+
+    /// Publishes this computer's public keys once per session (retried until it succeeds).
+    async fn ensure_device_published(&self, token: &str, uid: &str) -> Option<(String, DeviceKeys)> {
+        let dev = self.device(uid).await?;
+        let published = self.device.lock().await.as_ref().map(|d| d.3).unwrap_or(false);
+        if !published {
+            match self.publish_device(token, uid, &dev.0, &dev.1).await {
+                Ok(()) => {
+                    if let Some(d) = self.device.lock().await.as_mut() {
+                        d.3 = true;
+                    }
+                }
+                Err(e) => log::warn!("e2e publish device: {e}"),
+            }
+        }
+        Some(dev)
+    }
+
+    /// Publishes this computer's public keys in `users/{uid}/devices/{deviceId}`.
+    async fn publish_device(&self, token: &str, uid: &str, id: &str, keys: &DeviceKeys) -> Result<(), String> {
+        let pub_keys = keys.public();
+        let rel = format!("users/{uid}/devices/{id}");
+        if let Ok(Some(doc)) = firestore::get_doc(&self.http, token, &rel).await {
+            if doc.get_str("x25519").as_deref() == Some(pub_keys.x25519.as_str())
+                && doc.get_str("ed25519").as_deref() == Some(pub_keys.ed25519.as_str())
+            {
+                return Ok(());
+            }
+        }
+        let host = std::env::var("HOSTNAME")
+            .or_else(|_| std::env::var("COMPUTERNAME"))
+            .unwrap_or_else(|_| "PC".into());
+        let mut f = Map::new();
+        f.insert("x25519".into(), fs_str(pub_keys.x25519));
+        f.insert("ed25519".into(), fs_str(pub_keys.ed25519));
+        f.insert("name".into(), fs_str(format!("LFly {host}").chars().take(60).collect::<String>()));
+        f.insert("platform".into(), fs_str("desktop"));
+        let w = firestore::write_update(&rel, f, None, &["addedAt"], None);
+        firestore::commit(&self.http, token, vec![w]).await
+    }
+
+    /// Public keys of every valid device of `uid` (cached for a minute unless `force`).
+    async fn devices_of(&self, token: &str, uid: &str, force: bool) -> Result<BTreeMap<String, DevicePublic>, String> {
+        if !force {
+            if let Some((at, map)) = self.devices.lock().await.get(uid) {
+                if now_ms() - at < DEVICES_TTL_MS {
+                    return Ok(map.clone());
+                }
+            }
+        }
+        let query = json!({ "from": [{ "collectionId": "devices" }] });
+        let docs = firestore::run_query(&self.http, token, &format!("users/{uid}"), query).await?;
+        let map: BTreeMap<String, DevicePublic> = docs
+            .iter()
+            .filter_map(|d| {
+                let p = DevicePublic { x25519: d.get_str("x25519")?, ed25519: d.get_str("ed25519")? };
+                p.is_valid().then(|| (d.id.clone(), p))
+            })
+            .collect();
+        self.devices.lock().await.insert(uid.to_string(), (now_ms(), map.clone()));
+        Ok(map)
+    }
+
+    /// Safety code of a conversation (same on both sides), or None before the friend has keys.
+    pub async fn safety_code(&self, other_uid: &str) -> Option<String> {
+        let (me, _, token) = self.session().await.ok()?;
+        let theirs = self.devices_of(&token, other_uid, false).await.ok()?;
+        if theirs.is_empty() {
+            return None;
+        }
+        let mine = self.devices_of(&token, &me, false).await.ok()?;
+        let own = self.device(&me).await?.1.public();
+        Some(e2e::safety_code(&mine.values().chain(theirs.values()).cloned().chain([own]).collect::<Vec<_>>()))
+    }
+
+    /// Replaces the `e2e` envelope of a message document with its decrypted fields
+    /// (only the secret fields: never `from`, `sentAt`, hearts or reactions from inside).
+    async fn open_message(&self, token: &str, me: &str, chat_id: &str, doc: &mut FsDoc) {
+        let Some(sealed) = doc.fields.get("e2e").map(firestore::fs_to_plain) else { return };
+        let from = doc.get_str("from").unwrap_or_default();
+        for k in SECRET_FIELDS {
+            doc.fields.remove(k);
+        }
+        let key = (chat_id.to_string(), doc.id.clone());
+        let cached = self.opened.lock().await.get(&key).cloned();
+        let result = match cached {
+            Some(r) => r,
+            None => {
+                let ctx = e2e::message_context(chat_id, &from, &doc.id);
+                let r = self.decrypt_payload(token, me, &ctx, &from, sealed).await;
+                match &r {
+                    Ok(fields) => self.opened.lock().await.put(key, Some(fields.clone())),
+                    Err(true) => self.opened.lock().await.put(key, None),
+                    Err(false) => {}
+                }
+                r.ok()
+            }
+        };
+        match result {
+            Some(fields) => doc.fields.extend(fields),
+            None => {
+                doc.fields.insert("text".into(), fs_str(UNREADABLE_TEXT));
+            }
+        }
+    }
+
+    /// `Err(true)`: can never be read on this device; `Err(false)`: maybe later (keys not loaded).
+    async fn decrypt_payload(
+        &self,
+        token: &str,
+        me: &str,
+        ctx: &str,
+        from: &str,
+        sealed: Value,
+    ) -> Result<Map<String, Value>, bool> {
+        let env: Envelope = serde_json::from_value(sealed).map_err(|_| true)?;
+        let (my_dev, keys) = self.device(me).await.ok_or(false)?;
+        if !env.keys.contains_key(&my_dev) {
+            return Err(true);
+        }
+        let sender = if from == me && env.dev == my_dev {
+            keys.public()
+        } else {
+            let mut found = self.devices_of(token, from, false).await.ok().and_then(|m| m.get(&env.dev).cloned());
+            if found.is_none() {
+                // A device added after the last fetch: ask again once.
+                found = self.devices_of(token, from, true).await.ok().and_then(|m| m.get(&env.dev).cloned());
+            }
+            found.ok_or(false)?
+        };
+        let bytes = e2e::open(ctx, &env, &my_dev, &keys, &sender.ed25519).map_err(|e| {
+            log::warn!("e2e open: {e}");
+            matches!(e, e2e::E2eError::NotForThisDevice | e2e::E2eError::UnsupportedVersion | e2e::E2eError::BadEncoding)
+        })?;
+        if from != me {
+            self.e2e_friends.lock().await.insert(from.to_string());
+        }
+        let v: Value = serde_json::from_slice(&bytes).map_err(|_| true)?;
+        Ok(v.as_object()
+            .ok_or(true)?
+            .iter()
+            .filter(|(k, _)| SECRET_FIELDS.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), firestore::plain_to_fs(v)))
+            .collect())
     }
 
     pub async fn current_user(&self) -> Option<SocialUser> {
@@ -73,6 +287,10 @@ impl SocialClient {
     pub async fn sign_out(&self) {
         let _ = self.publish_presence("away").await;
         auth::forget();
+        *self.device.lock().await = None;
+        self.devices.lock().await.clear();
+        *self.opened.lock().await = OpenedCache::default();
+        self.e2e_friends.lock().await.clear();
         let mut guard = self.account.lock().await;
         *guard = None;
     }
@@ -95,6 +313,7 @@ impl SocialClient {
     /// exist without clobbering any fields set from Android (`bio`, `username`, `photoCustom`).
     pub async fn ensure_profile(&self) -> Result<SocialUser, String> {
         let (uid, mut display_name, token) = self.session().await?;
+        self.ensure_device_published(&token, &uid).await;
         let mut photo_url = {
             let guard = self.account.lock().await;
             guard.as_ref().and_then(|a| a.photo_url.clone())
@@ -186,6 +405,21 @@ impl SocialClient {
                     Some(false),
                 );
                 let _ = firestore::commit(&self.http, &token, vec![write]).await;
+            }
+        }
+
+        // An old profile kept the friend code in the public document, where anyone signed in
+        // could read it and use it to become a "friend": move it to private/meta and remove it.
+        let legacy_public = existing_user.as_ref().and_then(|d| d.get_str("code")).is_some();
+        if legacy_public && !code.is_empty() {
+            let mut meta_fields = Map::new();
+            meta_fields.insert("code".into(), fs_str(code.clone()));
+            let writes = vec![
+                firestore::write_update(&format!("users/{uid}/private/meta"), meta_fields, Some(&["code"]), &[], None),
+                firestore::write_update(&format!("users/{uid}"), Map::new(), Some(&["code"]), &[], Some(true)),
+            ];
+            if let Err(e) = firestore::commit(&self.http, &token, writes).await {
+                log::warn!("friend code migration: {e}");
             }
         }
 
@@ -362,7 +596,13 @@ impl SocialClient {
     }
 
     pub async fn fetch_card(&self, uid: &str) -> Result<Option<ProfileCard>, String> {
-        let (_, _, token) = self.session().await?;
+        let (me, _, token) = self.session().await?;
+        // Own profile: the phone's private copy first (written even when sharing is off).
+        if uid == me {
+            if let Ok(Some(doc)) = firestore::get_doc(&self.http, &token, &format!("users/{me}/private/card")).await {
+                return Ok(Some(parse_card(&doc)));
+            }
+        }
         let doc = firestore::get_doc(&self.http, &token, &format!("users/{uid}/shared/card")).await?;
         Ok(doc.map(|d| parse_card(&d)))
     }
@@ -711,8 +951,11 @@ impl SocialClient {
             }],
             "limit": limit as i64,
         });
-        let docs =
+        let mut docs =
             firestore::run_query(&self.http, token, &format!("chats/{chat_id}"), query).await?;
+        for d in docs.iter_mut() {
+            self.open_message(token, me, chat_id, d).await;
+        }
         let mut msgs: Vec<ChatMessage> = docs
             .iter()
             .filter_map(|d| parse_message(chat_id, me, other_uid, d))
@@ -852,15 +1095,59 @@ impl SocialClient {
         if let Some(img) = valid_img {
             fields.insert("image".into(), fs_str(img.to_string()));
         }
+        let other_uid = chat_id
+            .strip_prefix(&format!("{me}_"))
+            .or_else(|| chat_id.strip_suffix(&format!("_{me}")))
+            .ok_or("Chat non valida")?
+            .to_string();
         if let Some(r) = reply_to {
             let mut rm = Map::new();
             rm.insert("id".into(), fs_str(r.id.clone()));
             rm.insert("text".into(), fs_str(r.text.chars().take(120).collect::<String>()));
             rm.insert(
                 "from".into(),
-                fs_str(if r.from_me { me.clone() } else { String::new() }),
+                fs_str(if r.from_me { me.clone() } else { other_uid.clone() }),
             );
             fields.insert("replyTo".into(), fs_map(rm));
+        }
+        // End-to-end: when the friend has device keys, the content travels only encrypted.
+        // A failure never falls back to plain text once the friend is known to have keys.
+        let known_e2e = self.e2e_friends.lock().await.contains(&other_uid);
+        // Device list unreadable (rules not yet published, network): with a friend never seen
+        // with keys, send as before; with a known one, refuse rather than send in clear.
+        let theirs = match self.devices_of(&token, &other_uid, false).await {
+            Ok(t) => t,
+            Err(e) if !known_e2e => {
+                log::warn!("e2e devices of {other_uid}: {e}");
+                BTreeMap::new()
+            }
+            Err(e) => return Err(e),
+        };
+        if !theirs.is_empty() || known_e2e {
+            if theirs.is_empty() {
+                return Err("Chiavi dell'amico non disponibili: riprova".into());
+            }
+            self.e2e_friends.lock().await.insert(other_uid.clone());
+            let (my_dev, keys) = self
+                .ensure_device_published(&token, &me)
+                .await
+                .ok_or("Chiavi di cifratura non disponibili su questo PC")?;
+            let mut recipients: BTreeMap<String, DevicePublic> = theirs;
+            recipients.extend(self.devices_of(&token, &me, false).await.unwrap_or_default());
+            recipients.insert(my_dev.clone(), keys.public());
+            let recipients: Vec<(String, DevicePublic)> = recipients.into_iter().collect();
+            let secret: Map<String, Value> = SECRET_FIELDS
+                .iter()
+                .filter_map(|k| fields.remove(*k).map(|v| (k.to_string(), firestore::fs_to_plain(&v))))
+                .collect();
+            let plain = serde_json::to_vec(&Value::Object(secret)).map_err(|e| e.to_string())?;
+            let ctx = e2e::message_context(chat_id, &me, &msg_id);
+            let env = e2e::seal(&ctx, &plain, &keys, &my_dev, &recipients).map_err(|e| e.to_string())?;
+            fields.insert("text".into(), fs_str(LOCKED_TEXT));
+            fields.insert(
+                "e2e".into(),
+                firestore::plain_to_fs(&serde_json::to_value(&env).map_err(|e| e.to_string())?),
+            );
         }
         // NOTE: Never include `hearts` or `reactions` on create (`firebase/firestore.rules` L134-135).
         let msg_write = firestore::write_update(
@@ -1112,10 +1399,11 @@ impl SocialClient {
 /// Mirrors `ProfileStore.photoOf(doc)`: prefers custom JPEG data URI (`photoCustom`),
 /// then `photo` (Google URL written by Android), then legacy `photoUrl`.
 fn photo_of_doc(doc: &FsDoc) -> Option<String> {
+    use super::media::{is_allowed_image_url, is_acceptable_photo};
     doc.get_str("photoCustom")
-        .filter(|s| s.starts_with("data:image/"))
-        .or_else(|| doc.get_str("photo").filter(|s| s.starts_with("http")))
-        .or_else(|| doc.get_str("photoUrl").filter(|s| s.starts_with("http")))
+        .filter(|s| s.starts_with("data:image/jpeg;base64,") && is_acceptable_photo(s))
+        .or_else(|| doc.get_str("photo").filter(|s| is_allowed_image_url(s)))
+        .or_else(|| doc.get_str("photoUrl").filter(|s| is_allowed_image_url(s)))
 }
 
 fn parse_profile(doc: &FsDoc) -> LFlyProfile {
@@ -1130,13 +1418,13 @@ fn parse_profile(doc: &FsDoc) -> LFlyProfile {
             let image = m
                 .get("image")
                 .and_then(val_str)
-                .filter(|u| u.starts_with("http"));
+                .filter(|u| super::media::is_allowed_image_url(u));
             Some(TaggedArtist { id, name, image })
         })
         .collect();
     let own_photo = doc
         .get_str("photoCustom")
-        .is_some_and(|s| s.starts_with("data:image/"));
+        .is_some_and(|s| s.starts_with("data:image/jpeg;base64,"));
     LFlyProfile {
         uid: doc.id.clone(),
         name: doc.get_str("name").unwrap_or_default(),
@@ -1206,7 +1494,7 @@ fn parse_note(doc: &FsDoc) -> Option<FriendNote> {
 fn parse_moment(doc: &FsDoc) -> Option<Moment> {
     let image = doc
         .get_str("image")
-        .filter(|s| s.starts_with("data:image/"))?;
+        .filter(|s| s.starts_with("data:image/jpeg;base64,"))?;
     let track = doc.get_map("track").and_then(fs_to_track);
     let caption = doc.get_str("caption").unwrap_or_default();
     let at_ms = doc.get_timestamp_ms("at").unwrap_or_else(now_ms);
@@ -1278,7 +1566,7 @@ pub fn fs_to_track(m: &Map<String, Value>) -> Option<TrackRef> {
     let cover_url = m
         .get("coverUrl")
         .and_then(val_str)
-        .filter(|u| u.starts_with("http"));
+        .filter(|u| super::media::is_allowed_image_url(u));
     let provider = m
         .get("provider")
         .and_then(val_str)
@@ -1318,7 +1606,7 @@ fn playlist_to_fs(p: &SharedPlaylist) -> Value {
 
 fn fs_to_playlist(m: &Map<String, Value>) -> Option<SharedPlaylist> {
     let name = m.get("name").and_then(val_str)?;
-    let cover = m.get("cover").and_then(val_str);
+    let cover = m.get("cover").and_then(val_str).filter(|c| super::media::is_acceptable_photo(c));
     let tracks = m
         .get("tracks")
         .and_then(val_array)
@@ -1407,7 +1695,7 @@ fn parse_message(chat_id: &str, me: &str, other_uid: &str, doc: &FsDoc) -> Optio
     let playlist = doc.get_map("playlist").and_then(fs_to_playlist);
     let image = doc
         .get_str("image")
-        .filter(|s| s.starts_with("data:image/"));
+        .filter(|s| s.starts_with("data:image/jpeg;base64,"));
     let audio = doc
         .get_str("audio")
         .filter(|s| s.starts_with("data:audio/"));
@@ -1487,9 +1775,9 @@ mod tests {
     #[test]
     fn photo_of_prefers_custom_then_photo_then_photo_url() {
         let mut fields = Map::new();
-        fields.insert("photo".into(), fs_str("https://example.com/google.jpg"));
+        fields.insert("photo".into(), fs_str("https://lh3.googleusercontent.com/a/google"));
         let doc = FsDoc { id: "u1".into(), fields: fields.clone() };
-        assert_eq!(photo_of_doc(&doc).as_deref(), Some("https://example.com/google.jpg"));
+        assert_eq!(photo_of_doc(&doc).as_deref(), Some("https://lh3.googleusercontent.com/a/google"));
 
         fields.insert("photoCustom".into(), fs_str("data:image/jpeg;base64,AAAA"));
         let doc2 = FsDoc { id: "u1".into(), fields };

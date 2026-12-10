@@ -238,6 +238,8 @@ object VoiceNotePlayer {
         if (!out.exists() || out.length() == 0L) {
             val payload = dataUri.substringAfter(',')
             val bytes = Base64.decode(payload, Base64.DEFAULT)
+            // From someone else: only a small MP4/M4A container reaches the media decoders.
+            if (!MediaGuard.isSafeVoice(bytes)) error("not a voice note")
             out.writeBytes(bytes)
         }
         out

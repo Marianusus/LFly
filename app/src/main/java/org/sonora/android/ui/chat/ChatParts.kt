@@ -157,8 +157,9 @@ internal fun ProfileAvatar(
  * one the listener chose (kept in the profile as a JPEG data URI).
  */
 internal fun photoModel(photo: String): Any {
-    if (!photo.startsWith("data:image/")) return photo
-    val bytes = runCatching { Base64.decode(photo.substringAfter(','), Base64.DEFAULT) }.getOrNull() ?: return photo
+    // Anything else (other formats, oversized, unknown hosts) loads nothing: the placeholder shows.
+    if (!photo.startsWith("data:image/")) return if (org.sonora.android.chat.MediaGuard.isAllowedImageUrl(photo)) photo else ""
+    val bytes = org.sonora.android.chat.MediaGuard.safeJpeg(photo) ?: return ""
     return ByteBuffer.wrap(bytes)
 }
 

@@ -1214,10 +1214,10 @@ private fun PhotoBubble(image: String, onTap: () -> Unit, onDoubleTap: () -> Uni
 
 /** Width over height of a data-URI photo, kept between tall and wide limits. */
 private fun photoRatio(image: String): Float = runCatching {
-    val bytes = android.util.Base64.decode(image.substringAfter(','), android.util.Base64.DEFAULT)
-    val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-    (o.outWidth.toFloat() / o.outHeight.coerceAtLeast(1)).coerceIn(0.6f, 1.6f)
+    // Read from the JPEG header only: no image decoder on the main thread.
+    val (w, h) = org.sonora.android.chat.MediaGuard.safeJpeg(image)
+        ?.let { org.sonora.android.chat.MediaGuard.jpegDimensions(it) } ?: return 0.8f
+    (w.toFloat() / h.coerceAtLeast(1)).coerceIn(0.6f, 1.6f)
 }.getOrDefault(0.8f)
 
 /** A shared song, as a card with its cover: a tap plays it, long-press opens message actions. */

@@ -321,7 +321,13 @@ pub fn run() {
             me.owner = secret.as_deref().map(lfly_connect::protocol::owner_tag);
             log::info!("LFly Connect as '{}' ({}), account: {}", me.name, me.id, secret.is_some());
             let handle = app.handle().clone();
-            let controller = Controller::new(me.clone(), secret.as_deref(), move |event| on_controller(&handle, event));
+            let controller = Controller::new(me.clone(), secret.as_deref(), move |event| {
+                if let ControllerEvent::Paired { host_id, secret } = &event {
+                    identity::remember_host(host_id, secret);
+                }
+                on_controller(&handle, event)
+            });
+            controller.set_paired(identity::paired_hosts());
             // AAC first: symphonia's AAC decoder is mature, while the young pure-Rust Opus decoder
             // still trips on some real streams (YouTube's AAC 128k sounds the same).
             let yt = lfly_yt::YtMusic::with_config(lfly_yt::YtMusicConfig {
@@ -374,8 +380,8 @@ pub fn run() {
                     identity::trusted(),
                     player.clone(),
                     move |event| {
-                        if let HostEvent::Trusted { device_id, .. } = &event {
-                            identity::trust(device_id);
+                        if let HostEvent::Trusted { device_id, secret, .. } = &event {
+                            identity::trust(device_id, secret);
                         }
                         let _ = handle.emit("host:event", event);
                     },

@@ -142,6 +142,8 @@ dependencies {
     implementation("org.yaml:snakeyaml:2.3")
     implementation("org.jsoup:jsoup:1.18.1")
     implementation("com.google.code.gson:gson:2.11.0")
+    // E2E chat: X25519 / Ed25519 / HKDF (lightweight API, no JCA provider)
+    implementation("org.bouncycastle:bcprov-jdk18on:1.79")
 
     // On-device translation (ML Kit)
     implementation("com.google.mlkit:translate:17.0.3")

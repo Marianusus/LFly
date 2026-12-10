@@ -19,9 +19,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import org.sonora.android.account.LFlyUser
 import org.sonora.android.api.Track
+import org.sonora.android.chat.crypto.DeviceRegistry
+import org.sonora.android.chat.crypto.E2eCodec
+import com.google.gson.Gson
 
 /**
  * The friends chat on Firebase (Firestore), for a signed-in [me].
@@ -70,12 +74,36 @@ class FirestoreChatBackend(
     private val presences = mutableMapOf<String, Presence?>()
     private val messages = mutableMapOf<String, List<ChatMessage>>()
 
+    /** Raw message documents per conversation, decoded again when someone's device keys change. */
+    private val rawMessages = mutableMapOf<String, Pair<String, List<DocumentSnapshot>>>()
+
+    /** End-to-end keys of this phone and the devices of everyone in the chats. */
+    private val e2e = DeviceRegistry(context, me.uid)
+
+    /**
+     * Decrypted payloads by "chat/message" (documents never change content); an empty map marks
+     * a message that can never be read on this phone. Bounded, least recently used out first.
+     */
+    private val opened = object : LinkedHashMap<String, Map<String, Any?>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, Any?>>?) = size > 400
+    }
+
+    /** Sends one at a time, in order (each may first wait for device keys). */
+    private val sendLock = kotlinx.coroutines.sync.Mutex()
+
     /** When this listener last said they are typing, per conversation (for throttling). */
     private val typingSent = mutableMapOf<String, Long>()
 
     fun start() {
+        e2e.onChange = {
+            rawMessages.forEach { (id, raw) -> messages[id] = raw.second.mapNotNull { m -> toMessage(id, raw.first, m) } }
+            publish()
+        }
+        e2e.watch(me.uid)
         scope.launch {
+            e2e.load()
             runCatching { ensureProfile() }.onFailure { Log.w(TAG, "profile: ${it.message}") }
+            e2e.ensurePublished()
             handOverLocal()
         }
         chatsListener = db.collection("chats")
@@ -92,6 +120,7 @@ class FirestoreChatBackend(
 
     fun stop() {
         chatsListener?.remove()
+        e2e.stop()
         chatListeners.values.flatten().forEach { it.remove() }
         chatListeners.clear()
         scope.cancel()
@@ -213,9 +242,58 @@ class FirestoreChatBackend(
             val other = chats[friendId]?.other.orEmpty()
             message["replyTo"] = mapOf("id" to r.id, "text" to r.text.take(200), "from" to if (r.fromMe) me.uid else other)
         }
-        chat.collection("messages").add(message)
+        scope.launch {
+            sendLock.withLock { deliver(friendId, chat, message, words, track, image, playlist, audio) }
+        }
+    }
+
+    /**
+     * Encrypts end-to-end when the friend has device keys and writes the message. Once a friend
+     * has been seen with keys, a failure never sends in clear: the message is dropped and logged.
+     */
+    private suspend fun deliver(
+        friendId: String,
+        chat: com.google.firebase.firestore.DocumentReference,
+        message: MutableMap<String, Any?>,
+        words: String,
+        track: Track?,
+        image: String?,
+        playlist: SharedPlaylist?,
+        audio: String?,
+    ) {
+        val other = chats[friendId]?.other
+        // The id is chosen here so the encryption can be bound to it.
+        val ref = chat.collection("messages").document()
+        var envelope: E2eCodec.Envelope? = null
+        if (other != null) {
+            val knownE2e = other in e2eFriends()
+            try {
+                e2e.ensureLoaded(other)
+                e2e.ensureLoaded(me.uid)
+                val secret = message.filterKeys { it in SECRET_FIELDS && message[it] != null }
+                envelope = e2e.seal(E2eCodec.messageContext(chat.id, me.uid, ref.id), other, gson.toJson(secret).toByteArray())
+                if (envelope == null && knownE2e) error("friend's device keys missing")
+                if (envelope != null && !e2e.ensurePublished()) error("own device keys not published")
+            } catch (e: Exception) {
+                if (knownE2e || envelope != null || e2e.devicesOf(other).isNotEmpty()) {
+                    Log.w(TAG, "e2e: message not sent: ${e.message}")
+                    return
+                }
+                // Friend without keys and unreachable device list: send as older LFly does.
+                envelope = null
+            }
+            if (envelope != null && !knownE2e) {
+                hiddenPrefs.edit().putStringSet(KEY_E2E_FRIENDS, e2eFriends() + other).apply()
+            }
+        }
+        if (envelope != null) {
+            SECRET_FIELDS.forEach { message.remove(it) }
+            message["text"] = LOCKED_TEXT
+            message["e2e"] = envelope.toMap()
+        }
+        ref.set(message)
         val updates = mutableMapOf<FieldPath, Any>(
-            FieldPath.of("last") to mapOf("text" to (words.ifBlank {
+            FieldPath.of("last") to mapOf("text" to (if (envelope != null) LOCKED_PREVIEW else words.ifBlank {
                 when {
                     audio != null -> "🎤"
                     image != null -> "📷"
@@ -229,6 +307,8 @@ class FirestoreChatBackend(
         if (typingSent.remove(friendId) != null) updates[FieldPath.of("typing", me.uid)] = FieldValue.delete()
         updateChat(friendId, updates)
     }
+
+    private fun e2eFriends(): Set<String> = hiddenPrefs.getStringSet(KEY_E2E_FRIENDS, emptySet()).orEmpty()
 
     override fun markRead(friendId: String) {
         val thread = _threads.value.firstOrNull { it.friend.id == friendId } ?: return
@@ -320,6 +400,7 @@ class FirestoreChatBackend(
         val listeners = mutableListOf<ListenerRegistration>()
         chatListeners[id] = listeners
         // The friend's own name, photo and @username, as they change them.
+        e2e.watch(other)
         listeners += db.collection("users").document(other).addSnapshotListener { user, _ ->
             if (user != null) {
                 profiles[other] = user
@@ -351,6 +432,7 @@ class FirestoreChatBackend(
             .limitToLast(300)
             .addSnapshotListener { snapshot, error ->
                 if (error != null || snapshot == null) return@addSnapshotListener
+                rawMessages[id] = other to snapshot.documents
                 messages[id] = snapshot.documents.mapNotNull { m -> toMessage(id, other, m) }
                 publish()
             }
@@ -359,10 +441,14 @@ class FirestoreChatBackend(
     private fun toMessage(chatId: String, other: String, doc: DocumentSnapshot): ChatMessage? {
         val from = doc.getString("from") ?: return null
         val pending = doc.metadata.hasPendingWrites()
+        val sealed = doc.get("e2e") as? Map<*, *>
+        val secret: Map<String, Any?>? = sealed?.let { openPayload(chatId, doc.id, from, it) }
+        // Encrypted fields come from the payload; plain (older) messages keep reading the document.
+        fun field(name: String): Any? = if (sealed != null) secret?.get(name) else doc.get(name)
         @Suppress("UNCHECKED_CAST")
-        val track = (doc.get("track") as? Map<String, Any?>)?.let { mapToTrack(it) }
+        val track = (field("track") as? Map<String, Any?>)?.let { mapToTrack(it) }
         @Suppress("UNCHECKED_CAST")
-        val reply = (doc.get("replyTo") as? Map<String, Any?>)?.let { r ->
+        val reply = (field("replyTo") as? Map<String, Any?>)?.let { r ->
             val rid = r["id"] as? String ?: return@let null
             ChatReply(rid, r["text"] as? String ?: "", fromMe = r["from"] == me.uid)
         }
@@ -376,21 +462,51 @@ class FirestoreChatBackend(
             id = doc.id,
             friendId = chatId,
             fromMe = from == me.uid,
-            text = doc.getString("text").orEmpty(),
+            text = if (sealed != null) (secret?.get("text") as? String) ?: if (secret == null) UNREADABLE_TEXT else ""
+                else doc.getString("text").orEmpty(),
+            encrypted = sealed != null,
             track = track,
             sentAt = doc.millis(FieldPath.of("sentAt")).takeIf { it > 0 } ?: System.currentTimeMillis(),
             delivery = if (pending) ChatDelivery.WAITING else ChatDelivery.SENT,
             replyTo = reply,
             heartByMe = me.uid in hearts,
             heartByFriend = other in hearts,
-            image = doc.getString("image")?.takeIf { it.startsWith("data:image/") },
-            playlist = (doc.get("playlist") as? Map<String, Any?>)?.let { mapToPlaylist(it) },
+            image = (field("image") as? String)?.takeIf { it.startsWith("data:image/jpeg;base64,") },
+            playlist = (field("playlist") as? Map<String, Any?>)?.let { mapToPlaylist(it) },
             myReaction = myReaction,
             friendReaction = friendReaction,
-            audio = doc.getString("audio")?.takeIf { it.startsWith("data:audio/") },
-            audioDurationMs = doc.getLong("audioMs")?.coerceAtLeast(0L) ?: 0L,
+            audio = (field("audio") as? String)?.takeIf { it.startsWith("data:audio/") },
+            audioDurationMs = (field("audioMs") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L,
         )
     }
+
+    /** The decrypted fields of an end-to-end message, or null while it cannot be read here. */
+    private fun openPayload(chatId: String, id: String, from: String, sealed: Map<*, *>): Map<String, Any?>? {
+        val key = "$chatId/$id"
+        opened[key]?.let { return it.takeIf { m -> m.isNotEmpty() } }
+        val env = E2eCodec.Envelope.fromMap(sealed)
+        val result = if (env == null) DeviceRegistry.Opened.Never else e2e.open(E2eCodec.messageContext(chatId, from, id), from, env)
+        return when (result) {
+            is DeviceRegistry.Opened.Ok -> {
+                @Suppress("UNCHECKED_CAST")
+                val map = runCatching { gson.fromJson(String(result.bytes), Map::class.java) as Map<String, Any?> }
+                    .getOrNull()?.filterKeys { it in SECRET_FIELDS }
+                opened[key] = map?.takeIf { it.isNotEmpty() } ?: emptyMap()
+                if (from != me.uid && from !in e2eFriends()) {
+                    hiddenPrefs.edit().putStringSet(KEY_E2E_FRIENDS, e2eFriends() + from).apply()
+                }
+                map?.takeIf { it.isNotEmpty() }
+            }
+            DeviceRegistry.Opened.Never -> {
+                opened[key] = emptyMap()
+                null
+            }
+            DeviceRegistry.Opened.Later -> null
+        }
+    }
+
+    /** The safety code of a conversation (same on both phones), or null before the friend has keys. */
+    fun safetyCode(friendId: String): String? = chats[friendId]?.other?.let { e2e.safetyCode(it) }
 
     private fun publish() {
         val hidden = hidden()
@@ -437,6 +553,19 @@ class FirestoreChatBackend(
     companion object {
         private const val TAG = "FirestoreChat"
         private const val KEY_HIDDEN = "hidden_chats"
+
+        /** Friends seen with device keys: never sent to in clear again. */
+        private const val KEY_E2E_FRIENDS = "e2e_friends"
+
+        private val gson = Gson()
+
+        /** Message fields that travel only inside the end-to-end envelope. */
+        private val SECRET_FIELDS = setOf("text", "track", "image", "playlist", "audio", "audioMs", "replyTo")
+
+        /** What older LFly versions (and the server) see in place of an encrypted message. */
+        private const val LOCKED_TEXT = "🔒 Messaggio cifrato end-to-end: aggiorna LFly per leggerlo"
+        private const val LOCKED_PREVIEW = "🔒"
+        private const val UNREADABLE_TEXT = "🔒 Messaggio cifrato non leggibile su questo dispositivo"
 
         /** "Typing" goes out at most this often while the listener keeps typing. */
         private const val TYPING_EVERY_MS = 4_000L
@@ -495,7 +624,7 @@ class FirestoreChatBackend(
         internal fun mapToPlaylist(m: Map<String, Any?>): SharedPlaylist? {
             val name = m["name"] as? String ?: return null
             val tracks = (m["tracks"] as? List<Any?>).orEmpty().mapNotNull { (it as? Map<String, Any?>)?.let(::mapToTrack) }
-            return SharedPlaylist(name, m["cover"] as? String, tracks)
+            return SharedPlaylist(name, (m["cover"] as? String)?.takeIf { MediaGuard.isAcceptablePhoto(it) }, tracks)
         }
 
         internal fun mapToTrack(m: Map<String, Any?>): Track? {
@@ -506,7 +635,7 @@ class FirestoreChatBackend(
                 artist = m["artist"] as? String ?: "",
                 album = m["album"] as? String,
                 durationMs = (m["durationMs"] as? Number)?.toLong() ?: 0L,
-                coverUrl = m["coverUrl"] as? String,
+                coverUrl = (m["coverUrl"] as? String)?.takeIf { MediaGuard.isAllowedImageUrl(it) },
                 provider = m["provider"] as? String ?: "YouTube",
                 artistId = m["artistId"] as? String,
                 isVideo = m["isVideo"] as? Boolean ?: false,

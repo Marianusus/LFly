@@ -93,6 +93,50 @@ pub fn fs_map(fields: Map<String, Value>) -> Value {
     json!({ "mapValue": { "fields": fields } })
 }
 
+/// Plain JSON (as Android's Gson writes it) to a Firestore typed value.
+pub fn plain_to_fs(v: &Value) -> Value {
+    match v {
+        Value::Null => json!({ "nullValue": null }),
+        Value::Bool(b) => fs_bool(*b),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => fs_i64(i),
+            None => json!({ "doubleValue": n.as_f64().unwrap_or(0.0) }),
+        },
+        Value::String(s) => fs_str(s.clone()),
+        Value::Array(a) => fs_array(a.iter().map(plain_to_fs).collect()),
+        Value::Object(o) => fs_map(o.iter().map(|(k, v)| (k.clone(), plain_to_fs(v))).collect()),
+    }
+}
+
+/// A Firestore typed value to plain JSON.
+pub fn fs_to_plain(v: &Value) -> Value {
+    if let Some(s) = val_str(v) {
+        return Value::String(s);
+    }
+    if let Some(b) = val_bool(v) {
+        return Value::Bool(b);
+    }
+    if v.get("integerValue").is_some() {
+        return val_i64(v).map(Value::from).unwrap_or(Value::Null);
+    }
+    if let Some(f) = v.get("doubleValue").and_then(Value::as_f64) {
+        return serde_json::Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null);
+    }
+    if let Some(m) = val_map(v) {
+        return Value::Object(m.iter().map(|(k, v)| (k.clone(), fs_to_plain(v))).collect());
+    }
+    if v.get("mapValue").is_some() {
+        return Value::Object(Map::new());
+    }
+    if let Some(a) = val_array(v) {
+        return Value::Array(a.iter().map(fs_to_plain).collect());
+    }
+    if v.get("arrayValue").is_some() {
+        return Value::Array(Vec::new());
+    }
+    Value::Null
+}
+
 // ── Value readers ───────────────────────────────────────────────────────────
 
 pub fn val_str(v: &Value) -> Option<String> {
@@ -344,5 +388,18 @@ mod tests {
             parse_rfc3339_ms("2024-02-29T12:30:45.678901Z"),
             Some(1_709_209_845_678)
         );
+    }
+}
+
+#[cfg(test)]
+mod plain_tests {
+    use super::*;
+
+    #[test]
+    fn android_payload_roundtrip() {
+        let android = json!({"text":"ciao","audioMs":1234,"track":{"id":"x","title":"T","durationMs":200000,"isVideo":false},"replyTo":{"id":"m1","text":"hey","from":"u1"}});
+        let fs = plain_to_fs(&android);
+        assert_eq!(val_i64(val_map(&fs).unwrap().get("audioMs").unwrap()), Some(1234));
+        assert_eq!(fs_to_plain(&fs), android);
     }
 }

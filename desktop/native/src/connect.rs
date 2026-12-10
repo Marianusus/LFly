@@ -119,8 +119,12 @@ impl ConnectModel {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Ev>();
         let ctl_tx = tx.clone();
         let controller = Arc::new(Controller::new(me.clone(), secret.as_deref(), move |e| {
+            if let ControllerEvent::Paired { host_id, secret } = &e {
+                lfly_core::identity::remember_host(host_id, secret);
+            }
             let _ = ctl_tx.send(Ev::Controller(e));
         }));
+        controller.set_paired(lfly_core::identity::paired_hosts());
 
         let discovery = if quiet {
             None
@@ -151,8 +155,8 @@ impl ConnectModel {
             let host_tx = tx.clone();
             let player: Arc<dyn HostPlayer> = core.player.clone();
             let started = runtime().block_on(Host::start(me.clone(), secret.as_deref(), lfly_core::identity::trusted(), player, move |e| {
-                if let HostEvent::Trusted { device_id, .. } = &e {
-                    lfly_core::identity::trust(device_id);
+                if let HostEvent::Trusted { device_id, secret, .. } = &e {
+                    lfly_core::identity::trust(device_id, secret);
                 }
                 let _ = host_tx.send(Ev::Host(e));
             }));
@@ -288,6 +292,8 @@ impl ConnectModel {
                 self.connecting = device_id;
             }
             ControllerEvent::Pairing { device_name, code } => self.pairing = Some((device_name, code)),
+            // Saved when it arrived (identity::remember_host).
+            ControllerEvent::Paired { .. } => {}
             ControllerEvent::Refused { device_name } => {
                 self.pairing = None;
                 self.connecting = None;
@@ -422,6 +428,7 @@ impl ConnectModel {
     /// Forgets the devices of other accounts paired with a code.
     pub fn forget_paired(&mut self, cx: &mut Context<Self>) {
         lfly_core::identity::forget_trusted();
+        self.controller.set_paired(Vec::new());
         if let Some(host) = self.core.player.host() {
             host.forget_trusted();
         }

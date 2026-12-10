@@ -86,7 +86,7 @@ async fn wait<T>(rx: &mut mpsc::UnboundedReceiver<T>, pick: impl Fn(&T) -> bool)
 async fn a_new_device_pairs_once_then_controls_the_player() {
     let player = Arc::new(FakePlayer::default());
     let (host_tx, mut host_rx) = mpsc::unbounded_channel();
-    let host = Host::start(me("pc", "desktop"), None, Vec::<String>::new(), player.clone(), move |e| {
+    let host = Host::start(me("pc", "desktop"), None, Vec::<(String, [u8; 32])>::new(), player.clone(), move |e| {
         let _ = host_tx.send(e);
     })
     .await
@@ -135,11 +135,16 @@ async fn a_new_device_pairs_once_then_controls_the_player() {
     assert_eq!(host.controllers(), 1);
 }
 
+fn pc_device(port: u16) -> ConnectDevice {
+    ConnectDevice { id: "pc".into(), name: "PC".into(), kind: "desktop".into(), same_account: false, host: "127.0.0.1".into(), port }
+}
+
 #[tokio::test]
 async fn a_trusted_device_gets_in_without_asking() {
     let player = Arc::new(FakePlayer::default());
     let (host_tx, mut host_rx) = mpsc::unbounded_channel();
-    let host = Host::start(me("pc", "desktop"), None, vec!["phone".to_string()], player, move |e| {
+    let secret = [9u8; 32];
+    let host = Host::start(me("pc", "desktop"), None, vec![("phone".to_string(), secret)], player, move |e| {
         let _ = host_tx.send(e);
     })
     .await
@@ -148,22 +153,78 @@ async fn a_trusted_device_gets_in_without_asking() {
     let phone = Controller::new(me("phone", "phone"), None, move |e| {
         let _ = tx.send(e);
     });
-    phone.follow(ConnectDevice {
-        id: "pc".into(),
-        name: "PC".into(),
-        kind: "desktop".into(),
-        same_account: false,
-        host: "127.0.0.1".into(),
-        port: host.port(),
-    });
+    phone.set_paired(vec![("pc".to_string(), secret)]);
+    phone.follow(pc_device(host.port()));
     wait(&mut events, |e| matches!(e, ControllerEvent::Following { device: Some(_) })).await;
     assert!(matches!(wait(&mut host_rx, |e| matches!(e, HostEvent::Controllers { .. })).await, HostEvent::Controllers { count: 1 }));
+    // Forgetting the paired devices ends their open links too.
+    host.forget_trusted();
+    assert!(matches!(wait(&mut host_rx, |e| matches!(e, HostEvent::Controllers { .. })).await, HostEvent::Controllers { count: 0 }));
+    assert_eq!(host.controllers(), 0);
+}
+
+#[tokio::test]
+async fn a_device_using_a_trusted_id_without_its_secret_must_pair() {
+    let player = Arc::new(FakePlayer::default());
+    let (host_tx, mut host_rx) = mpsc::unbounded_channel();
+    let host = Host::start(me("pc", "desktop"), None, vec![("phone".to_string(), [9u8; 32])], player.clone(), move |e| {
+        let _ = host_tx.send(e);
+    })
+    .await
+    .unwrap();
+    // Same id as the accepted phone (it is public on the network), but not its secret.
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let impostor = Controller::new(me("phone", "phone"), None, move |e| {
+        let _ = tx.send(e);
+    });
+    impostor.set_paired(vec![("pc".to_string(), [1u8; 32])]);
+    impostor.follow(pc_device(host.port()));
+    wait(&mut host_rx, |e| matches!(e, HostEvent::PairRequest { .. })).await;
+    wait(&mut events, |e| matches!(e, ControllerEvent::Pairing { .. })).await;
+    impostor.command(protocol::CMD_PLAY, 0);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(player.log.lock().unwrap().is_empty());
+    assert_eq!(host.controllers(), 0);
+}
+
+#[tokio::test]
+async fn a_pairing_is_remembered_on_both_sides() {
+    let player = Arc::new(FakePlayer::default());
+    let (host_tx, mut host_rx) = mpsc::unbounded_channel();
+    let host = Host::start(me("pc", "desktop"), None, Vec::<(String, [u8; 32])>::new(), player.clone(), move |e| {
+        let _ = host_tx.send(e);
+    })
+    .await
+    .unwrap();
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let phone = Controller::new(me("phone", "phone"), None, move |e| {
+        let _ = tx.send(e);
+    });
+    phone.follow(pc_device(host.port()));
+    let HostEvent::PairRequest { request, .. } = wait(&mut host_rx, |e| matches!(e, HostEvent::PairRequest { .. })).await else { unreachable!() };
+    host.answer(request, true);
+    let HostEvent::Trusted { secret: on_host, .. } = wait(&mut host_rx, |e| matches!(e, HostEvent::Trusted { .. })).await else { unreachable!() };
+    let ControllerEvent::Paired { host_id, secret: on_phone } = wait(&mut events, |e| matches!(e, ControllerEvent::Paired { .. })).await else { unreachable!() };
+    assert_eq!(host_id, "pc");
+    assert_eq!(on_host, on_phone);
+    // The next link gets in without a code.
+    wait(&mut events, |e| matches!(e, ControllerEvent::Following { device: Some(_) })).await;
+    phone.disconnect();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    phone.follow(pc_device(host.port()));
+    // No new pairing request on the host this time.
+    let no_prompt = tokio::time::timeout(Duration::from_millis(300), wait(&mut host_rx, |e| matches!(e, HostEvent::PairRequest { .. }))).await;
+    assert!(no_prompt.is_err());
+    wait(&mut events, |e| matches!(e, ControllerEvent::Following { device: Some(_) })).await;
+    phone.command(protocol::CMD_PLAY, 0);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(player.log.lock().unwrap().clone(), vec!["play:0".to_string()]);
 }
 
 #[tokio::test]
 async fn the_same_account_is_admitted_and_release_hands_the_music_back() {
     let player = Arc::new(FakePlayer::default());
-    let host = Host::start(me("pc", "desktop"), Some("secret"), Vec::<String>::new(), player, |_| {}).await.unwrap();
+    let host = Host::start(me("pc", "desktop"), Some("secret"), Vec::<(String, [u8; 32])>::new(), player, |_| {}).await.unwrap();
     let (tx, mut events) = mpsc::unbounded_channel();
     let phone = Controller::new(me("phone", "phone"), Some("secret"), move |e| {
         let _ = tx.send(e);

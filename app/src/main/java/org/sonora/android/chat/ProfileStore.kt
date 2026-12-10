@@ -171,6 +171,35 @@ object ProfileStore {
         s.launch { shareWhileOn(app, uid, backend) }
         s.launch { shareFriendsWhileOn(uid, backend) }
         s.launch { sharePresence(app, uid) }
+        s.launch { keepPrivateCard(app, uid, backend) }
+    }
+
+    /**
+     * users/{uid}/private/card: the same figures as the profile card (top songs from real play
+     * counts, listening hours), readable only by the listener, so their computer shows the same
+     * profile as the phone even when sharing with friends is off. Written soon after start, then
+     * at most every [CARD_EVERY_MS] as the play counts change.
+     */
+    @OptIn(FlowPreview::class)
+    private suspend fun keepPrivateCard(context: Context, uid: String, backend: FirestoreChatBackend) {
+        var lastAt = 0L
+        MusicRepository.getInstance(context).playStats
+            .debounce(5_000)
+            .collect {
+                val clock = System.currentTimeMillis()
+                if (lastAt != 0L && clock - lastAt < CARD_EVERY_MS) return@collect
+                lastAt = clock
+                val card = ownCard(context, backend.threads.value)
+                db.collection("users").document(uid).collection("private").document("card").set(
+                    mapOf(
+                        "top" to card.top.map { FirestoreChatBackend.trackToMap(it) },
+                        "friends" to card.friends,
+                        "shared" to card.shared,
+                        "hours" to card.hours,
+                        "at" to FieldValue.serverTimestamp(),
+                    )
+                ).addOnFailureListener { Log.w(TAG, "private card: ${it.message}") }
+            }
     }
 
     fun stop() {
@@ -380,7 +409,7 @@ object ProfileStore {
     const val MOMENT_CAPTION = 120
 
     private fun toMoment(doc: DocumentSnapshot): Moment? {
-        val image = doc.getString("image")?.takeIf { it.startsWith("data:image/") } ?: return null
+        val image = doc.getString("image")?.takeIf { it.startsWith("data:image/jpeg;base64,") } ?: return null
         @Suppress("UNCHECKED_CAST")
         val track = (doc.get("track") as? Map<String, Any?>)?.let { FirestoreChatBackend.mapToTrack(it) }
         val at = (doc.get("at", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) as? com.google.firebase.Timestamp)
@@ -419,8 +448,8 @@ object ProfileStore {
 
     /** The photo a profile shows: the one its owner chose, or their Google one. */
     fun photoOf(doc: DocumentSnapshot): String? =
-        doc.getString("photoCustom")?.takeIf { it.startsWith("data:image/") }
-            ?: doc.getString("photo")?.takeIf { it.startsWith("http") }
+        doc.getString("photoCustom")?.takeIf { it.startsWith("data:image/jpeg;base64,") }
+            ?: doc.getString("photo")?.takeIf { MediaGuard.isAllowedImageUrl(it) }
 
     @OptIn(FlowPreview::class)
     private suspend fun shareWhileOn(context: Context, uid: String, backend: FirestoreChatBackend) {
@@ -515,7 +544,7 @@ object ProfileStore {
         @Suppress("UNCHECKED_CAST")
         val artists = (doc.get("artists") as? List<Map<String, Any?>>).orEmpty().mapNotNull { m ->
             val id = m["id"] as? String ?: return@mapNotNull null
-            TaggedArtist(id, m["name"] as? String ?: return@mapNotNull null, (m["image"] as? String)?.takeIf { it.startsWith("http") })
+            TaggedArtist(id, m["name"] as? String ?: return@mapNotNull null, (m["image"] as? String)?.takeIf { MediaGuard.isAllowedImageUrl(it) })
         }
         return LFlyProfile(
             uid = doc.id,

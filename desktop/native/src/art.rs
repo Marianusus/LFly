@@ -4,7 +4,33 @@ use std::sync::Arc;
 
 use gpui_kit::{Image, ImageFormat};
 
+/// Largest side accepted for any downloaded or received image (a "decompression bomb" guard:
+/// only the header is read to know it, nothing is decoded).
+const MAX_SIDE: u32 = 4096;
+
+fn small_enough(bytes: &[u8]) -> bool {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.into_dimensions().ok())
+        .is_some_and(|(w, h)| w >= 1 && h >= 1 && w <= MAX_SIDE && h <= MAX_SIDE)
+}
+
+/// Decodes with tight limits (side and memory), for the blurred/cropped variants.
+fn load_limited(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(96 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
 pub fn image(bytes: Vec<u8>) -> Option<Arc<Image>> {
+    if bytes.len() > 8 * 1024 * 1024 || !small_enough(&bytes) {
+        return None;
+    }
     let format = match image::guess_format(&bytes).ok()? {
         image::ImageFormat::Jpeg => ImageFormat::Jpeg,
         image::ImageFormat::Png => ImageFormat::Png,
@@ -17,7 +43,7 @@ pub fn image(bytes: Vec<u8>) -> Option<Arc<Image>> {
 /// Hero.svelte's glow: the cover blurred (90 px on a 240 px hero) and saturated 1.8 at 55%,
 /// fading out from 35% of its height down, as its mask-image. Baked into a small PNG.
 pub fn glow(bytes: &[u8]) -> Option<Arc<Image>> {
-    let img = image::load_from_memory(bytes).ok()?;
+    let img = load_limited(bytes)?;
     let small = img.resize_to_fill(48, 48, image::imageops::FilterType::Triangle).to_rgba8();
     let mut b = image::imageops::blur(&small, 5.0);
     let h = b.height() as f32;
@@ -38,7 +64,7 @@ pub fn glow(bytes: &[u8]) -> Option<Arc<Image>> {
 /// Artist.svelte's banner: the picture cropped to the banner (object-position: center 28%), the
 /// two dark veils over it, and its bottom fading out (mask-image 55% -> 100%). Baked into a PNG.
 pub fn banner(bytes: &[u8], aspect: f32) -> Option<Arc<Image>> {
-    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let img = load_limited(bytes)?.to_rgba8();
     let (w, h) = (img.width() as f32, img.height() as f32);
     // Cover-fit crop to [aspect] (width / height), 28% from the top.
     let (cw, ch) = if w / h > aspect { (h * aspect, h) } else { (w, w / aspect) };

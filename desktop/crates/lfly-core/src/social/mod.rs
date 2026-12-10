@@ -7,6 +7,9 @@
 
 pub mod auth;
 pub mod chat;
+pub mod e2e;
+pub mod media;
+pub mod secret_store;
 pub mod firestore;
 
 use lfly_connect::protocol::TrackRef;

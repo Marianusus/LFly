@@ -126,8 +126,8 @@ impl ChatPage {
             .as_deref()
             .and_then(|u| self.covers.update(cx, |c, cx| c.get(u, cx)));
 
-        // Compute own card locally from library + threads if viewing own profile
-        let own_card = own.then(|| {
+        // Fallback for the own profile: estimated from this computer's library and threads
+        let own_card = (own && remote_card.is_none()).then(|| {
             let lib = self.library.read(cx);
             let mut top: Vec<TrackRef> = Vec::new();
             let mut seen = std::collections::HashSet::new();
@@ -157,7 +157,9 @@ impl ChatPage {
                 hours: (total_ms.max(0) / 3_600_000) as usize,
             }
         });
-        let card = if own { own_card } else { remote_card };
+        // Own profile: the card the phone published (what friends see, from real play counts);
+        // the one estimated from this computer's history only when none was ever published.
+        let card = if own { remote_card.or(own_card) } else { remote_card };
         let listening_track = if own {
             self.player.read(cx).current().cloned()
         } else {

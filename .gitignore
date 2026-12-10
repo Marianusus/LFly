@@ -50,3 +50,6 @@ keystore.properties
 /_trasloco/
 /RIPRENDI_CHAT.txt
 /AMBIENTE_SVILUPPO.txt
+
+# Local setup kit (SSH, LAN, device data): never published
+/marian@192.168.0.110fly-kit/

@@ -18,6 +18,7 @@ dirs = "6"
 rand = "0.8"
 regex = "1"
 uuid = { version = "1", features = ["v4"] }
+hex = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 lfly-audio = { path = "../lfly-audio" }
 lfly-mix = { path = "../lfly-mix" }
@@ -27,5 +28,10 @@ tokio.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json"] }
 sha2 = "0.10"
 base64 = "0.22"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+aes-gcm = "0.10"
+hkdf = "0.12"
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 futures-util.workspace = true
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }

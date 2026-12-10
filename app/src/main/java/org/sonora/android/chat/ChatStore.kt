@@ -116,6 +116,8 @@ data class ChatMessage(
     val audio: String? = null,
     /** Duration of [audio] in milliseconds. */
     val audioDurationMs: Long = 0L,
+    /** Sent end-to-end encrypted (the server only saw ciphertext). */
+    val encrypted: Boolean = false,
 ) {
     val effectiveMyReaction: String?
         get() = myReaction?.takeIf { it.isNotBlank() } ?: if (heartByMe) "❤️" else null
