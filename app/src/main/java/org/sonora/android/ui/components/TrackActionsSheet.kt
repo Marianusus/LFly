@@ -389,16 +389,18 @@ private fun TrackActionsContent(
             onDismissRequest()
             downloadUi.onToggle(track)
         }
-        if (downloadUi.isManagedLocal(track) || (isLocal && downloadUi.isDownloaded(track.id))) {
-            ActionRow(
-                icon = Icons.Default.DeleteOutline,
-                label = stringResource(R.string.download_delete_local_file),
-                tint = Color(0xFFE57373),
-                scheme = scheme,
-            ) {
-                onDismissRequest()
-                downloadUi.onDeleteLocal(track)
-            }
+    }
+    // Outside the download row: an imported song (TikTok audio, a file) is local and has no
+    // download to toggle, but its file can still be deleted.
+    if (downloadUi.isManagedLocal(track) || (isLocal && downloadUi.isDownloaded(track.id))) {
+        ActionRow(
+            icon = Icons.Default.DeleteOutline,
+            label = stringResource(if (isLocal) R.string.track_delete_from_phone else R.string.download_delete_local_file),
+            tint = Color(0xFFE57373),
+            scheme = scheme,
+        ) {
+            onDismissRequest()
+            downloadUi.onDeleteLocal(track)
         }
     }
 

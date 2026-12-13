@@ -35,4 +35,28 @@
         <item quantity="one">Mix • %1$d track</item>
         <item quantity="other">Mix • %1$d tracks</item>
     </plurals>
+    <string name="library_header_summary">%1$d collections · %2$d liked</string>
+    <string name="library_search_hint">Search playlists, artists or songs…</string>
+    <string name="library_collection_search_hint">Search inside this collection…</string>
+    <string name="library_search_empty">Nothing matched your search</string>
+    <string name="library_filter_all">All</string>
+    <string name="library_filter_playlists">Playlists</string>
+    <string name="library_filter_mixes">Mixes</string>
+    <string name="library_filter_artists">Artists</string>
+    <string name="library_filter_offline">Offline</string>
+    <string name="library_sort_recent">Recent</string>
+    <string name="library_sort_az">A–Z</string>
+    <string name="library_sort_tracks">Most songs</string>
+    <string name="library_view_grid">Grid view</string>
+    <string name="library_view_list">List view</string>
+    <string name="library_quick_import_title">Import</string>
+    <string name="library_quick_import_sub">Spotify &amp; YouTube</string>
+    <string name="library_recently_added">Recently added</string>
+    <string name="library_see_all">See all</string>
+    <string name="library_your_playlists">Your playlists</string>
+    <string name="library_spotlight_favorites">Collection · Favorites</string>
+    <string name="library_spotlight_recent">Recently played</string>
+    <string name="library_spotlight_offline">Available offline</string>
+    <string name="library_spotlight_mix">Saved mix</string>
+    <string name="library_spotlight_playlist">Featured playlist</string>
 </resources>

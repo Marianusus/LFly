@@ -53,9 +53,27 @@ object LibraryMerge {
         val seen = HashSet<String>()
         val out = JsonArray()
         val cap = maxOf(HISTORY_MAX, local.size())
-        for (e in local + remote) {
-            val id = e.id() ?: continue
-            if (out.size() < cap && seen.add(id)) out.add(e)
+        if (local.size() + remote.size() <= cap) {
+            for (e in local + remote) {
+                val id = e.id() ?: continue
+                if (out.size() < cap && seen.add(id)) out.add(e)
+            }
+            return out
+        }
+        val maxLen = maxOf(local.size(), remote.size())
+        for (i in 0 until maxLen) {
+            if (out.size() >= cap) break
+            if (i < local.size()) {
+                val e = local[i]
+                val id = e.id()
+                if (id != null && seen.add(id)) out.add(e)
+            }
+            if (out.size() >= cap) break
+            if (i < remote.size()) {
+                val e = remote[i]
+                val id = e.id()
+                if (id != null && seen.add(id)) out.add(e)
+            }
         }
         return out
     }

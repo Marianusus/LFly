@@ -75,6 +75,7 @@ class SonoraApp : Application() {
         // 1a. Offline downloads + connectivity monitoring
         DownloadManager.init(this)
         NetworkMonitor.init(this)
+        org.sonora.android.data.InstallPing.pingIfDue(this)
 
         // 1b. Initialize persisted audio-source preferences (global + per-track overrides)
         TrackSourcePreferences.init(this)

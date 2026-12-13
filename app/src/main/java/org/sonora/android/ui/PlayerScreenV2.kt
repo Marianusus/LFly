@@ -141,6 +141,7 @@ import org.sonora.android.api.lyrics.sources.LyricsProviderState
 import org.sonora.android.api.lyrics.sources.LyricsSource
 import org.sonora.android.api.Track
 import org.sonora.android.api.TrackMetadata
+import org.sonora.android.api.TranslationStatus
 import org.sonora.android.api.activeLineIndex
 import org.sonora.android.playback.DownloadProgress
 import org.sonora.android.playback.DownloadStatus
@@ -211,6 +212,7 @@ fun PlayerScreenV2(
     metadataLoading: Boolean = false,
     translateLyrics: Boolean = false,
     targetLang: String = "it",
+    lyricsTranslationStatus: TranslationStatus = TranslationStatus.IDLE,
     highlightMode: HighlightMode = HighlightMode.AUTO,
     onToggleTranslate: (Boolean) -> Unit = {},
     onTargetLangChange: (String) -> Unit = {},
@@ -220,8 +222,12 @@ fun PlayerScreenV2(
     lrclibEnabled: Boolean = true,
     onToggleLrclib: (Boolean) -> Unit = {},
     activeLyricsSource: LyricsSource? = null,
+    lyricsSourceOrder: List<LyricsSource> = LyricsSource.offered,
     lyricsProviderStates: Map<LyricsSource, LyricsProviderState> = emptyMap(),
     onSelectLyricsSource: (LyricsSource?) -> Unit = {},
+    lyricsOffsetMs: Long = 0L,
+    onAdjustLyricsOffset: (Long) -> Unit = {},
+    onResetLyricsOffset: () -> Unit = {},
     onQueueTrackClick: (Int) -> Unit = {},
     onQueueRemove: (Int) -> Unit = {},
     onQueueClear: () -> Unit = {},
@@ -502,7 +508,21 @@ fun PlayerScreenV2(
                         onOpenParty = onOpenParty,
                         isPartyActive = isPartyActive
                     )
-                    Spacer(modifier = Modifier.height(44.dp))
+                    // Playing on another device: Spotify's green "Playing on …" under the controls.
+                    val elsewhere = org.sonora.android.ui.components.rememberPlayingElsewhere()
+                    if (elsewhere != null) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            org.sonora.android.ui.components.PlayingOnBar(
+                                elsewhere = elsewhere,
+                                playing = playbackState.isPlaying,
+                                onClick = openAudioOutput,
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    } else {
+                        Spacer(modifier = Modifier.height(44.dp))
+                    }
                 }
             }
 
@@ -601,6 +621,7 @@ fun PlayerScreenV2(
                 playbackState = playbackState,
                 translateLyrics = translateLyrics,
                 targetLang = targetLang,
+                translationStatus = lyricsTranslationStatus,
                 highlightMode = highlightMode,
                 onToggleTranslate = onToggleTranslate,
                 onTargetLangChange = onTargetLangChange,
@@ -610,8 +631,12 @@ fun PlayerScreenV2(
                 lrclibEnabled = lrclibEnabled,
                 onToggleLrclib = onToggleLrclib,
                 activeSource = activeLyricsSource,
+                sourceOrder = lyricsSourceOrder,
                 providerStates = lyricsProviderStates,
                 onSelectLyricsSource = onSelectLyricsSource,
+                lyricsOffsetMs = lyricsOffsetMs,
+                onAdjustLyricsOffset = onAdjustLyricsOffset,
+                onResetLyricsOffset = onResetLyricsOffset,
                 onSeekTo = onSeekTo,
                 onPlayPause = onPlayPause,
                 onPlayPrevious = onPlayPrevious,
@@ -1160,6 +1185,8 @@ private fun CurrentLyricStrip(
     val shown = when {
         isLoading -> stringResource(R.string.lyrics_loading)
         activeText != null -> activeText
+        // Lyrics are there, the voice just hasn't started (or is in a break): a note, not "not found".
+        lines.isNotEmpty() -> "♪"
         else -> stringResource(R.string.lyrics_not_found)
     }
     val timed = activeLine != null && activeLine.text.isNotBlank()
@@ -1367,7 +1394,7 @@ private fun PlayerActionRow(
                         PillSegment(
                             icon = listeningIcon,
                             description = stringResource(R.string.audio_output_title),
-                            tint = if (elsewhere) accent else inkSecondary,
+                            tint = if (elsewhere) org.sonora.android.ui.components.ConnectGreen else inkSecondary,
                             highlighted = elsewhere,
                             onClick = onOpenOutput,
                         )

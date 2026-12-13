@@ -431,6 +431,8 @@ fun SettingsScreen(
                 when (shown) {
                     SettingsPage.ROOT -> item { SettingsRootList(reduceMotion = reduceMotion, onOpen = { page = it }) }
                     SettingsPage.ACCOUNT -> {
+                        item { org.sonora.android.ui.settings.LFlyAccountSection() }
+                        item { org.sonora.android.ui.settings.LFlyPrivacySection() }
                         item { org.sonora.android.ui.settings.YouTubeAccountSection() }
                         item { org.sonora.android.ui.settings.SpotifyAccountSection() }
                         item { org.sonora.android.ui.settings.SettingsGroups { org.sonora.android.ui.settings.DiscordSection() } }
@@ -1875,9 +1877,10 @@ private fun AboutSonoraSection() {
             style = MaterialTheme.typography.titleLarge.copy(color = SonoraTextPrimary)
         )
 
-        Text(
-            text = stringResource(R.string.settings_about_version),
-            style = MaterialTheme.typography.bodyMedium.copy(color = SonoraTextSecondary)
+        Spacer(modifier = Modifier.height(6.dp))
+        // The real installed version, and the in-app update check.
+        org.sonora.android.ui.components.UpdateSettingsRow(
+            modifier = Modifier.padding(horizontal = 24.dp)
         )
 
         Spacer(modifier = Modifier.height(10.dp))

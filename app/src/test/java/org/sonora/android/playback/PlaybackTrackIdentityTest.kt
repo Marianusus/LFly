@@ -117,4 +117,21 @@ class PlaybackTrackIdentityTest {
         assertEquals(catalogTrack.coverUrl, result.coverUrl)
         assertEquals(catalogTrack.id, result.id)
     }
+
+    @Test
+    fun aDownloadWhoseFileIsGoneIsStreamedInstead() {
+        val dir = kotlin.io.path.createTempDirectory("lfly-missing").toFile()
+        try {
+            val present = java.io.File(dir, "DJ Snake - Let Me Love You [d16314f2].flac").apply { writeBytes(ByteArray(8)) }
+            val gone = java.io.File(dir, "gone.flac")
+            assertFalse(PlaybackManager.isMissingLocalFile(present.absolutePath))
+            assertFalse(PlaybackManager.isMissingLocalFile("file://" + present.absolutePath))
+            assertTrue(PlaybackManager.isMissingLocalFile(gone.absolutePath))
+            assertTrue(PlaybackManager.isMissingLocalFile("file://" + gone.absolutePath))
+            assertFalse(PlaybackManager.isMissingLocalFile("https://example.com/a.flac"))
+            assertFalse(PlaybackManager.isMissingLocalFile(null))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

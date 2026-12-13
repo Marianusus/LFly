@@ -166,7 +166,9 @@ data class Lyrics(
     val id: String,
     val plainLyrics: String?,
     val syncedLyrics: String?,
-    val lines: List<LyricLine> = emptyList()
+    val lines: List<LyricLine> = emptyList(),
+    // Nullable so existing Gson-serialized OfflineLyrics without this field deserialize cleanly.
+    val translatedPlainLines: List<LyricLine>? = null
 ) {
     val hasSynced: Boolean get() = lines.isNotEmpty()
 }

@@ -169,33 +169,85 @@ internal object KeyDetector {
     }
 }
 
-/** A song stretch's loudness over time, for the transition editor to draw. */
+/**
+ * A song stretch's loudness over time, for the transition editor to draw: overall, and split into
+ * lows, mids and highs (drawn in three colours, as DJ software and Spotify's editor do).
+ */
 class Waveform(
     /** Where the first point is, in seconds on the song's timeline. */
     val startSeconds: Double,
     /** Points per second. */
     val rate: Double,
     /** Level of each point, 0..1 (relative to the stretch's loudest point). */
-    val levels: FloatArray
+    val levels: FloatArray,
+    /** The same points below ~200 Hz, 200 Hz–2.5 kHz and above, each 0..1; null in older analyses. */
+    val low: FloatArray? = null,
+    val mid: FloatArray? = null,
+    val high: FloatArray? = null,
 ) {
     val endSeconds: Double get() = startSeconds + levels.size / rate
 
+    val hasBands: Boolean get() = low != null && mid != null && high != null &&
+        low.size == levels.size && mid.size == levels.size && high.size == levels.size
+
     companion object {
         const val RATE = 20.0
+        private const val LOW_HZ = 200.0
+        private const val HIGH_HZ = 2_500.0
 
         fun compute(samples: FloatArray, sampleRate: Int, startSeconds: Double): Waveform? {
             if (samples.isEmpty() || sampleRate <= 0) return null
             val slot = (sampleRate / RATE).toInt().coerceAtLeast(1)
             val count = samples.size / slot
             if (count == 0) return null
-            val levels = FloatArray(count) { index ->
-                var sum = 0.0
-                for (i in index * slot until (index + 1) * slot) sum += samples[i] * samples[i]
-                sqrt(sum / slot).toFloat()
+            val levels = FloatArray(count)
+            val low = FloatArray(count)
+            val mid = FloatArray(count)
+            val high = FloatArray(count)
+            // One-pole splits: the lows under LOW_HZ, the highs over HIGH_HZ, the mids in between.
+            val aLow = onePole(LOW_HZ, sampleRate)
+            val aHigh = onePole(HIGH_HZ, sampleRate)
+            var lp = 0.0
+            var lpHigh = 0.0
+            for (index in 0 until count) {
+                var all = 0.0
+                var l = 0.0
+                var m = 0.0
+                var h = 0.0
+                for (i in index * slot until (index + 1) * slot) {
+                    val x = samples[i].toDouble()
+                    lp += aLow * (x - lp)
+                    lpHigh += aHigh * (x - lpHigh)
+                    val hi = x - lpHigh
+                    val md = lpHigh - lp
+                    all += x * x
+                    l += lp * lp
+                    m += md * md
+                    h += hi * hi
+                }
+                levels[index] = sqrt(all / slot).toFloat()
+                low[index] = sqrt(l / slot).toFloat()
+                mid[index] = sqrt(m / slot).toFloat()
+                high[index] = sqrt(h / slot).toFloat()
             }
-            val loudest = levels.maxOrNull()?.takeIf { it > 1e-6f } ?: return null
-            for (index in levels.indices) levels[index] = (levels[index] / loudest).coerceIn(0f, 1f)
-            return Waveform(startSeconds, sampleRate.toDouble() / slot, levels)
+            if (!normalize(levels)) return null
+            normalize(low)
+            normalize(mid)
+            normalize(high)
+            return Waveform(startSeconds, sampleRate.toDouble() / slot, levels, low, mid, high)
+        }
+
+        private fun onePole(hz: Double, sampleRate: Int): Double =
+            1.0 - kotlin.math.exp(-2.0 * Math.PI * hz / sampleRate)
+
+        /** Scales to 0..1 by the loud end (98th percentile), so one spike does not flatten the rest. */
+        private fun normalize(values: FloatArray): Boolean {
+            if (values.isEmpty()) return false
+            val sorted = values.sortedArray()
+            val top = sorted[((sorted.size - 1) * 0.98).toInt()].takeIf { it > 1e-6f } ?: sorted.last()
+            if (top <= 1e-6f) return false
+            for (i in values.indices) values[i] = (values[i] / top).coerceIn(0f, 1f)
+            return true
         }
     }
 }

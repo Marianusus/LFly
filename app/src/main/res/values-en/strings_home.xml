@@ -51,4 +51,16 @@
     </plurals>
     <string name="home_country_trending_title">Trending in %1$s</string>
     <string name="home_country_trending_subtitle">The most played songs right now</string>
+    <string name="home_mood_all">All</string>
+    <string name="home_title">Home</string>
+    <string name="home_account_content_description">Account</string>
+    <string name="home_pick_your_mix">YOUR MIX</string>
+    <string name="home_pick_for_you">PICKED FOR YOU</string>
+    <string name="home_mix_tracks">%1$d songs</string>
+    <string name="home_show_more">Show more</string>
+    <string name="home_show_less">Show less</string>
+    <string name="home_top_picks_title">Top picks for you</string>
+    <string name="home_recent_title">Recently played</string>
+    <string name="home_made_for_you_title">Made for you</string>
+    <string name="home_songs_for_you_title">Songs for you</string>
 </resources>

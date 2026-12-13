@@ -18,27 +18,59 @@ pub async fn exchange(me: Device, account_secret: &str, device: &ConnectDevice, 
     let key = protocol::account_key(account_secret);
     let run = async {
         let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.map_err(|e| e.to_string())?;
-        let send = |m: Message| tungstenite::Message::text(m.encode());
-        socket.send(send(Message::Hello { device: me, protocol: protocol::VERSION })).await.map_err(|e| e.to_string())?;
+        let mine = protocol::Ephemeral::new();
+        let hello = Message::Hello { device: me.clone(), protocol: protocol::VERSION, epk: Some(mine.public.clone()) };
+        socket.send(tungstenite::Message::text(hello.encode())).await.map_err(|e| e.to_string())?;
         let mut offer = Some(library);
+        let mut link: Option<(protocol::Sealer, protocol::Opener)> = None;
+        let mut base: Option<[u8; 32]> = None;
         while let Some(frame) = socket.next().await {
             let tungstenite::Message::Text(text) = frame.map_err(|e| e.to_string())? else { continue };
-            match Message::decode(text.as_str()) {
-                Some(Message::Challenge { nonce, .. }) => {
-                    let hmac = Some(protocol::proof(&key, &nonce));
-                    socket.send(send(Message::Proof { hmac })).await.map_err(|e| e.to_string())?;
+            let message = match (Message::decode(text.as_str()), link.as_mut()) {
+                (Some(Message::Sealed { c }), Some((_, o))) => {
+                    match Message::decode(&o.open(&c).ok_or("messaggio alterato")?) {
+                        Some(m) => m,
+                        None => continue,
+                    }
                 }
-                Some(Message::PairPending { .. }) => {
+                (_, Some(_)) => return Err("messaggio non cifrato".to_string()),
+                (Some(m), None) => m,
+                (None, None) => continue,
+            };
+            match message {
+                Message::Challenge { device: host, epk, acct, .. } if base.is_none() => {
+                    if host.id != device.id {
+                        let _ = socket.close(None).await;
+                        return Err("ha risposto un altro dispositivo".to_string());
+                    }
+                    let b = epk
+                        .as_deref()
+                        .and_then(|e| mine.agree(e, &host.id, &me.id, false))
+                        .ok_or("versione di LFly Connect diversa")?;
+                    // The library only goes to a device that proves the same account on this link.
+                    if !protocol::verify_auth(&key, protocol::ROLE_HOST, &b, acct.as_deref()) {
+                        let _ = socket.close(None).await;
+                        return Err("non è dello stesso account".to_string());
+                    }
+                    base = Some(b);
+                    let proof = Message::Proof { hmac: Some(protocol::auth(&key, protocol::ROLE_CLIENT, &b)), pair: None };
+                    socket.send(tungstenite::Message::text(proof.encode())).await.map_err(|e| e.to_string())?;
+                }
+                Message::PairPending { .. } => {
                     let _ = socket.close(None).await;
                     return Err("non è dello stesso account".to_string());
                 }
-                Some(Message::Welcome { accepted: false }) => return Err("rifiutato".to_string()),
-                Some(Message::Welcome { accepted: true }) => {
+                Message::Welcome { accepted: false } => return Err("rifiutato".to_string()),
+                Message::Welcome { accepted: true } if link.is_none() => {
+                    let b = base.ok_or("collegamento non verificato")?;
+                    let (mut sealer, opener) = protocol::channel(&b, false);
                     if let Some(library) = offer.take() {
-                        socket.send(send(Message::Library { library, reply: false })).await.map_err(|e| e.to_string())?;
+                        let sealed = sealer.seal(&Message::Library { library, reply: false }.encode());
+                        socket.send(tungstenite::Message::text(sealed)).await.map_err(|e| e.to_string())?;
                     }
+                    link = Some((sealer, opener));
                 }
-                Some(Message::Library { library, reply: true }) => {
+                Message::Library { library, reply: true } if link.is_some() => {
                     let _ = socket.close(None).await;
                     return Ok(library);
                 }

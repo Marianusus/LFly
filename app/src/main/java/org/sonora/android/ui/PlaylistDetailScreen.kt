@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CallMerge
 import androidx.compose.material.icons.filled.Check
@@ -141,6 +142,8 @@ fun PlaylistDetailScreen(
     onRemoveMix: (() -> Unit)? = null,
     /** Spotify-style Mix for the listener's own playlists; null where it does not apply. */
     mixUi: PlaylistMixUiState? = null,
+    /** Sends the playlist to friends in the chat. */
+    onSendToChat: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (playlist == null) {
@@ -242,6 +245,18 @@ fun PlaylistDetailScreen(
                             containerColor = SonoraOpaqueSurfaceCard,
                             border = BorderStroke(1.dp, scheme.glassBorder),
                         ) {
+                            if (onSendToChat != null && playlist.tracks.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.playlist_send_chat), color = scheme.onBackground) },
+                                    leadingIcon = {
+                                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = scheme.onBackgroundSecondary)
+                                    },
+                                    onClick = {
+                                        topMenuExpanded = false
+                                        onSendToChat()
+                                    },
+                                )
+                            }
                             if (onAddCollectionToQueue != null) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.collection_add_to_queue), color = scheme.onBackground) },

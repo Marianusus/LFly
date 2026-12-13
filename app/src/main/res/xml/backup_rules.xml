@@ -3,5 +3,6 @@
      a key that never leaves the device) and the in-app browser's Google cookies. -->
 <full-backup-content>
     <exclude domain="sharedpref" path="lfly_credentials.xml" />
+    <exclude domain="sharedpref" path="lfly_e2e.xml" />
     <exclude domain="root" path="app_webview/" />
 </full-backup-content>

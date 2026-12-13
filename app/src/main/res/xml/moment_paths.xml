@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Where the camera saves a moment's photo before it is made small and posted. -->
+<paths>
+    <cache-path name="moments" path="moments/" />
+</paths>

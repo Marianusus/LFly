@@ -3,6 +3,7 @@
 //! Following a device means: its state is shown here as if it played here, and every transport
 //! button, queue tap and edit goes to it.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite;
 
 use crate::discovery::ConnectDevice;
-use crate::protocol::{self, Device, Message, State};
+use crate::protocol::{self, Device, Ephemeral, Message, State};
 
 /// What the remote shows.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -31,6 +32,9 @@ pub enum ControllerEvent {
     HandedTo { device_id: String },
     /// The followed device gave the music back to this computer (after a `release`).
     HandOver { transfer: crate::protocol::Transfer },
+    /// A host accepted this computer with a code: remember this secret (hex) for that host id
+    /// and give it back with [Controller::set_paired] next time.
+    Paired { host_id: String, secret: String },
 }
 
 type Listener = Arc<dyn Fn(ControllerEvent) + Send + Sync>;
@@ -52,6 +56,8 @@ struct Inner {
     following: Option<ConnectDevice>,
     last_state: Option<State>,
     received_at: i64,
+    /// Hosts that accepted this device with a code, and the secret shared with each.
+    paired: HashMap<String, [u8; 32]>,
 }
 
 enum Out {
@@ -81,6 +87,11 @@ impl Controller {
     /// The account changed: the next links present the new identity and prove the new account.
     pub fn set_identity(&self, me: Device, account_secret: Option<&str>) {
         *self.ident.write().unwrap() = (me, account_secret.map(protocol::account_key));
+    }
+
+    /// The hosts accepted before (id, secret), as remembered from [ControllerEvent::Paired].
+    pub fn set_paired(&self, paired: impl IntoIterator<Item = (String, [u8; 32])>) {
+        self.inner.lock().unwrap().paired = paired.into_iter().collect();
     }
 
     pub fn following(&self) -> Option<ConnectDevice> {
@@ -292,17 +303,27 @@ async fn run_link(ctx: &LinkContext, mut out: mpsc::UnboundedReceiver<Out>) -> L
             return LinkEnd::NotReady;
         }
     };
-    let me = ctx.ident.read().unwrap().0.clone();
-    let hello = Message::Hello { device: me, protocol: protocol::VERSION };
+    let (me, key) = ctx.ident.read().unwrap().clone();
+    let mine = Ephemeral::new();
+    let hello = Message::Hello { device: me.clone(), protocol: protocol::VERSION, epk: Some(mine.public.clone()) };
     if socket.send(tungstenite::Message::text(hello.encode())).await.is_err() {
         return LinkEnd::NotReady;
     }
     let mut ready = false;
+    let mut base: Option<[u8; 32]> = None;
+    let mut pairing = false;
+    // The id the host proved itself under (the key exchange covers it).
+    let mut host_id = String::new();
+    let mut host_proved = false;
+    let mut sealer: Option<protocol::Sealer> = None;
+    let mut opener: Option<protocol::Opener> = None;
     loop {
         tokio::select! {
             outgoing = out.recv() => match outgoing {
                 Some(Out::Send(message)) => {
-                    if socket.send(tungstenite::Message::text(message.encode())).await.is_err() {
+                    // Nothing is sent before the link is open, and then only encrypted.
+                    let Some(s) = sealer.as_mut() else { continue };
+                    if socket.send(tungstenite::Message::text(s.seal(&message.encode()))).await.is_err() {
                         break;
                     }
                 }
@@ -321,22 +342,78 @@ async fn run_link(ctx: &LinkContext, mut out: mpsc::UnboundedReceiver<Out>) -> L
                     let _ = socket.close(None).await;
                     return LinkEnd::Quiet;
                 }
-                match Message::decode(text.as_str()) {
-                    Some(Message::Challenge { nonce, .. }) => {
-                        let key = ctx.ident.read().unwrap().1;
-                        let hmac = key.map(|key| protocol::proof(&key, &nonce));
-                        let proof = Message::Proof { hmac };
+                let message = match (Message::decode(text.as_str()), opener.as_mut()) {
+                    // An open link only takes encrypted messages, in order; anything else ends it.
+                    // One that opens but is of a newer kind is skipped.
+                    (Some(Message::Sealed { c }), Some(o)) => match o.open(&c) {
+                        Some(t) => match Message::decode(&t) {
+                            Some(m) => m,
+                            None => continue,
+                        },
+                        None => break,
+                    },
+                    (_, Some(_)) => break,
+                    (Some(m), None) => m,
+                    (None, None) => continue,
+                };
+                match message {
+                    Message::Challenge { device: host, epk, acct, pair, .. } if base.is_none() && sealer.is_none() => {
+                        // The device picked, under the id it announced.
+                        if host.id != device.id {
+                            log::warn!("'{}' answered as another device: link closed", device.name);
+                            let _ = socket.close(None).await;
+                            return LinkEnd::Refused;
+                        }
+                        let Some(b) = epk.as_deref().and_then(|e| mine.agree(e, &host.id, &me.id, false)) else {
+                            log::info!("'{}' uses an older LFly Connect", device.name);
+                            let _ = socket.close(None).await;
+                            return LinkEnd::Refused;
+                        };
+                        base = Some(b);
+                        host_id = host.id.clone();
+                        let secret = ctx.inner.lock().unwrap().paired.get(&host.id).copied();
+                        // The host proved itself on this link: same account, or paired before.
+                        host_proved = key.is_some_and(|k| protocol::verify_auth(&k, protocol::ROLE_HOST, &b, acct.as_deref()))
+                            || secret.is_some_and(|k| protocol::verify_auth(&k, protocol::ROLE_HOST, &b, pair.as_deref()));
+                        let proof = Message::Proof {
+                            hmac: key.map(|k| protocol::auth(&k, protocol::ROLE_CLIENT, &b)),
+                            pair: secret.map(|k| protocol::auth(&k, protocol::ROLE_CLIENT, &b)),
+                        };
                         if socket.send(tungstenite::Message::text(proof.encode())).await.is_err() {
                             break;
                         }
                     }
-                    Some(Message::PairPending { code }) => {
-                        (ctx.listener)(ControllerEvent::Pairing { device_name: device.name.clone(), code });
+                    Message::PairPending { code } if sealer.is_none() => {
+                        let Some(b) = base else { continue };
+                        pairing = true;
+                        // Shown from this end's own key exchange, never from the wire: a device in
+                        // the middle has a different exchange with each end, so the screens differ.
+                        let mine_code = protocol::pairing_code(&b);
+                        if code != mine_code {
+                            log::warn!("Pairing code from '{}' does not match this link", device.name);
+                        }
+                        (ctx.listener)(ControllerEvent::Pairing { device_name: device.name.clone(), code: mine_code });
                     }
-                    Some(Message::Welcome { accepted }) => {
+                    Message::Welcome { accepted } if sealer.is_none() => {
                         if !accepted {
                             let _ = socket.close(None).await;
                             return LinkEnd::Refused;
+                        }
+                        let Some(b) = base else { break };
+                        // Accepted without proving itself and without the owner pairing on screen:
+                        // not the device it claims to be.
+                        if !host_proved && !pairing {
+                            log::warn!("'{}' did not prove itself: link closed", device.name);
+                            let _ = socket.close(None).await;
+                            return LinkEnd::Refused;
+                        }
+                        let (s, o) = protocol::channel(&b, false);
+                        sealer = Some(s);
+                        opener = Some(o);
+                        if pairing {
+                            let secret = protocol::pair_secret(&b);
+                            ctx.inner.lock().unwrap().paired.insert(host_id.clone(), secret);
+                            (ctx.listener)(ControllerEvent::Paired { host_id: host_id.clone(), secret: hex::encode(secret) });
                         }
                         ready = true;
                         log::info!("Now controlling '{}'", device.name);
@@ -344,8 +421,8 @@ async fn run_link(ctx: &LinkContext, mut out: mpsc::UnboundedReceiver<Out>) -> L
                         (ctx.listener)(ControllerEvent::Connecting { device_id: None });
                         (ctx.listener)(ControllerEvent::Following { device: Some(device.clone()) });
                     }
-                    Some(Message::State(state)) => on_state(ctx, state),
-                    Some(Message::Transfer(transfer)) => (ctx.listener)(ControllerEvent::HandOver { transfer }),
+                    Message::State(state) if ready => on_state(ctx, state),
+                    Message::Transfer(transfer) if ready => (ctx.listener)(ControllerEvent::HandOver { transfer }),
                     _ => {}
                 }
             }

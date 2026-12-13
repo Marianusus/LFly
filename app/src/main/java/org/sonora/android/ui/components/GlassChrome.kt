@@ -52,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -89,7 +90,14 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.sonora.android.R
 import org.sonora.android.api.Track
+import org.sonora.android.chat.ChatJamManager
 import org.sonora.android.playback.PlaybackState
+import org.sonora.android.ui.chat.MiniPlayerJamBadge
+import org.sonora.android.ui.chat.MiniPlayerJamCornerDot
+import org.sonora.android.ui.chat.MiniPlayerJamGradient
+import org.sonora.android.ui.chat.MiniPlayerJamIdlePill
+import org.sonora.android.ui.chat.MiniPlayerJamLine
+import org.sonora.android.ui.chat.MinimizedCallBottomPill
 import org.sonora.android.ui.NavItem
 import org.sonora.android.ui.NavigationTab
 import org.sonora.android.ui.navDragOffsetPx
@@ -186,6 +194,7 @@ fun LiquidGlassChrome(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        MinimizedCallBottomPill()
         AnimatedContent(
             targetState = isInline && track != null,
             transitionSpec = { fadeIn() togetherWith fadeOut() },
@@ -277,6 +286,7 @@ private fun ExpandedChrome(
     tabGroupModifier: Modifier,
     searchModifier: Modifier
 ) {
+    val jamSession by ChatJamManager.session.collectAsState()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (track != null) {
             GlassNowPlaying(
@@ -295,6 +305,12 @@ private fun ExpandedChrome(
                 onPull = onPull,
                 onPullRelease = onPullRelease,
                 fallback = fallback,
+                modifier = accessoryModifier
+            )
+        } else if (jamSession.isActive) {
+            MiniPlayerJamIdlePill(
+                session = jamSession,
+                onClick = { ChatJamManager.openSheet() },
                 modifier = accessoryModifier
             )
         }
@@ -402,6 +418,7 @@ private fun GlassNowPlaying(
 ) {
     val scheme = LocalBackgroundScheme.current
     val content = glassContentColor()
+    val jamSession by ChatJamManager.session.collectAsState()
     val progress = if (durationMs > 0L) {
         (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else {
@@ -432,6 +449,13 @@ private fun GlassNowPlaying(
                 reduceMotion = LocalMotionPreferences.current.reduceMotion
             )
             .chromeLiquidGlass(GlassPillShape, fallback)
+            .then(
+                if (jamSession.isActive) {
+                    Modifier.border(1.2.dp, MiniPlayerJamGradient, GlassPillShape)
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onOpenPlayer)
     ) {
         Column(
@@ -449,7 +473,10 @@ private fun GlassNowPlaying(
                 modifier = Modifier
                     .fillMaxWidth(progress)
                     .height(2.dp)
-                    .background(scheme.accent)
+                    .then(
+                        if (jamSession.isActive) Modifier.background(MiniPlayerJamGradient)
+                        else Modifier.background(scheme.accent)
+                    )
             )
         }
         AnimatedContent(
@@ -486,6 +513,13 @@ private fun GlassNowPlaying(
                     } else {
                         Icon(Icons.Default.MusicNote, null, tint = content.copy(alpha = 0.6f), modifier = Modifier.size(22.dp))
                     }
+                    if (jamSession.isActive) {
+                        MiniPlayerJamCornerDot(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(2.dp)
+                        )
+                    }
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
@@ -496,23 +530,40 @@ private fun GlassNowPlaying(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = currentTrack.artist,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                        color = content.copy(alpha = 0.70f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    // Active Jam or remote playback takes the subtitle line, just like Spotify Jam.
+                    val elsewhere = rememberPlayingElsewhere()
+                    when {
+                        jamSession.isActive -> MiniPlayerJamLine(
+                            session = jamSession,
+                            onClick = { ChatJamManager.openSheet() }
+                        )
+                        elsewhere != null -> PlayingOnLine(elsewhere, isPlaying)
+                        else -> Text(
+                            text = currentTrack.artist,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                            color = content.copy(alpha = 0.70f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-                IconButton(onClick = onFavoriteToggle, modifier = Modifier.size(36.dp)) {
-                    Icon(
-                        imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = stringResource(R.string.mini_player_favorite),
-                        tint = content.copy(alpha = if (isFavorite) 1f else 0.70f),
-                        modifier = Modifier
-                            .size(20.dp)
-                            .graphicsLayer { scaleX = favScale; scaleY = favScale }
+                if (jamSession.isActive) {
+                    MiniPlayerJamBadge(
+                        session = jamSession,
+                        onClick = { ChatJamManager.openSheet() },
+                        modifier = Modifier.padding(end = 2.dp)
                     )
+                } else {
+                    IconButton(onClick = onFavoriteToggle, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = stringResource(R.string.mini_player_favorite),
+                            tint = content.copy(alpha = if (isFavorite) 1f else 0.70f),
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer { scaleX = favScale; scaleY = favScale }
+                        )
+                    }
                 }
                 Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
                     if (isLoading) {
@@ -559,6 +610,7 @@ private fun GlassInlineNowPlaying(
 ) {
     val content = glassContentColor()
     val haptics = LocalHapticFeedback.current
+    val jamSession by ChatJamManager.session.collectAsState()
     Row(
         modifier = modifier
             .height(GlassBarHeight)
@@ -577,6 +629,10 @@ private fun GlassInlineNowPlaying(
                 reduceMotion = LocalMotionPreferences.current.reduceMotion
             )
             .chromeLiquidGlass(GlassPillShape, fallback)
+            .then(
+                if (jamSession.isActive) Modifier.border(1.1.dp, MiniPlayerJamGradient, GlassPillShape)
+                else Modifier
+            )
             .clickable(onClick = onOpenPlayer)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -600,14 +656,23 @@ private fun GlassInlineNowPlaying(
             }
         }
         Spacer(Modifier.width(8.dp))
-        Text(
-            text = track.title,
-            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-            color = content,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        val elsewhere = rememberPlayingElsewhere()
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                color = content,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            when {
+                jamSession.isActive -> MiniPlayerJamLine(
+                    session = jamSession,
+                    onClick = { ChatJamManager.openSheet() }
+                )
+                elsewhere != null -> PlayingOnLine(elsewhere, isPlaying, fontSize = 11.sp)
+            }
+        }
         Spacer(Modifier.width(4.dp))
         Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
             if (isLoading) {
@@ -780,14 +845,22 @@ private fun GlassTabPill(
                             animationSpec = if (motionPrefs.reduceMotion) snap() else GlassSpring,
                             label = "glassTabScale"
                         )
-                        Icon(
-                            imageVector = item.icon,
-                            contentDescription = stringResource(item.titleRes),
-                            tint = if (selected) content else content.copy(alpha = 0.65f),
-                            modifier = Modifier
-                                .size(24.dp)
-                                .graphicsLayer { scaleX = scale; scaleY = scale }
-                        )
+                        Box {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = stringResource(item.titleRes),
+                                tint = if (selected) content else content.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .graphicsLayer { scaleX = scale; scaleY = scale }
+                            )
+                            org.sonora.android.ui.chat.ChatTabBadge(
+                                tab = item.tab,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 8.dp, y = (-4).dp)
+                            )
+                        }
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = stringResource(item.titleRes),

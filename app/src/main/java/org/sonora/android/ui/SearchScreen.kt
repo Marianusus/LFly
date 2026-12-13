@@ -25,7 +25,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -76,6 +78,7 @@ import coil.compose.AsyncImage
 import org.sonora.android.R
 import org.sonora.android.api.Album
 import org.sonora.android.api.Artist
+import org.sonora.android.api.YouTubeItem
 import org.sonora.android.api.Track
 import org.sonora.android.api.YouTubeAlbum
 import org.sonora.android.api.YouTubeArtist
@@ -124,6 +127,7 @@ fun SearchScreen(
     ytArtistResults: List<YouTubeArtist> = emptyList(),
     ytAlbumResults: List<YouTubeAlbum> = emptyList(),
     ytPlaylistResults: List<YouTubePlaylist> = emptyList(),
+    searchTop: YouTubeItem? = null,
     isSearching: Boolean,
     isTyping: Boolean = false,
     suggestions: List<String> = emptyList(),
@@ -334,7 +338,7 @@ fun SearchScreen(
                         val songResults = remember(validTracks) { validTracks.filter { !it.isVideo } }
                         val videoResults = remember(validTracks) { validTracks.filter { it.isVideo } }
                         val isAllEmpty = validTracks.isEmpty() && ytArtistResults.isEmpty() &&
-                            ytAlbumResults.isEmpty() && ytPlaylistResults.isEmpty()
+                            ytAlbumResults.isEmpty() && ytPlaylistResults.isEmpty() && searchTop == null
 
                         if (isAllEmpty) {
                             SearchEmptyPlaceholder(
@@ -350,6 +354,7 @@ fun SearchScreen(
                                         ytArtists = ytArtistResults,
                                         ytAlbums = ytAlbumResults,
                                         ytPlaylists = ytPlaylistResults,
+                                        top = searchTop,
                                         playbackState = playbackState,
                                         isFavorite = isFavorite,
                                         isDisliked = isDisliked,
@@ -478,7 +483,7 @@ fun SearchScreen(
                                             item(span = { GridItemSpan(maxLineSpan) }) {
                                                 SectionHeader(title = stringResource(R.string.search_category_albums))
                                             }
-                                            items(ytAlbumResults, key = { it.detailId ?: it.title }) { album ->
+                                            gridItemsIndexed(ytAlbumResults, key = { idx, album -> "${album.detailId ?: album.title}#$idx" }) { _, album ->
                                                 YouTubeAlbumCard(
                                                     album = album,
                                                     onClick = { onYouTubeAlbumClick(album) },
@@ -502,7 +507,7 @@ fun SearchScreen(
                                             verticalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
                                             item { SectionHeader(title = stringResource(R.string.search_category_playlists)) }
-                                            items(ytPlaylistResults, key = { it.detailId ?: it.title }) { playlist ->
+                                            itemsIndexed(ytPlaylistResults, key = { idx, playlist -> "${playlist.detailId ?: playlist.title}#$idx" }) { _, playlist ->
                                                 YouTubePlaylistRow(
                                                     playlist = playlist,
                                                     onClick = { onYouTubePlaylistClick(playlist) }
@@ -1024,6 +1029,7 @@ private fun SearchAllContent(
     ytArtists: List<YouTubeArtist>,
     ytAlbums: List<YouTubeAlbum>,
     ytPlaylists: List<YouTubePlaylist>,
+    top: YouTubeItem?,
     playbackState: PlaybackState,
     isFavorite: (String) -> Boolean,
     isDisliked: (String) -> Boolean,
@@ -1044,8 +1050,27 @@ private fun SearchAllContent(
         contentPadding = PaddingValues(top = 8.dp, bottom = LocalBottomChromeInset.current + 8.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // 1. Top Result
-        val topTrack = tracks.firstOrNull()
+        // 1. Top Result: YouTube Music's own card, an artist/album/playlist or the first song.
+        if (top != null) {
+            item {
+                Column {
+                    SectionHeader(title = stringResource(R.string.search_top_result_header))
+                    TopEntityCard(
+                        top = top,
+                        onClick = {
+                            when (top) {
+                                is YouTubeItem.ArtistItem -> onYouTubeArtistClick(top.artist)
+                                is YouTubeItem.AlbumItem -> onYouTubeAlbumClick(top.album)
+                                is YouTubeItem.PlaylistItem -> onYouTubePlaylistClick(top.playlist)
+                                is YouTubeItem.Song -> onTrackClick(top.track)
+                            }
+                        },
+                        modifier = Modifier.padding(horizontal = Spacing.gutter)
+                    )
+                }
+            }
+        }
+        val topTrack = if (top == null) tracks.firstOrNull() else null
         if (topTrack != null) {
             item {
                 Column {
@@ -1126,7 +1151,7 @@ private fun SearchAllContent(
                         contentPadding = PaddingValues(horizontal = Spacing.gutter),
                         horizontalArrangement = Arrangement.spacedBy(Spacing.md)
                     ) {
-                        items(ytAlbums, key = { it.detailId ?: it.title }) { album ->
+                        itemsIndexed(ytAlbums, key = { idx, album -> "${album.detailId ?: album.title}#$idx" }) { _, album ->
                             YouTubeAlbumCard(
                                 album = album,
                                 onClick = { onYouTubeAlbumClick(album) },
@@ -1148,7 +1173,7 @@ private fun SearchAllContent(
                         contentPadding = PaddingValues(horizontal = Spacing.gutter),
                         horizontalArrangement = Arrangement.spacedBy(Spacing.md)
                     ) {
-                        items(ytPlaylists, key = { it.detailId ?: it.title }) { playlist ->
+                        itemsIndexed(ytPlaylists, key = { idx, playlist -> "${playlist.detailId ?: playlist.title}#$idx" }) { _, playlist ->
                             YouTubePlaylistCard(
                                 playlist = playlist,
                                 onClick = { onYouTubePlaylistClick(playlist) },
@@ -1429,6 +1454,101 @@ private fun YouTubePlaylistRow(
             }
             YouTubeBadge()
             Spacer(modifier = Modifier.width(Spacing.sm))
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = SonoraTextTertiary
+            )
+        }
+    }
+}
+
+/** The top result when YouTube Music puts an artist, an album or a playlist there. */
+@Composable
+private fun TopEntityCard(top: YouTubeItem, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val (title, image, kind) = when (top) {
+        is YouTubeItem.ArtistItem -> Triple(top.artist.name, top.artist.thumbnailUrl, stringResource(R.string.search_top_kind_artist))
+        is YouTubeItem.AlbumItem -> Triple(
+            top.album.title,
+            top.album.thumbnailUrl,
+            listOfNotNull(stringResource(R.string.search_top_kind_album), top.album.artist).joinToString(" • ")
+        )
+        is YouTubeItem.PlaylistItem -> Triple(
+            top.playlist.title,
+            top.playlist.thumbnailUrl,
+            listOfNotNull(stringResource(R.string.search_top_kind_playlist), top.playlist.author).joinToString(" • ")
+        )
+        is YouTubeItem.Song -> Triple(top.track.title, top.track.artworkUrl, top.track.artist)
+    }
+    val round = top is YouTubeItem.ArtistItem
+    val scheme = LocalBackgroundScheme.current
+    GlassCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .pressScale()
+            .clip(RoundedCornerShape(Radius.Medium))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(Radius.Medium)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(Spacing.md),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(76.dp)
+                    .clip(if (round) CircleShape else RoundedCornerShape(Radius.Small))
+                    .background(SonoraSurfaceHighlight),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!image.isNullOrBlank()) {
+                    AsyncImage(
+                        model = image,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (round) Icons.Default.Person else Icons.Default.Album,
+                        contentDescription = null,
+                        tint = SonoraTextTertiary,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(Spacing.md))
+            Column(modifier = Modifier.weight(1f)) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(scheme.accent.copy(alpha = 0.15f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.search_top_result_badge),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
+                        color = scheme.accent
+                    )
+                }
+                Spacer(modifier = Modifier.height(Spacing.xs))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = SonoraTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = kind,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SonoraTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Icon(
                 imageVector = Icons.Default.ChevronRight,
                 contentDescription = null,

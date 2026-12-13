@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -43,6 +44,7 @@ import org.sonora.android.R
 import org.sonora.android.api.DeezerClient
 import org.sonora.android.api.ArtistCredits
 import org.sonora.android.api.AudioQuality
+import org.sonora.android.api.HttpClientProvider
 import org.sonora.android.api.PlaybackSource
 import org.sonora.android.api.StreamResolver
 import org.sonora.android.api.StreamSource
@@ -52,6 +54,7 @@ import org.sonora.android.data.MusicRepository
 import org.sonora.android.data.NetworkMonitor
 import org.sonora.android.party.SyncEngine
 import org.sonora.android.playback.automix.AutomixAnalyzer
+import org.sonora.android.playback.automix.BeatGrid
 import org.sonora.android.playback.dj.DjSession
 import org.sonora.android.playback.automix.AutomixPlanner
 import org.sonora.android.playback.automix.MixAnalysis
@@ -94,10 +97,13 @@ class PlaybackManager private constructor(private val context: Context) {
 
     companion object {
         private const val TAG = "PlaybackManager"
+        /** How long a Monochrome stream may sit buffering mid-play before YouTube Music takes over. */
+        private const val STALL_FALLBACK_MS = 6_000L
         private const val MAX_RETRY_COUNT = 2
         // How many consecutive track failures to ride through (by skipping to the next
         // track) before giving up and stopping playback.
         private const val MAX_TRACK_SKIP = 3
+        private const val ARTWORK_CACHE_MAX_BYTES = 12 * 1024 * 1024
 
         @Volatile
         private var instance: PlaybackManager? = null
@@ -144,6 +150,19 @@ class PlaybackManager private constructor(private val context: Context) {
          */
         internal fun isLocalStreamUrl(url: String?): Boolean =
             url != null && (url.startsWith("/") || url.startsWith("file://"))
+
+        /**
+         * A local path whose file is gone (deleted downloads, cleaned storage): playing it only
+         * fails with FILE_NOT_FOUND, so the song has to be streamed instead.
+         */
+        internal fun isMissingLocalFile(url: String?): Boolean {
+            if (url == null || !isLocalStreamUrl(url)) return false
+            val path = if (url.startsWith("file://")) {
+                runCatching { java.net.URI(url).path }.getOrNull() ?: url.removePrefix("file://")
+            } else url
+            val file = File(path)
+            return !(file.exists() && file.length() > 0L)
+        }
 
         /** Offline the local copy keeps playing: a pinned source must never silence a download. */
         internal fun shouldStreamPinnedSource(
@@ -231,8 +250,36 @@ class PlaybackManager private constructor(private val context: Context) {
     private val activePrefetchJobs = ConcurrentHashMap<String, Job>()
     private val prefetchedTrackIds = ConcurrentHashMap.newKeySet<String>()
 
-    // Memory cache for prefetched album artwork bytes
-    private val artworkMemoryCache = ConcurrentHashMap<String, ByteArray>()
+    // Memory cache for prefetched album artwork bytes (bounded to 12 MB LRU)
+    private val artworkMemoryCache = object : LinkedHashMap<String, ByteArray>(32, 0.75f, true) {}
+    private var artworkMemoryCacheBytes = 0
+
+    private val artworkHttpClient: OkHttpClient by lazy {
+        HttpClientProvider.okHttpClient.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun getCachedArtwork(trackId: String): ByteArray? = synchronized(artworkMemoryCache) {
+        artworkMemoryCache[trackId]
+    }
+
+    private fun putCachedArtwork(trackId: String, bytes: ByteArray) {
+        if (bytes.size > ARTWORK_CACHE_MAX_BYTES) return
+        synchronized(artworkMemoryCache) {
+            artworkMemoryCache.put(trackId, bytes)?.let { old ->
+                artworkMemoryCacheBytes -= old.size
+            }
+            artworkMemoryCacheBytes += bytes.size
+            val iter = artworkMemoryCache.entries.iterator()
+            while (artworkMemoryCacheBytes > ARTWORK_CACHE_MAX_BYTES && iter.hasNext()) {
+                val eldest = iter.next()
+                artworkMemoryCacheBytes -= eldest.value.size
+                iter.remove()
+            }
+        }
+    }
 
     // Guard to prevent concurrent autoplay recommendation queries
     private var isFetchingAutoplay = false
@@ -366,6 +413,24 @@ class PlaybackManager private constructor(private val context: Context) {
         else PlanFixes(it.bars, it.exitMs?.let { ms -> ms / 1_000.0 }, it.entryMs?.let { ms -> ms / 1_000.0 })
     }
 
+    /**
+     * The beats of the playing song's ending; of the whole song when the listener put the exit
+     * somewhere in the transition editor, which analysed it all (else the ending's, and the exit
+     * snaps to its nearest bar there).
+     */
+    private fun outgoingMixGrid(trackId: String, pair: MixTransition?): BeatGrid? =
+        pair?.exitMs?.let { automix.grid(trackId, AutomixAnalyzer.Part.FULL) } ?: automix.grid(trackId, AutomixAnalyzer.Part.TAIL)
+
+    /** The beats of the next song's start; of the whole song when the listener chose where it enters. */
+    private fun incomingMixGrid(trackId: String, pair: MixTransition?): BeatGrid? =
+        pair?.entryMs?.let { automix.grid(trackId, AutomixAnalyzer.Part.FULL) } ?: automix.grid(trackId, AutomixAnalyzer.Part.HEAD)
+
+    private fun outgoingMixEnergy(trackId: String, pair: MixTransition?): EnergyProfile? =
+        pair?.exitMs?.let { automix.energy(trackId, AutomixAnalyzer.Part.FULL) } ?: automix.energy(trackId, AutomixAnalyzer.Part.TAIL)
+
+    private fun incomingMixEnergy(trackId: String, pair: MixTransition?): EnergyProfile? =
+        pair?.entryMs?.let { automix.energy(trackId, AutomixAnalyzer.Part.FULL) } ?: automix.energy(trackId, AutomixAnalyzer.Part.HEAD)
+
     /** Where the coming transition will sit: the Automix plan once both edges are analysed, else the fade. */
     private fun updateMixPoint(durationMs: Long) {
         val current = _playbackState.value.currentTrack
@@ -377,13 +442,13 @@ class PlaybackManager private constructor(private val context: Context) {
         val automixOn = automixActive(pair)
         if (automixOn && pair?.beatmatch != false) {
             val next = peekNextTrack()
-            val outgoing = automix.grid(current.id, AutomixAnalyzer.Part.TAIL)
-            val incoming = next?.let { automix.grid(it.id, AutomixAnalyzer.Part.HEAD) }
+            val outgoing = outgoingMixGrid(current.id, pair)
+            val incoming = next?.let { incomingMixGrid(it.id, pair) }
             if (next != null && outgoing != null && incoming != null) {
                 val plan = AutomixPlanner.plan(
                     outgoing, durationMs, incoming,
-                    automix.energy(current.id, AutomixAnalyzer.Part.TAIL),
-                    automix.energy(next.id, AutomixAnalyzer.Part.HEAD),
+                    outgoingMixEnergy(current.id, pair),
+                    incomingMixEnergy(next.id, pair),
                     fixesOf(pair)
                 )
                 if (plan != null) {
@@ -506,10 +571,10 @@ class PlaybackManager private constructor(private val context: Context) {
     private fun tryAutomix(p: ExoPlayer, positionMs: Long, durationMs: Long, request: Long, pair: MixTransition?): Boolean {
         val current = _playbackState.value.currentTrack ?: return false
         val next = peekNextTrack() ?: return false
-        val outgoing = automix.grid(current.id, AutomixAnalyzer.Part.TAIL) ?: return false
-        val incoming = automix.grid(next.id, AutomixAnalyzer.Part.HEAD) ?: return false
-        val outgoingEnergy = automix.energy(current.id, AutomixAnalyzer.Part.TAIL)
-        val incomingEnergy = automix.energy(next.id, AutomixAnalyzer.Part.HEAD)
+        val outgoing = outgoingMixGrid(current.id, pair) ?: return false
+        val incoming = incomingMixGrid(next.id, pair) ?: return false
+        val outgoingEnergy = outgoingMixEnergy(current.id, pair)
+        val incomingEnergy = incomingMixEnergy(next.id, pair)
         val plan = AutomixPlanner.plan(outgoing, durationMs, incoming, outgoingEnergy, incomingEnergy, fixesOf(pair))
             ?: return false
         // When the incoming song starts past its first moments, hand off a little early so the bars
@@ -582,14 +647,18 @@ class PlaybackManager private constructor(private val context: Context) {
      * Analyses one end of [track] for a mixed playlist, finding its stream first. Null when the song
      * cannot be read (no stream, too short for its ending to be told apart).
      */
-    internal suspend fun analyzeForMix(track: Track, part: AutomixAnalyzer.Part): MixAnalysis? {
+    internal suspend fun analyzeForMix(
+        track: Track,
+        part: AutomixAnalyzer.Part,
+        onWaveform: ((org.sonora.android.playback.automix.Waveform) -> Unit)? = null,
+    ): MixAnalysis? {
         automix.analysis(track.id, part)?.let { return it }
         if (part == AutomixAnalyzer.Part.TAIL && track.durationMs < AutomixPlanner.MIN_SONG_MS) return null
         val source = mixSourceFor(track) ?: run {
             automix.markUnavailable(track.id, part)
             return null
         }
-        return automix.analyze(track.id, source, part, track.durationMs)
+        return automix.analyze(track.id, source, part, track.durationMs, onWaveform)
     }
 
     /** True when this end of the song could not be read lately, so it is not worth trying again yet. */
@@ -757,6 +826,9 @@ class PlaybackManager private constructor(private val context: Context) {
 
         /** Where the speaker's playhead is now. */
         fun positionMs(): Long
+
+        /** Called when the phone's queue, shuffle, or repeat mode changed while casting. */
+        fun onQueueChanged() = Unit
     }
 
     /** While set, the local player stays paused and every song goes to this speaker instead. */
@@ -765,11 +837,27 @@ class PlaybackManager private constructor(private val context: Context) {
         private set
 
     /** Moves the sound to [speaker]: the local player pauses and stays silent until it is detached. */
+    /** Callback invoked on the main thread when an external speaker (Cast / watch) updates state or position. */
+    @Volatile
+    var externalStateObserver: ((forcePosition: Boolean) -> Unit)? = null
+
     fun attachExternalSpeaker(speaker: ExternalSpeaker) {
         externalSpeaker = speaker
         crossfade.cancel()
         player?.pause()
         stopPositionTicker()
+        notifyExternalStateObserver(forcePosition = true)
+    }
+
+    private fun notifyExternalStateObserver(forcePosition: Boolean) {
+        val observer = externalStateObserver ?: return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            observer(forcePosition)
+        } else {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                externalStateObserver?.invoke(forcePosition)
+            }
+        }
     }
 
     /**
@@ -780,9 +868,15 @@ class PlaybackManager private constructor(private val context: Context) {
     fun detachExternalSpeaker(speaker: ExternalSpeaker, positionMs: Long?, play: Boolean) {
         if (externalSpeaker !== speaker) return
         externalSpeaker = null
-        if (positionMs == null) return
+        if (positionMs == null) {
+            notifyExternalStateObserver(forcePosition = true)
+            return
+        }
         val state = _playbackState.value
-        val track = state.currentTrack ?: return
+        val track = state.currentTrack ?: run {
+            notifyExternalStateObserver(forcePosition = true)
+            return
+        }
         val position = positionMs.coerceAtLeast(0L)
         _playbackState.update { it.copy(positionMs = position, isPlaying = false, isBuffering = false, isLoading = false) }
         val p = player
@@ -800,6 +894,7 @@ class PlaybackManager private constructor(private val context: Context) {
                 if (state.currentIndex in state.queue.indices) playFromQueueIndex(state.currentIndex, position) else playTrack(track)
             }
         }
+        notifyExternalStateObserver(forcePosition = true)
     }
 
     /** The play request that loads its song paused: the music came back from the watch, paused. */
@@ -807,16 +902,199 @@ class PlaybackManager private constructor(private val context: Context) {
     private var startPausedRequest = -1L
 
     /** What the speaker reports, shown as if it played here (the local player stays paused). */
-    fun showExternalState(playing: Boolean, buffering: Boolean, positionMs: Long) {
+    fun showExternalState(
+        playing: Boolean,
+        buffering: Boolean,
+        positionMs: Long,
+        durationMs: Long = 0L,
+        forcePosition: Boolean = false
+    ) {
         if (externalSpeaker == null) return
+        val pos = positionMs.coerceAtLeast(0L)
         _playbackState.update {
-            it.copy(isPlaying = playing, isBuffering = buffering, isLoading = false, positionMs = positionMs.coerceAtLeast(0L))
+            val dur = when {
+                durationMs > 0L -> durationMs
+                it.currentTrack != null && it.currentTrack.durationMs > 0L -> it.currentTrack.durationMs
+                else -> it.durationMs
+            }
+            it.copy(
+                isPlaying = playing,
+                isBuffering = buffering,
+                isLoading = false,
+                positionMs = pos,
+                durationMs = dur,
+            )
         }
+        notifyExternalStateObserver(forcePosition)
     }
 
     /** The speaker played the song to its end: move on as if it had ended here. */
     fun onExternalTrackEnded() {
         if (externalSpeaker != null) handleTrackEnded()
+    }
+
+    /**
+     * Next distinct track in queue order for an external speaker's mini-queue (e.g. Chromecast),
+     * so voice commands ("Hey Google, next") work even when RepeatMode.ONE is active.
+     */
+    fun peekNextTrackForExternal(): Track? {
+        val state = _playbackState.value
+        val queue = state.queue
+        if (queue.isEmpty() || state.currentIndex !in queue.indices) return null
+        val index = nextIndexForExternal(state)
+        return queue.getOrNull(index)
+    }
+
+    /**
+     * Previous distinct track in queue order for an external speaker's mini-queue, so voice
+     * commands ("Hey Google, previous") work directly on the Cast speaker.
+     */
+    fun peekPreviousTrackForExternal(): Track? {
+        val state = _playbackState.value
+        val queue = state.queue
+        if (queue.isEmpty() || state.currentIndex !in queue.indices) return null
+        val index = previousIndexForExternal(state)
+        return queue.getOrNull(index)
+    }
+
+    private fun nextIndexForExternal(state: PlaybackState): Int {
+        val queue = state.queue
+        if (queue.isEmpty() || state.currentIndex !in queue.indices) return -1
+        if (state.isShuffle && shuffledIndices.isNotEmpty()) {
+            var p = (shufflePointer + 1) % shuffledIndices.size
+            repeat(shuffledIndices.size) {
+                val idx = shuffledIndices[p]
+                val t = queue.getOrNull(idx)
+                if (idx != state.currentIndex && t != null && !musicRepository.isDisliked(t.id)) {
+                    return idx
+                }
+                p = (p + 1) % shuffledIndices.size
+            }
+            return -1
+        }
+        var idx = state.currentIndex + 1
+        while (idx < queue.size && musicRepository.isDisliked(queue[idx].id)) idx++
+        if (idx in queue.indices) return idx
+        if (state.repeatMode == RepeatMode.ALL && queue.size > 1) {
+            var wrap = 0
+            while (wrap < state.currentIndex && musicRepository.isDisliked(queue[wrap].id)) wrap++
+            if (wrap != state.currentIndex && wrap in queue.indices) return wrap
+        }
+        return -1
+    }
+
+    private fun previousIndexForExternal(state: PlaybackState): Int {
+        val queue = state.queue
+        if (queue.isEmpty() || state.currentIndex !in queue.indices) return -1
+        if (state.isShuffle && shuffledIndices.isNotEmpty()) {
+            val prevPtr = if (shufflePointer - 1 < 0) shuffledIndices.size - 1 else shufflePointer - 1
+            return shuffledIndices.getOrNull(prevPtr)?.takeIf { it != state.currentIndex } ?: -1
+        }
+        if (state.currentIndex > 0) {
+            var idx = state.currentIndex - 1
+            while (idx >= 0 && musicRepository.isDisliked(queue[idx].id)) idx--
+            if (idx >= 0) return idx
+        }
+        if (state.repeatMode == RepeatMode.ALL && queue.size > 1) {
+            var idx = queue.lastIndex
+            while (idx > state.currentIndex && musicRepository.isDisliked(queue[idx].id)) idx--
+            if (idx != state.currentIndex && idx in queue.indices) return idx
+        }
+        return -1
+    }
+
+    /**
+     * Adopts a track change initiated directly by the external speaker (e.g. "Hey Google, next/previous"
+     * on a Cast speaker or natural queue advance), updating queue position, UI, history and the
+     * paused local player's notification metadata without sending a redundant `load()` back to Cast.
+     */
+    fun adoptExternalTrackChange(track: Track, direction: Int) {
+        if (externalSpeaker == null) return
+        val state = _playbackState.value
+        val queue = state.queue
+        if (direction > 0) {
+            state.currentTrack?.let { finished ->
+                val playedMs = if (state.positionMs > 0L) state.positionMs else state.durationMs
+                musicRepository.recordCompletion(finished, playedMs)
+            }
+        }
+        val expectedIndex = if (direction >= 0) nextIndexForExternal(state) else previousIndexForExternal(state)
+        val targetIndex = when {
+            expectedIndex in queue.indices && queue[expectedIndex].id == track.id -> expectedIndex
+            else -> queue.indexOfFirst { it.id == track.id }
+        }
+        if (targetIndex !in queue.indices) return
+
+        val targetTrack = queue[targetIndex]
+        if (state.isShuffle && shuffledIndices.isNotEmpty()) {
+            val ptr = shuffledIndices.indexOf(targetIndex)
+            if (ptr >= 0) shufflePointer = ptr
+        }
+
+        // Supersede any in-flight phone-side resolution so it cannot overwrite what the speaker now plays.
+        playRequestCounter.incrementAndGet()
+
+        _playbackState.update {
+            it.copy(
+                currentTrack = targetTrack,
+                currentIndex = targetIndex,
+                positionMs = 0L,
+                durationMs = targetTrack.durationMs,
+                isPlaying = true,
+                isBuffering = true,
+                isLoading = false,
+                error = null,
+                streamProvider = targetTrack.provider ?: it.streamProvider
+            )
+        }
+        musicRepository.addToHistory(targetTrack)
+        updateLocalNotificationMediaItem(targetTrack)
+        notifyExternalStateObserver(forcePosition = true)
+        prefetchNextTrack()
+        checkAndTriggerAutoplayIfNeeded()
+    }
+
+    private fun updateLocalNotificationMediaItem(track: Track) {
+        val p = player ?: return
+        val cachedArtwork = getCachedArtwork(track.id)
+        fun buildItem(artwork: ByteArray?): MediaItem {
+            val meta = MediaMetadata.Builder()
+                .setTitle(track.title)
+                .setArtist(track.artist)
+                .setAlbumTitle(track.album)
+                .setDisplayTitle(track.title)
+                .setSubtitle(track.artist)
+                .setIsPlayable(true)
+            track.coverUrl?.let { meta.setArtworkUri(Uri.parse(it)) }
+            if (artwork != null) {
+                meta.setArtworkData(artwork, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            }
+            val uri = track.streamUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                if (url.startsWith("/")) Uri.fromFile(File(url)) else Uri.parse(url)
+            } ?: Uri.parse("https://lfly.invalid/${Uri.encode(track.id)}")
+            return MediaItem.Builder()
+                .setMediaId(track.id)
+                .setUri(uri)
+                .setMediaMetadata(meta.build())
+                .build()
+        }
+        p.setMediaItem(buildItem(cachedArtwork))
+        if (cachedArtwork == null) {
+            val localCoverPath = DownloadManager.localCoverPathFor(track.id)
+            managerScope.launch(Dispatchers.IO) {
+                val bytes = localCoverPath?.let { runCatching { File(it).readBytes() }.getOrNull() }
+                    ?: fetchArtworkBytes(track.coverUrl)
+                if (bytes != null) {
+                    putCachedArtwork(track.id, bytes)
+                    withContext(Dispatchers.Main) {
+                        if (externalSpeaker != null && _playbackState.value.currentTrack?.id == track.id) {
+                            player?.setMediaItem(buildItem(bytes))
+                            notifyExternalStateObserver(forcePosition = false)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // ==========================================
@@ -977,6 +1255,28 @@ class PlaybackManager private constructor(private val context: Context) {
     fun livePositionMs(): Long =
         externalSpeaker?.positionMs() ?: player?.currentPosition ?: _playbackState.value.positionMs
 
+    /**
+     * While a Chat Voice Call is active, disables ExoPlayer's exclusive audio focus so music
+     * (e.g. a synchronized Jam) keeps playing underneath the call, gently ducked to [musicVolume].
+     */
+    fun setCallAudioMixMode(active: Boolean, musicVolume: Float = 0.55f) {
+        val exo = player as? ExoPlayer ?: return
+        val attrs = androidx.media3.common.AudioAttributes.Builder()
+            .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+            .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        runCatching {
+            exo.setAudioAttributes(attrs, /* handleAudioFocus = */ !active)
+            exo.volume = if (active) musicVolume.coerceIn(0f, 1f) else 1f
+        }
+    }
+
+    /** Adjusts background music volume relative to voice while on a Chat Voice Call. */
+    fun setCallMusicVolume(volume: Float) {
+        val exo = player as? ExoPlayer ?: return
+        runCatching { exo.volume = volume.coerceIn(0f, 1f) }
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (externalSpeaker != null) {
@@ -993,8 +1293,10 @@ class PlaybackManager private constructor(private val context: Context) {
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
                     _playbackState.update { it.copy(isBuffering = true) }
+                    armStallWatchdog()
                 }
                 Player.STATE_READY -> {
+                    stallWatchdog?.cancel()
                     val p = player
                     val duration = if (p != null && p.duration > 0) p.duration else _playbackState.value.currentTrack?.durationMs ?: 0L
                     _playbackState.update {
@@ -1010,9 +1312,11 @@ class PlaybackManager private constructor(private val context: Context) {
                     checkAndTriggerAutoplayIfNeeded()
                 }
                 Player.STATE_ENDED -> {
+                    stallWatchdog?.cancel()
                     handleTrackEnded()
                 }
                 Player.STATE_IDLE -> {
+                    stallWatchdog?.cancel()
                     _playbackState.update { it.copy(isLoading = false, isBuffering = false) }
                 }
             }
@@ -1020,7 +1324,10 @@ class PlaybackManager private constructor(private val context: Context) {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             // Any pause (button, call, unplugged headphones, sleep) also silences a fading tail.
-            if (!playWhenReady) cancelCrossfade()
+            if (!playWhenReady) {
+                cancelCrossfade()
+                stallWatchdog?.cancel()
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -1164,11 +1471,7 @@ class PlaybackManager private constructor(private val context: Context) {
             val request = Request.Builder()
                 .url(url)
                 .build()
-            val client = OkHttpClient.Builder()
-                .connectTimeout(4, TimeUnit.SECONDS)
-                .readTimeout(4, TimeUnit.SECONDS)
-                .build()
-            client.newCall(request).execute().use { response ->
+            artworkHttpClient.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
                     response.body?.bytes()
                 } else null
@@ -1503,14 +1806,19 @@ class PlaybackManager private constructor(private val context: Context) {
     fun addToQueue(track: Track) {
         if (connectEditHandler?.invoke(RemoteEdit.Add(listOf(sanitizeTrack(track)))) == true) return
         val sanitized = sanitizeTrack(track)
-        val wasEmpty = _playbackState.value.queue.isEmpty() || _playbackState.value.currentTrack == null
-        // Append to the END of the user queue, i.e. just before any autoplay/radio tracks.
-        val insertAt = _playbackState.value.userQueueSize
-            .coerceIn(0, _playbackState.value.queue.size)
+        var wasEmpty = false
+        var insertAt = 0
         _playbackState.update { state ->
+            wasEmpty = state.queue.isEmpty() || state.currentTrack == null
+            // Append to the END of the user queue, i.e. just before any autoplay/radio tracks.
+            insertAt = state.userQueueSize.coerceIn(0, state.queue.size)
             val updated = state.queue.toMutableList()
             updated.add(insertAt, sanitized)
-            val newCurrentIndex = if (state.currentIndex == -1 && wasEmpty) 0 else state.currentIndex
+            val newCurrentIndex = when {
+                state.currentIndex == -1 && wasEmpty -> 0
+                !wasEmpty && state.currentIndex >= insertAt -> state.currentIndex + 1
+                else -> state.currentIndex
+            }
             val newCurrentTrack = if (state.currentTrack == null && wasEmpty) sanitized else state.currentTrack
             state.copy(
                 queue = updated,
@@ -1557,13 +1865,18 @@ class PlaybackManager private constructor(private val context: Context) {
         if (tracks.isEmpty()) return
         if (connectEditHandler?.invoke(RemoteEdit.Add(tracks.map { sanitizeTrack(it) })) == true) return
         val sanitized = tracks.map { sanitizeTrack(it) }
-        val wasEmpty = _playbackState.value.queue.isEmpty() || _playbackState.value.currentTrack == null
-        val insertAt = _playbackState.value.userQueueSize
-            .coerceIn(0, _playbackState.value.queue.size)
+        var wasEmpty = false
+        var insertAt = 0
         _playbackState.update { state ->
+            wasEmpty = state.queue.isEmpty() || state.currentTrack == null
+            insertAt = state.userQueueSize.coerceIn(0, state.queue.size)
             val updated = state.queue.toMutableList()
             updated.addAll(insertAt, sanitized)
-            val newCurrentIndex = if (state.currentIndex == -1 && wasEmpty) 0 else state.currentIndex
+            val newCurrentIndex = when {
+                state.currentIndex == -1 && wasEmpty -> 0
+                !wasEmpty && state.currentIndex >= insertAt -> state.currentIndex + sanitized.size
+                else -> state.currentIndex
+            }
             val newCurrentTrack = if (state.currentTrack == null && wasEmpty) sanitized.first() else state.currentTrack
             state.copy(
                 queue = updated,
@@ -1622,13 +1935,15 @@ class PlaybackManager private constructor(private val context: Context) {
             addToQueue(sanitized)
             return
         }
-        val insertAt = (state.currentIndex + 1).coerceIn(0, state.userQueueSize)
+        var insertAt = 0
         _playbackState.update { s ->
+            insertAt = (s.currentIndex + 1).coerceIn(0, s.queue.size)
             val updated = s.queue.toMutableList()
             updated.add(insertAt, sanitized)
+            val newUserQueueSize = maxOf(s.userQueueSize, s.currentIndex + 1) + 1
             s.copy(
                 queue = updated,
-                userQueueSize = s.userQueueSize + 1
+                userQueueSize = newUserQueueSize.coerceAtMost(updated.size)
             )
         }
         if (_playbackState.value.isShuffle) {
@@ -1890,7 +2205,7 @@ class PlaybackManager private constructor(private val context: Context) {
                 val localCoverPath = DownloadManager.localCoverPathFor(track.id)
 
                 // Preload album artwork bytes concurrently with stream resolution for Spotify-like rich notification
-                val cachedArtwork = artworkMemoryCache[track.id]
+                val cachedArtwork = getCachedArtwork(track.id)
                 val artworkDeferred = if (cachedArtwork != null) {
                     CompletableDeferred(cachedArtwork)
                 } else {
@@ -1900,7 +2215,7 @@ class PlaybackManager private constructor(private val context: Context) {
                         } else {
                             null
                         } ?: fetchArtworkBytes(track.coverUrl)
-                        if (bytes != null) artworkMemoryCache[track.id] = bytes
+                        if (bytes != null) putCachedArtwork(track.id, bytes)
                         bytes
                     }
                 }
@@ -1912,29 +2227,29 @@ class PlaybackManager private constructor(private val context: Context) {
                     isOnline = NetworkMonitor.isOnline.value
                 )
 
-                // 0. Check local fast-path (yt-dlp downloaded tracks on device storage)
-                val isDirectLocal = !pinnedToStream && !track.streamUrl.isNullOrBlank() && (
+                // 0. Always discover any valid local/downloaded audio copy FIRST — even when pinnedToStream
+                // is true — so a dead network or stale NET_CAPABILITY_VALIDATED never silences an offline file.
+                val localFileGone = isMissingLocalFile(track.streamUrl)
+                if (localFileGone) Log.w(TAG, "Local file for '${track.title}' is gone (${track.streamUrl}): streaming it instead")
+                val directLocalPath = if (!localFileGone && !track.streamUrl.isNullOrBlank() && (
                     track.provider.equals("Local", ignoreCase = true) ||
                     track.streamUrl.startsWith("/") ||
                     track.streamUrl.startsWith("file://") ||
                     File(track.streamUrl).exists()
-                )
+                )) track.streamUrl else null
 
                 // Exact offline download mapping (independent of fuzzy title/artist matching).
                 // When an exact download exists we skip the fuzzy scan: the download already
                 // owns the audio file and the catalog identity must not be replaced.
-                val downloadedPath = if (isDirectLocal || pinnedToStream) null else DownloadManager.localPathFor(track.id)
-                val localTrackMatch = if (!isDirectLocal && !pinnedToStream && downloadedPath == null) {
+                val downloadedPath = if (directLocalPath != null) null else DownloadManager.localPathFor(track.id)
+                val localTrackMatch = if (directLocalPath == null && downloadedPath == null) {
                     musicRepository.findLocalTrack(track.title, track.artist)
+                        ?.takeUnless { isMissingLocalFile(it.streamUrl) }
                 } else null
-                val rememberedStreamUrl = track.streamUrl.takeUnless { pinnedToStream && isLocalStreamUrl(it) }
+                val rememberedStreamUrl = track.streamUrl.takeUnless { (pinnedToStream && isLocalStreamUrl(it)) || isMissingLocalFile(it) }
 
-                val localAudioPath = when {
-                    isDirectLocal -> track.streamUrl
-                    downloadedPath != null -> downloadedPath
-                    localTrackMatch != null -> localTrackMatch.streamUrl
-                    else -> null
-                }
+                val anyLocalAudioPath = directLocalPath ?: downloadedPath ?: localTrackMatch?.streamUrl
+                val localAudioPath = if (pinnedToStream) null else anyLocalAudioPath
 
                 // 1. Resolve audio stream URL via multi-tier StreamResolver or local fast-path
                 // Never play 30s Deezer preview directly; always resolve full-length stream through StreamResolver
@@ -1942,7 +2257,7 @@ class PlaybackManager private constructor(private val context: Context) {
                         track.provider.equals("Deezer", ignoreCase = true)
                 var resolvedCoverUrl: String? = null
                 var resolvedProvider: String? = null
-                val streamUrl = if (localAudioPath != null) {
+                val resolvedOnlineUrl = if (localAudioPath != null) {
                     Log.i(TAG, "Using local fast-path for '${track.title}': $localAudioPath")
                     localAudioPath
                 } else if (!forceRefresh && !rememberedStreamUrl.isNullOrBlank() && !isDeezerPreview) {
@@ -1958,7 +2273,7 @@ class PlaybackManager private constructor(private val context: Context) {
                     // Check if queue track was updated by prefetch job
                     val currentInQueue = _playbackState.value.queue.find { it.id == track.id }
                     val currentUrl = currentInQueue?.streamUrl
-                        ?.takeUnless { pinnedToStream && isLocalStreamUrl(it) }
+                        ?.takeUnless { (pinnedToStream && isLocalStreamUrl(it)) || isMissingLocalFile(it) }
                     val isCurrPreview = isPreviewUrl(currentUrl) ||
                             currentInQueue?.provider.equals("Deezer", ignoreCase = true)
 
@@ -1970,13 +2285,29 @@ class PlaybackManager private constructor(private val context: Context) {
                         if (forceRefresh) {
                             streamResolver.invalidateCache(track.id, track.title, track.artist)
                         }
-                        withContext(Dispatchers.IO) {
-                            val resolved = streamResolver.resolveStream(track, forceSource)
-                            resolvedCoverUrl = resolved?.resolvedCoverUrl
-                            resolvedProvider = resolved?.provider
-                            resolved?.url
+                        val resolveOnline: suspend () -> String? = {
+                            withContext(Dispatchers.IO) {
+                                val resolved = streamResolver.resolveStream(track, forceSource)
+                                resolvedCoverUrl = resolved?.resolvedCoverUrl
+                                resolvedProvider = resolved?.provider
+                                resolved?.url
+                            }
+                        }
+                        // When a local offline copy already exists (pinnedToStream), bound the online
+                        // lookup so a dead/no-DNS network falls back to the local file quickly.
+                        if (anyLocalAudioPath != null) {
+                            withTimeoutOrNull(3_500L) { resolveOnline() }
+                        } else {
+                            resolveOnline()
                         }
                     }
+                }
+                val streamUrl = if ((resolvedOnlineUrl.isNullOrBlank() || isPreviewUrl(resolvedOnlineUrl)) && anyLocalAudioPath != null) {
+                    Log.w(TAG, "Online stream unavailable for '${track.title}'; falling back to local copy: $anyLocalAudioPath")
+                    resolvedProvider = null
+                    anyLocalAudioPath
+                } else {
+                    resolvedOnlineUrl
                 }
 
                 // Discard a resolution that finished after the user switched track.
@@ -2023,7 +2354,7 @@ class PlaybackManager private constructor(private val context: Context) {
                     return@launch
                 }
 
-                val isResolvedLocal = localAudioPath != null || streamUrl.startsWith("/") || streamUrl.startsWith("file://")
+                val isResolvedLocal = streamUrl == anyLocalAudioPath || streamUrl.startsWith("/") || streamUrl.startsWith("file://")
                 val localCoverUrl = localCoverPath?.let { "file://$it" }
                 // Keep the catalog identity even when a local file supplied the audio. Adopting
                 // the local track's id made the player heart check a different id from the one
@@ -2038,7 +2369,7 @@ class PlaybackManager private constructor(private val context: Context) {
                 ).let { playable ->
                     // Leaving a local copy: the track must stop presenting itself as Local.
                     val streamedProvider = resolvedProvider
-                    if (pinnedToStream && streamedProvider != null) {
+                    if (pinnedToStream && !isResolvedLocal && streamedProvider != null) {
                         playable.copy(provider = streamedProvider)
                     } else {
                         playable
@@ -2057,7 +2388,10 @@ class PlaybackManager private constructor(private val context: Context) {
                     )
                 }
 
-                var artworkBytes = runCatching { artworkDeferred.await() }.getOrNull()
+                // Never let remote artwork fetch stall local/offline playback on a dead network.
+                var artworkBytes = runCatching {
+                    withTimeoutOrNull(if (isResolvedLocal) 500L else 1_500L) { artworkDeferred.await() }
+                }.getOrNull()
                 if (artworkBytes == null && isResolvedLocal) {
                     artworkBytes = runCatching {
                         val path = if (streamUrl.startsWith("file://")) streamUrl.removePrefix("file://") else streamUrl
@@ -2110,10 +2444,12 @@ class PlaybackManager private constructor(private val context: Context) {
                 val p = player
                 val speaker = externalSpeaker
                 if (speaker != null) {
-                    // The watch is the speaker: it plays the song. The local player only takes the
-                    // item, paused, so the notification and lock screen show what plays.
+                    // The external speaker (Cast / watch) plays the song. The local player holds the
+                    // item (paused) for artwork/metadata while ExternalAwareForwardingPlayer drives
+                    // live playback state, duration and position into the MediaSession.
                     if (p != null) p.setMediaItem(mediaItem) else ensureServiceStarted()
                     speaker.load(playableTrack, startPositionMs)
+                    notifyExternalStateObserver(forcePosition = true)
                     Log.i(TAG, "Sent to the external speaker: ${playableTrack.title} (from ${startPositionMs}ms)")
                 } else if (p != null) {
                     // Replace the item WITHOUT calling stop(): stop() drops the Media3 media
@@ -2259,7 +2595,8 @@ class PlaybackManager private constructor(private val context: Context) {
                         .map { it to musicRepository.playCountOf(it.id) },
                     topPlayedArtists = musicRepository.topPlayedArtists(10),
                     dislikedTrackIds = musicRepository.dislikedTrackIds.value,
-                    dislikedArtists = musicRepository.dislikedArtists.value
+                    dislikedArtists = musicRepository.dislikedArtists.value,
+                    playStats = musicRepository.playStats.value
                 )
 
                 // The DJ keeps its own rules on what may come back (a favourite, on purpose): only what is queued is off.
@@ -2405,6 +2742,15 @@ class PlaybackManager private constructor(private val context: Context) {
     }
 
     private fun prefetchNextTrack() {
+        externalSpeaker?.let { speaker ->
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                speaker.onQueueChanged()
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    externalSpeaker?.onQueueChanged()
+                }
+            }
+        }
         val state = _playbackState.value
         val queue = state.queue
         if (queue.isEmpty() || state.currentIndex !in queue.indices) return
@@ -2470,7 +2816,7 @@ class PlaybackManager private constructor(private val context: Context) {
                         launch {
                             val bytes = fetchArtworkBytes(url)
                             if (bytes != null) {
-                                artworkMemoryCache[nextTrack.id] = bytes
+                                putCachedArtwork(nextTrack.id, bytes)
                             }
                         }
                     }
@@ -2515,6 +2861,54 @@ class PlaybackManager private constructor(private val context: Context) {
             }
             activePrefetchJobs[nextTrack.id] = job
         }
+    }
+
+    // ==========================================
+    // Stall watchdog
+    // ==========================================
+
+    private var stallWatchdog: Job? = null
+
+    /** The song already moved off Monochrome once: a second stall is left to the player. */
+    private var stallFallbackTrackId: String? = null
+
+    /**
+     * Monochrome sometimes finds a song and then sends it slower than it plays: the precached first
+     * seconds play, then the player waits for data forever without any error (seen on "DOPAMINE
+     * HIT", frozen at 0:20). When a Monochrome stream has been buffering for [STALL_FALLBACK_MS]
+     * while it should play, the same song continues from YouTube Music at the same second, and
+     * Monochrome is left out for a while.
+     */
+    private fun armStallWatchdog() {
+        stallWatchdog?.cancel()
+        val p = player ?: return
+        if (externalSpeaker != null || partyGuestMode || !p.playWhenReady) return
+        val track = _playbackState.value.currentTrack ?: return
+        if (stallFallbackTrackId == track.id) return
+        val request = playRequestCounter.get()
+        stallWatchdog = managerScope.launch {
+            delay(STALL_FALLBACK_MS)
+            val now = player ?: return@launch
+            if (now.playbackState != Player.STATE_BUFFERING || !now.playWhenReady) return@launch
+            if (request != playRequestCounter.get() || _playbackState.value.currentTrack?.id != track.id) return@launch
+            if (!streamingFromMonochrome(now) || !NetworkMonitor.isOnline.value) return@launch
+            stallFallbackTrackId = track.id
+            val at = now.currentPosition.coerceAtLeast(0L)
+            Log.w(TAG, "Monochrome stalled for ${STALL_FALLBACK_MS}ms on '${track.title}' at ${at}ms: continuing from YouTube Music")
+            streamResolver.pauseMonochrome("stream stalled on '${track.title}'")
+            executeStreamResolutionAndPlay(
+                track,
+                forceRefresh = true,
+                resumePositionMs = at,
+                forceSource = PlaybackSource.YOUTUBE_MUSIC
+            )
+        }
+    }
+
+    private fun streamingFromMonochrome(p: Player): Boolean {
+        if (_playbackState.value.streamProvider?.contains("Monochrome", ignoreCase = true) == true) return true
+        val host = runCatching { p.currentMediaItem?.localConfiguration?.uri?.host }.getOrNull() ?: return false
+        return host.contains("monochrome", ignoreCase = true)
     }
 
     private fun handlePlaybackError(error: PlaybackException) {
@@ -2573,12 +2967,8 @@ class PlaybackManager private constructor(private val context: Context) {
     }
 
     private fun applyRepeatModeToPlayer(mode: RepeatMode) {
-        val p = player ?: return
-        p.repeatMode = when (mode) {
-            RepeatMode.ONE -> Player.REPEAT_MODE_ONE
-            RepeatMode.ALL -> Player.REPEAT_MODE_ALL
-            RepeatMode.OFF -> Player.REPEAT_MODE_OFF
-        }
+        // ExoPlayer holds a single MediaItem; queue repeat and EndOfTrack sleep timer are driven by handleTrackEnded().
+        player?.repeatMode = Player.REPEAT_MODE_OFF
     }
 
     private fun rebuildShuffleList(size: Int, currentIndex: Int) {

@@ -104,4 +104,24 @@ class TasteProfileTest {
         val profile = TasteProfile.build()
         assertTrue(profile.isEmpty)
     }
+
+    @Test
+    fun startedButNeverFinishedIsASkip() {
+        val skipped = track("skip1", "Skip", "Often Skipped")
+        val loved = track("love1", "Love", "Loved Band")
+        val stats = listOf(
+            org.sonora.android.data.PlayStat(skipped, playCount = 5, completionCount = 0),
+            org.sonora.android.data.PlayStat(loved, playCount = 4, completionCount = 4)
+        )
+        val profile = TasteProfile.build(
+            history = listOf(skipped, loved),
+            topPlayedTracks = listOf(skipped to 5, loved to 4),
+            playStats = stats
+        )
+        assertTrue(skipped.id in profile.skippedTrackIds)
+        assertTrue(TasteProfile.artistKey("Often Skipped") in profile.skippedArtists)
+        assertFalse(profile.seedTracks.any { it.id == skipped.id })
+        assertEquals(1.0, profile.affinityOf("Loved Band"), 1e-9)
+        assertEquals(0.0, profile.affinityOf("Often Skipped"), 1e-9)
+    }
 }

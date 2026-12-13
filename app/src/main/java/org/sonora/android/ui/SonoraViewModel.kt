@@ -5,6 +5,15 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import java.io.File
+import org.sonora.android.api.HomeFeed
+import org.sonora.android.api.HomeMood
+import org.sonora.android.auth.GoogleAccountStore
+import org.sonora.android.auth.YouTubeAuth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -46,16 +55,19 @@ import org.sonora.android.api.YouTubePlaylistImporter
 import org.sonora.android.api.JioSaavnFallbackClient
 import org.sonora.android.api.SpotifyPlaylistImporter
 import org.sonora.android.api.LrclibClient
+import org.sonora.android.api.LyricLine
 import org.sonora.android.api.Lyrics
 import org.sonora.android.api.CountryTopTrack
 import org.sonora.android.api.EuropeChartsClient
 import org.sonora.android.api.EuropeanCountry
 import org.sonora.android.api.ProviderHealth
+import org.sonora.android.api.YouTubeItem
 import org.sonora.android.api.Track
 import org.sonora.android.api.TrackMetadata
 import org.sonora.android.api.TrackSourcePreferences
 import org.sonora.android.api.PlaybackSource
 import org.sonora.android.api.TranslationManager
+import org.sonora.android.api.TranslationStatus
 import org.sonora.android.api.YouTubeAlbum
 import org.sonora.android.api.YouTubeAlbumDetail
 import org.sonora.android.api.YouTubeArtist
@@ -77,7 +89,6 @@ import org.sonora.android.data.RankedTrack
 import org.sonora.android.data.SearchHistoryEntry
 import org.sonora.android.data.SearchHistoryStore
 import org.sonora.android.data.SearchHistoryType
-import org.sonora.android.data.normalizedMatchKey
 import org.sonora.android.data.rankPlaylists
 import org.sonora.android.data.rankTopTracks
 import org.sonora.android.playback.AudioCacheManager
@@ -135,39 +146,36 @@ enum class NavigationTab {
     HOME,
     SEARCH,
     LIBRARY,
+    CHAT,
+    /** Opened from the account button (Home, Library); no longer a tab of the bar. */
     SETTINGS,
 
     /** @deprecated retained for backward compatibility; Health is now a pushed screen under Settings. */
     DIAGNOSTICS
 }
 
-/**
- * Builds the single search list: all YouTube results first (in received order), then
- * Deezer results only as enrichment. A Deezer entry is dropped when it shares the
- * normalized title+artist of an already-present track, so a yt_ result is never removed.
- */
-internal fun mergeYouTubeFirst(ytTracks: List<Track>, deezerTracks: List<Track>): List<Track> {
-    val result = ArrayList<Track>(ytTracks.size + deezerTracks.size)
-    val seen = HashSet<String>(ytTracks.size + deezerTracks.size)
-    for (track in ytTracks) {
-        result.add(track)
-        seen.add(normalizedMatchKey(track.title, track.artist))
+private const val HOME_CACHE_FILE = "home_feed.json"
+private val HOME_CACHE_DROP = setOf(
+    "trackingParams", "clickTrackingParams", "loggingContext", "accessibilityData", "accessibility",
+    "frameworkUpdates", "responseContext", "menu", "overlay", "loggingDirectives", "serviceEndpoint"
+)
+
+/** A home page without what the parser never reads (tracking, menus), so the cache stays small. */
+internal fun compactHomePage(element: JsonElement): JsonElement = when {
+    element.isJsonObject -> JsonObject().also { out ->
+        for ((key, value) in element.asJsonObject.entrySet()) {
+            if (key !in HOME_CACHE_DROP) out.add(key, compactHomePage(value))
+        }
     }
-    for (track in deezerTracks) {
-        val key = normalizedMatchKey(track.title, track.artist)
-        if (key != "|" && !seen.add(key)) continue
-        result.add(track)
-    }
-    return result
+    element.isJsonArray -> JsonArray().also { out -> element.asJsonArray.forEach { out.add(compactHomePage(it)) } }
+    else -> element
 }
 
-/**
- * Orders search hits by popularity ("3.6B plays" / "20M views"), most streamed first. The sort is
- * stable, so ties keep the source order (YouTube's own ranking) and entries without a metric
- * (Deezer enrichment) fall to the bottom.
- */
-internal fun sortByStreams(tracks: List<Track>): List<Track> =
-    tracks.sortedByDescending { it.streams ?: -1L }
+/** Puts YouTube Music's top song first: the list's own row when it has one, else the card's. */
+internal fun songFirst(top: Track, tracks: List<Track>): List<Track> {
+    val own = tracks.firstOrNull { it.id == top.id } ?: top
+    return listOf(own) + tracks.filter { it.id != top.id }
+}
 
 /** Maps a YouTube discovery artist to the locally persisted follow entity. */
 internal fun YouTubeArtist.toFollowedArtist(nowMs: Long = 0L): FollowedArtist = FollowedArtist(
@@ -274,6 +282,8 @@ class SonoraViewModel @JvmOverloads constructor(
     val liquidGlass: StateFlow<Boolean> = musicRepository.liquidGlass
     val translateLyrics: StateFlow<Boolean> = musicRepository.translateLyrics
     val translationTargetLang: StateFlow<String> = musicRepository.translationTargetLang
+    private val _lyricsTranslationStatus = MutableStateFlow(TranslationStatus.IDLE)
+    val lyricsTranslationStatus: StateFlow<TranslationStatus> = _lyricsTranslationStatus.asStateFlow()
     val lyricsHighlightMode: StateFlow<HighlightMode> = musicRepository.lyricsHighlightMode
     val lyricsProviderMusixmatch: StateFlow<Boolean> = musicRepository.lyricsProviderMusixmatch
     val lyricsProviderLrclib: StateFlow<Boolean> = musicRepository.lyricsProviderLrclib
@@ -363,6 +373,33 @@ class SonoraViewModel @JvmOverloads constructor(
     val searchYtAlbums: StateFlow<List<YouTubeAlbum>> = _searchYtAlbums.asStateFlow()
 
     private val _searchYtPlaylists = MutableStateFlow<List<YouTubePlaylist>>(emptyList())
+    private val _homeFeed = MutableStateFlow<HomeFeed?>(null)
+    /** YouTube Music's home shelves (the listener's own when an account is linked). */
+    val homeFeed: StateFlow<HomeFeed?> = _homeFeed.asStateFlow()
+    private val _homeMoods = MutableStateFlow<List<HomeMood>>(emptyList())
+    /** The mood chips of the unfiltered home; they stay while one is selected. */
+    val homeMoods: StateFlow<List<HomeMood>> = _homeMoods.asStateFlow()
+    private val _homeMood = MutableStateFlow<HomeMood?>(null)
+    val homeMood: StateFlow<HomeMood?> = _homeMood.asStateFlow()
+    private val _isRefreshingHome = MutableStateFlow(false)
+    val isRefreshingHome: StateFlow<Boolean> = _isRefreshingHome.asStateFlow()
+    private var homeFeedJob: Job? = null
+
+    private val _tikTokLink = MutableStateFlow<String?>(null)
+    /** A TikTok link shared to LFly, waiting for the import dialog. */
+    val tikTokLink: StateFlow<String?> = _tikTokLink.asStateFlow()
+
+    fun offerTikTokImport(link: String) {
+        _tikTokLink.value = link
+    }
+
+    fun dismissTikTokImport() {
+        _tikTokLink.value = null
+    }
+
+    private val _searchTop = MutableStateFlow<YouTubeItem?>(null)
+    /** YouTube Music's top result when it is an artist, album or playlist (a song leads the list). */
+    val searchTop: StateFlow<YouTubeItem?> = _searchTop.asStateFlow()
     val searchYtPlaylists: StateFlow<List<YouTubePlaylist>> = _searchYtPlaylists.asStateFlow()
 
     private val _searchSuggestions = MutableStateFlow<List<String>>(emptyList())
@@ -431,6 +468,9 @@ class SonoraViewModel @JvmOverloads constructor(
         MutableStateFlow<Map<LyricsSource, LyricsProviderState>>(emptyMap())
     val lyricsProviderStates: StateFlow<Map<LyricsSource, LyricsProviderState>> =
         _lyricsProviderStates.asStateFlow()
+
+    private val _activeLyricsOffsetMs = MutableStateFlow(0L)
+    val activeLyricsOffsetMs: StateFlow<Long> = _activeLyricsOffsetMs.asStateFlow()
 
     // Extra provider metadata for the current track, loaded lazily and kept by id.
     private val _trackMetadata = MutableStateFlow<Map<String, TrackMetadata>>(emptyMap())
@@ -589,6 +629,14 @@ class SonoraViewModel @JvmOverloads constructor(
 
         // Current trending songs for the country selected in Settings.
         loadCountryTrending()
+
+        // YouTube Music's home: the last one at once from disk, then fresh; again on an account change.
+        viewModelScope.launch {
+            GoogleAccountStore.getInstance(getApplication()).state
+                .map { it.activeId }
+                .distinctUntilChanged()
+                .collect { loadHomeFeed(mood = null) }
+        }
 
         // Reactively (re)build home recommendations from the user's taste signals:
         // play history, followed artists, dislikes and play statistics.
@@ -763,6 +811,19 @@ class SonoraViewModel @JvmOverloads constructor(
         if (tab == NavigationTab.SETTINGS) refreshCacheSize()
     }
 
+    private var settingsReturnTab = NavigationTab.HOME
+
+    /** Settings from the account button: Back returns to the tab it was opened from. */
+    fun openSettings() {
+        val from = _currentTab.value
+        if (from != NavigationTab.SETTINGS && from != NavigationTab.DIAGNOSTICS) settingsReturnTab = from
+        selectTab(NavigationTab.SETTINGS)
+    }
+
+    fun closeSettings() {
+        selectTab(settingsReturnTab)
+    }
+
     /** Asks the Search field to take focus and open the keyboard. */
     fun requestSearchFocus() {
         _searchFocusRequests.value++
@@ -774,6 +835,19 @@ class SonoraViewModel @JvmOverloads constructor(
         navStack.add(dest)
         _currentDestination.value = dest
         loadArtistDetail(cleanId)
+    }
+
+    /** Routes an album id from a track (Deezer numeric id or YouTube browse/playlist id) to the right screen. */
+    fun openAlbum(albumId: String, albumTitle: String? = null) {
+        val clean = albumId.removePrefix("dz_").removePrefix("album_").trim()
+        if (clean.isBlank()) return
+        when {
+            clean.startsWith("MPREb_") || clean.startsWith("FEmusic_") ->
+                navigateToYouTubeAlbum(clean, albumTitle)
+            clean.startsWith("OLAK") || clean.startsWith("VL") ->
+                navigateToYouTubePlaylist(clean, albumTitle)
+            else -> navigateToAlbum(clean, albumTitle)
+        }
     }
 
     fun navigateToAlbum(albumId: String, albumTitle: String? = null) {
@@ -867,7 +941,7 @@ class SonoraViewModel @JvmOverloads constructor(
         val dest = ScreenDestination.YouTubePlaylistPage(playlistId.trim(), title)
         navStack.add(dest)
         _currentDestination.value = dest
-        loadYouTubePlaylistDetail(dest.playlistId)
+        loadYouTubePlaylistDetail(dest.playlistId, dest.title)
     }
 
     fun navigateToYouTubeArtistSongs(browseId: String, params: String?, title: String? = null) {
@@ -928,13 +1002,17 @@ class SonoraViewModel @JvmOverloads constructor(
         }
     }
 
-    fun loadYouTubePlaylistDetail(playlistId: String) {
+    fun loadYouTubePlaylistDetail(playlistId: String, fallbackTitle: String? = null) {
         val request = ++ytDetailRequest
         _selectedYtPlaylist.value = null
         viewModelScope.launch {
             _isLoadingYtDetail.value = true
             _ytDetailError.value = null
-            val result = youTubeMusicClient.getYouTubePlaylistDetail(playlistId)
+            val result = youTubeMusicClient.getYouTubePlaylistDetail(
+                playlistId = playlistId,
+                account = YouTubeAuth.active,
+                fallbackTitle = fallbackTitle
+            )
             if (request != ytDetailRequest) return@launch
             result.fold(
                 onSuccess = { _selectedYtPlaylist.value = it },
@@ -1007,7 +1085,7 @@ class SonoraViewModel @JvmOverloads constructor(
                 is ScreenDestination.AlbumDetail -> loadAlbumDetail(prev.albumId)
                 is ScreenDestination.YouTubeArtistPage -> loadYouTubeArtistDetail(prev.browseId)
                 is ScreenDestination.YouTubeAlbumPage -> loadYouTubeAlbumDetail(prev.browseId)
-                is ScreenDestination.YouTubePlaylistPage -> loadYouTubePlaylistDetail(prev.playlistId)
+                is ScreenDestination.YouTubePlaylistPage -> loadYouTubePlaylistDetail(prev.playlistId, prev.title)
                 else -> {}
             }
             return true
@@ -1343,6 +1421,77 @@ class SonoraViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Loads YouTube Music's home, filtered by [mood] when one is given. */
+    fun loadHomeFeed(mood: HomeMood? = _homeMood.value): Job {
+        homeFeedJob?.cancel()
+        _homeMood.value = mood
+        val job = viewModelScope.launch {
+            val accountId = YouTubeAuth.active?.id
+            if (mood == null && _homeFeed.value == null) {
+                readCachedHome(accountId)?.let { cached ->
+                    _homeFeed.value = cached
+                    _homeMoods.value = cached.moods
+                }
+            }
+            val locale = getApplication<Application>().resources.configuration.locales[0]
+            val country = locale.country.ifBlank { "US" }
+            val pages = youTubeMusicClient.getHomePages(mood?.params, locale.language.ifBlank { "en" }, country)
+                .getOrNull() ?: return@launch
+            val feed = withContext(Dispatchers.Default) { youTubeMusicClient.parseHomeFeed(pages) }
+            if (feed.shelves.isEmpty()) return@launch
+            _homeFeed.value = feed
+            if (mood == null) {
+                _homeMoods.value = feed.moods
+                writeCachedHome(accountId, pages)
+            }
+        }
+        homeFeedJob = job
+        return job
+    }
+
+    /** A mood chip: tapping the selected one again goes back to the whole home. */
+    fun selectHomeMood(mood: HomeMood?) {
+        loadHomeFeed(if (mood == _homeMood.value) null else mood)
+    }
+
+    /** Pull to refresh: the YouTube home, the charts and the picks. */
+    fun refreshHome() {
+        if (_isRefreshingHome.value) return
+        _isRefreshingHome.value = true
+        loadCountryTrending()
+        loadHomeRecommendations()
+        val job = loadHomeFeed()
+        viewModelScope.launch {
+            job.join()
+            _isRefreshingHome.value = false
+        }
+    }
+
+    private val homeCacheFile: File get() = File(getApplication<Application>().filesDir, HOME_CACHE_FILE)
+
+    private suspend fun readCachedHome(accountId: String?): HomeFeed? = withContext(Dispatchers.IO) {
+        runCatching {
+            val file = homeCacheFile
+            if (!file.exists()) return@runCatching null
+            val root = JsonParser.parseString(file.readText()).asJsonObject
+            val owner = root.get("account")?.takeIf { !it.isJsonNull }?.asString
+            if (owner != accountId) return@runCatching null
+            youTubeMusicClient.parseHomeFeed(root.getAsJsonArray("pages").toList())
+        }.getOrNull()
+    }
+
+    private suspend fun writeCachedHome(accountId: String?, pages: List<JsonObject>) = withContext(Dispatchers.IO) {
+        runCatching {
+            val root = JsonObject().apply {
+                addProperty("account", accountId)
+                add("pages", JsonArray().apply { pages.forEach { add(compactHomePage(it)) } })
+            }
+            val tmp = File(homeCacheFile.path + ".tmp")
+            tmp.writeText(root.toString())
+            tmp.renameTo(homeCacheFile)
+        }
+    }
+
     fun setHomeCountry(code: String) {
         val country = EuropeChartsClient.COUNTRIES.firstOrNull { it.code == code } ?: return
         if (_homeCountry.value.code == country.code) return
@@ -1359,13 +1508,21 @@ class SonoraViewModel @JvmOverloads constructor(
     fun loadCountryTrending() {
         countryTrendingJob?.cancel()
         val country = _homeCountry.value
+        val context = getApplication<Application>()
         countryTrendingJob = viewModelScope.launch {
-            _isLoadingCountryTrending.value = true
+            // The last chart first, so the section never waits on the network or goes blank.
+            if (_countryTrendingTracks.value.isEmpty()) {
+                val cached = withContext(Dispatchers.IO) { EuropeChartsCache.readCountry(context, country.code) }
+                if (cached.isNotEmpty() && _homeCountry.value.code == country.code) _countryTrendingTracks.value = cached
+            }
+            _isLoadingCountryTrending.value = _countryTrendingTracks.value.isEmpty()
             val tracks = runCatching {
                 EuropeChartsClient.fetchTopTracks(country, limit = 20)
             }.getOrDefault(emptyList())
-            if (_homeCountry.value.code == country.code) {
+            // A failed fetch keeps what is on screen.
+            if (tracks.isNotEmpty() && _homeCountry.value.code == country.code) {
                 _countryTrendingTracks.value = tracks
+                withContext(Dispatchers.IO) { EuropeChartsCache.writeCountry(context, country.code, tracks) }
             }
             _isLoadingCountryTrending.value = false
         }
@@ -1690,23 +1847,39 @@ class SonoraViewModel @JvmOverloads constructor(
         track: Track,
         forced: LyricsSource? = null,
         ignoreOffline: Boolean = false,
+        respectPerTrackOverride: Boolean = true,
     ) {
         lyricsJob?.cancel()
+        translationJob?.cancel()
+        _lyricsTranslationStatus.value = TranslationStatus.IDLE
         lyricsJob = viewModelScope.launch {
             _isLoadingLyrics.value = true
-            _activeLyricsSource.value = forced
             val canonical = DownloadManager.canonicalTrackFor(track) ?: track
+            _activeLyricsOffsetMs.value = musicRepository.lyricsOffsetFor(canonical.id)
+            val effectiveForced = forced ?: if (respectPerTrackOverride) {
+                musicRepository.lyricsSourceFor(canonical.id)
+            } else {
+                null
+            }
+            _activeLyricsSource.value = effectiveForced
+            val online = NetworkMonitor.isOnline.value
+            val enabledSources = musicRepository.lyricsSources.value
             if (!ignoreOffline && forced == null) {
                 val offline = DownloadManager.lyricsFor(canonical)
                 if (offline != null) {
-                    if (offline.lyrics != null) {
+                    val savedSource = offline.source?.let(LyricsSource::fromName)
+                    val configStale = online && offline.fetchedAt < musicRepository.lyricsConfigVersion
+                    val sourceDisabled = online && savedSource != null && savedSource !in enabledSources
+                    val overrideMismatch = online && effectiveForced != null && savedSource != effectiveForced
+                    val useSavedOffline = !online || (!configStale && !sourceDisabled && !overrideMismatch)
+                    if (offline.lyrics != null && useSavedOffline) {
                         _lyrics.value = offline.lyrics
-                        _activeLyricsSource.value = offline.source?.let(LyricsSource::fromName)
+                        _activeLyricsSource.value = savedSource
                         _isLoadingLyrics.value = false
                         translateActiveLyrics()
                         return@launch
                     }
-                    if (!NetworkMonitor.isOnline.value) {
+                    if (!online) {
                         _lyrics.value = null
                         _activeLyricsSource.value = null
                         _isLoadingLyrics.value = false
@@ -1714,8 +1887,8 @@ class SonoraViewModel @JvmOverloads constructor(
                     }
                 }
             }
-            val sources = forced?.let { setOf(it) } ?: musicRepository.lyricsSources.value
-            val order = forced?.let { listOf(it) } ?: musicRepository.lyricsSourceOrder.value
+            val sources = effectiveForced?.let { setOf(it) } ?: enabledSources
+            val order = effectiveForced?.let { listOf(it) } ?: musicRepository.lyricsSourceOrder.value
             val initialStates = sources.associateWith { LyricsProviderState.NOT_FETCHED }
             _lyricsProviderStates.value = initialStates
 
@@ -1724,13 +1897,16 @@ class SonoraViewModel @JvmOverloads constructor(
                 canonical.title,
                 canonical.artist,
             )
+            // Use the actual decoded/local audio file duration whenever available so offline downloads
+            // (e.g. Monochrome FLAC vs YouTube edit) match the exact recording timing.
+            val effectiveDurationMs = resolveEffectiveDurationMs(track, canonical)
 
             val result = runCatching {
                 LyricsRepository.lookup(
                     title = title,
                     artist = artist,
                     album = canonical.album,
-                    durationMs = canonical.durationMs,
+                    durationMs = effectiveDurationMs,
                     videoId = videoId,
                     sources = sources,
                     order = order,
@@ -1746,6 +1922,15 @@ class SonoraViewModel @JvmOverloads constructor(
             }.getOrNull()
 
             if (result == null) {
+                // If an online refresh failed while offline copy existed, fall back cleanly instead of blanking out.
+                val fallbackOffline = DownloadManager.lyricsFor(canonical)
+                if (fallbackOffline?.lyrics != null) {
+                    _lyrics.value = fallbackOffline.lyrics
+                    _activeLyricsSource.value = fallbackOffline.source?.let(LyricsSource::fromName)
+                    translateActiveLyrics()
+                    _isLoadingLyrics.value = false
+                    return@launch
+                }
                 Log.i(LYRICS_TAG, "no lyrics '${canonical.title}' - '${canonical.artist}'")
                 _lyrics.value = null
                 _activeLyricsSource.value = null
@@ -1777,11 +1962,39 @@ class SonoraViewModel @JvmOverloads constructor(
         }
     }
 
+    private suspend fun resolveEffectiveDurationMs(track: Track, canonical: Track): Long {
+        val state = playbackState.value
+        if (state.currentTrack?.id == track.id && state.durationMs > 0L) {
+            return state.durationMs
+        }
+        val localPath = DownloadManager.localPathFor(canonical.id)
+            ?: track.streamUrl?.takeIf { it.startsWith("/") || it.startsWith("file://") }
+                ?.removePrefix("file://")
+        if (!localPath.isNullOrBlank()) {
+            val measured = org.sonora.android.playback.DownloadLyricsFetcher.readLocalDurationMs(localPath)
+            if (measured > 0L) return measured
+        }
+        return canonical.durationMs.takeIf { it > 0L } ?: track.durationMs
+    }
+
     fun selectLyricsSource(source: LyricsSource?) {
         val track = playbackState.value.currentTrack ?: return
         val canonical = DownloadManager.canonicalTrackFor(track) ?: track
         musicRepository.setLyricsSourceFor(canonical.id, source)
-        fetchLyrics(track, forced = source, ignoreOffline = true)
+        fetchLyrics(track, forced = source, ignoreOffline = true, respectPerTrackOverride = source != null)
+    }
+
+    fun adjustLyricsOffset(deltaMs: Long) {
+        val track = playbackState.value.currentTrack ?: return
+        val canonical = DownloadManager.canonicalTrackFor(track) ?: track
+        val next = musicRepository.setLyricsOffsetFor(canonical.id, _activeLyricsOffsetMs.value + deltaMs)
+        _activeLyricsOffsetMs.value = next
+    }
+
+    fun resetLyricsOffset() {
+        val track = playbackState.value.currentTrack ?: return
+        val canonical = DownloadManager.canonicalTrackFor(track) ?: track
+        _activeLyricsOffsetMs.value = musicRepository.setLyricsOffsetFor(canonical.id, 0L)
     }
 
     // ---- Offline lyrics management (Settings → Testi offline) ----
@@ -1868,7 +2081,7 @@ class SonoraViewModel @JvmOverloads constructor(
             delay(250)
             if (playbackState.value.currentTrack?.id == track.id) {
                 Log.i(LYRICS_TAG, "Refreshing lyrics for '${track.title}' after source config change")
-                fetchLyrics(track, ignoreOffline = true)
+                fetchLyrics(track, ignoreOffline = true, respectPerTrackOverride = false)
             }
         }
     }
@@ -1880,23 +2093,49 @@ class SonoraViewModel @JvmOverloads constructor(
         musicRepository.setLyricsProviderLrclib(enabled)
 
     private fun translateActiveLyrics() {
-        if (!musicRepository.translateLyrics.value) return
+        if (!musicRepository.translateLyrics.value) {
+            _lyricsTranslationStatus.value = TranslationStatus.IDLE
+            return
+        }
         val base = _lyrics.value ?: return
-        if (base.lines.isEmpty()) return
+        val hasSynced = base.lines.isNotEmpty()
+        val hasPlain = !base.plainLyrics.isNullOrBlank()
+        if (!hasSynced && !hasPlain) return
         translationJob?.cancel()
         translationJob = viewModelScope.launch(Dispatchers.Default) {
+            _lyricsTranslationStatus.value = TranslationStatus.TRANSLATING
             val target = musicRepository.translationTargetLang.value
-            val originals = base.lines.map { if (it.translation != null) it.copy(translation = null) else it }
-            val translated = translationManager.translateLines(base.id, originals, target)
-            _lyrics.value = base.copy(lines = translated)
+            if (hasSynced) {
+                val originals = base.lines.map { if (it.translation != null) it.copy(translation = null) else it }
+                val outcome = translationManager.translateLinesWithStatus(base.id, originals, target)
+                if (_lyrics.value?.id == base.id) {
+                    _lyrics.value = base.copy(lines = outcome.lines)
+                    _lyricsTranslationStatus.value = outcome.status
+                }
+            } else {
+                val plainLines = base.plainLyrics!!.lines().map { LyricLine(timeMs = 0L, text = it) }
+                val outcome = translationManager.translateLinesWithStatus("${base.id}|plain", plainLines, target)
+                if (_lyrics.value?.id == base.id) {
+                    _lyrics.value = base.copy(
+                        translatedPlainLines = if (outcome.status == TranslationStatus.TRANSLATED) outcome.lines else null
+                    )
+                    _lyricsTranslationStatus.value = outcome.status
+                }
+            }
         }
     }
 
     private fun clearTranslations() {
         translationJob?.cancel()
+        _lyricsTranslationStatus.value = TranslationStatus.IDLE
         val current = _lyrics.value ?: return
-        if (current.lines.none { it.translation != null }) return
-        _lyrics.value = current.copy(lines = current.lines.map { it.copy(translation = null) })
+        val hadSynced = current.lines.any { it.translation != null }
+        val hadPlain = current.translatedPlainLines != null
+        if (!hadSynced && !hadPlain) return
+        _lyrics.value = current.copy(
+            lines = if (hadSynced) current.lines.map { it.copy(translation = null) } else current.lines,
+            translatedPlainLines = null
+        )
     }
 
     // ==========================================
@@ -1998,6 +2237,7 @@ class SonoraViewModel @JvmOverloads constructor(
     }
 
     private fun clearDiscoveryResults() {
+        _searchTop.value = null
         _searchArtistResults.value = emptyList()
         _searchAlbumResults.value = emptyList()
         _searchYtArtists.value = emptyList()
@@ -2009,18 +2249,18 @@ class SonoraViewModel @JvmOverloads constructor(
         _isSearching.value = true
         when (_searchCategory.value) {
             SearchCategory.ALL -> {
-                // Tracks: YouTube Music primary, Deezer only as enrichment (never overrides yt_).
-                val ytTracksDeferred = viewModelScope.async { youTubeMusicClient.searchTracks(query, limit = 20) }
-                val dzTracksDeferred = viewModelScope.async { deezerClient.searchTracks(query, limit = 20) }
-                // Artists / albums / playlists: YouTube Music only (no Deezer).
+                // As on the desktop: YouTube Music only, in its own relevance order, with its top
+                // result card on top (not re-sorted by plays, which put the most streamed song first).
+                val topDeferred = viewModelScope.async { youTubeMusicClient.searchTopResult(query) }
+                val ytTracksDeferred = viewModelScope.async { youTubeMusicClient.searchTracks(query, limit = 25) }
                 val ytArtistsDeferred = viewModelScope.async { youTubeMusicClient.searchArtists(query, limit = 25) }
                 val ytAlbumsDeferred = viewModelScope.async { youTubeMusicClient.searchAlbums(query, limit = 10) }
                 val ytPlaylistsDeferred = viewModelScope.async { youTubeMusicClient.searchPlaylists(query, limit = 20) }
 
-                val ytRes = ytTracksDeferred.await().getOrElse { emptyList() }
-                val dzRes = dzTracksDeferred.await().getOrElse { emptyList() }.filter { it.durationMs > 0 }
-
-                _searchResults.value = sortByStreams(mergeYouTubeFirst(ytRes, dzRes))
+                val top = topDeferred.await()
+                val tracks = ytTracksDeferred.await().getOrElse { emptyList() }
+                _searchTop.value = top?.takeIf { it !is YouTubeItem.Song }
+                _searchResults.value = if (top is YouTubeItem.Song) songFirst(top.track, tracks) else tracks
                 _searchArtistResults.value = emptyList()
                 _searchAlbumResults.value = emptyList()
                 _searchYtArtists.value = ytArtistsDeferred.await().getOrElse { emptyList() }
@@ -2028,15 +2268,8 @@ class SonoraViewModel @JvmOverloads constructor(
                 _searchYtPlaylists.value = ytPlaylistsDeferred.await().getOrElse { emptyList() }
             }
             SearchCategory.TRACKS -> {
-                // YouTube Music is the primary catalog source and is queried first. A high limit
-                // (paginated in the client) keeps the "Brani" tab at 50+ songs.
-                val ytDeferred = viewModelScope.async { youTubeMusicClient.searchTracks(query, limit = 60) }
-                val deezerDeferred = viewModelScope.async { deezerClient.searchTracks(query, limit = 30) }
-
-                val ytTracks = ytDeferred.await().getOrElse { emptyList() }
-                val deezerTracks = deezerDeferred.await().getOrElse { emptyList() }.filter { it.durationMs > 0 }
-
-                _searchResults.value = sortByStreams(mergeYouTubeFirst(ytTracks, deezerTracks))
+                // YouTube Music's ranking, paginated in the client to keep the tab at 50+ songs.
+                _searchResults.value = youTubeMusicClient.searchTracks(query, limit = 60).getOrElse { emptyList() }
                 clearDiscoveryResults()
             }
             SearchCategory.VIDEOS -> {
@@ -2044,7 +2277,7 @@ class SonoraViewModel @JvmOverloads constructor(
                 val ytDeferred = viewModelScope.async { youTubeMusicClient.searchVideos(query, limit = 30) }
                 val ytTracks = ytDeferred.await().getOrElse { emptyList() }
 
-                _searchResults.value = sortByStreams(ytTracks)
+                _searchResults.value = ytTracks
                 clearDiscoveryResults()
             }
             SearchCategory.ARTISTS -> {
@@ -2084,7 +2317,8 @@ class SonoraViewModel @JvmOverloads constructor(
                     .map { it to musicRepository.playCountOf(it.id) },
                 topPlayedArtists = musicRepository.topPlayedArtists(10),
                 dislikedTrackIds = musicRepository.dislikedTrackIds.value,
-                dislikedArtists = musicRepository.dislikedArtists.value
+                dislikedArtists = musicRepository.dislikedArtists.value,
+                playStats = musicRepository.playStats.value
             )
             val recs = if (tasteProfile.isEmpty) {
                 emptyList()

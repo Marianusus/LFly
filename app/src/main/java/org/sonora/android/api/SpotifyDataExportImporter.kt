@@ -164,8 +164,8 @@ open class SpotifyDataExportImporter(
                 for (element in playlists) {
                     if (!element.isJsonObject) continue
                     val playlistObj = element.asJsonObject
-                    val name = playlistObj.get("name")?.asString?.takeIf { it.isNotBlank() } ?: continue
-                    val items = playlistObj.getAsJsonArray("items") ?: continue
+                    val name = playlistObj.get("name")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() } ?: continue
+                    val items = playlistObj.get("items")?.takeIf { it.isJsonArray }?.asJsonArray ?: continue
                     val tracks = items.mapNotNull { parsePlaylistItem(it) }
                     if (tracks.isNotEmpty()) {
                         out.add(SpotifyExportCollection(name, tracks))
@@ -205,7 +205,12 @@ open class SpotifyDataExportImporter(
     private fun parsePlaylistItem(element: JsonElement): SpotifyRawTrack? {
         if (!element.isJsonObject) return null
         val obj = element.asJsonObject
-        val trackObj = obj.getAsJsonObject("track") ?: obj
+        val trackElement = obj.get("track")
+        val trackObj = when {
+            trackElement == null -> obj
+            trackElement.isJsonObject -> trackElement.asJsonObject
+            else -> return null
+        }
         val title = trackObj.get("trackName")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
             ?: trackObj.get("name")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
             ?: return null

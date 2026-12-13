@@ -44,6 +44,8 @@
     <string name="lyrics_source_requires_key">Chiave API richiesta</string>
     <string name="lyrics_source_skipped">Saltata</string>
     <string name="lyrics_source_format">Sorgente: %1$s</string>
+    <string name="lyrics_sync_offset">Sincronia testo</string>
+    <string name="lyrics_sync_offset_format">Sincronia testo: %1$s</string>
     <string name="audio_output_title">Riproduci su</string>
     <string name="audio_output_subtitle">Scegli dove esce l\'audio</string>
     <string name="audio_output_active">In riproduzione</string>

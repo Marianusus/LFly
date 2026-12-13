@@ -54,4 +54,7 @@
     <string name="search_play_desc">Play</string>
 
     <string name="search_playlist_track_count">%1$d songs</string>
+    <string name="search_top_kind_artist">Artist</string>
+    <string name="search_top_kind_album">Album</string>
+    <string name="search_top_kind_playlist">Playlist</string>
 </resources>

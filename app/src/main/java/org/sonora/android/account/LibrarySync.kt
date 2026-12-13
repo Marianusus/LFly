@@ -6,6 +6,9 @@ import com.google.gson.JsonObject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.sonora.android.data.MusicRepository
 
 /**
@@ -17,10 +20,12 @@ import org.sonora.android.data.MusicRepository
 object LibrarySync {
     private const val TAG = "LibrarySync"
     private const val PREFS = "lfly_library_sync"
+    private const val LOAD_WAIT_MS = 10_000L
 
     data class Status(val enabled: Boolean, val lastSync: Long?, val lastDevice: String?)
 
     private lateinit var app: Context
+    private val syncMutex = Mutex()
     private val _status = MutableStateFlow(Status(true, null, null))
     val status: StateFlow<Status> = _status.asStateFlow()
 
@@ -38,27 +43,31 @@ object LibrarySync {
     }
 
     /** A computer of the account offers its library: merge, keep, and return what to answer (null: off). */
-    @Synchronized
-    fun answer(repository: MusicRepository, peerId: String, peerName: String?, offered: JsonObject): JsonObject? {
+    suspend fun answer(repository: MusicRepository, peerId: String, peerName: String?, offered: JsonObject): JsonObject? {
         if (!::app.isInitialized || !_status.value.enabled) return null
-        val p = prefs()
-        val base = LibraryMerge.Base(
-            p.getStringSet("fav:$peerId", emptySet()) ?: emptySet(),
-            p.getStringSet("pl:$peerId", emptySet()) ?: emptySet(),
-        )
-        val local = LibraryMerge.snapshot(repository)
-        val merged = LibraryMerge.merge(base, local, offered)
-        val changed = LibraryMerge.apply(repository, local, merged)
-        val agreed = LibraryMerge.baseOf(merged)
-        val now = System.currentTimeMillis()
-        p.edit()
-            .putStringSet("fav:$peerId", agreed.favorites)
-            .putStringSet("pl:$peerId", agreed.playlists)
-            .putLong("lastSync", now)
-            .putString("lastDevice", peerName)
-            .apply()
-        _status.value = Status(true, now, peerName)
-        Log.i(TAG, "Library merged with '$peerName': ${if (changed) "updated here" else "already the same"}")
-        return merged
+        // Wait for local library JSON files to finish loading so a cold-start sync cannot wipe favorites/playlists.
+        withTimeoutOrNull(LOAD_WAIT_MS) { repository.awaitLibraryLoaded() } ?: return null
+        return syncMutex.withLock {
+            if (!::app.isInitialized || !_status.value.enabled) return@withLock null
+            val p = prefs()
+            val base = LibraryMerge.Base(
+                p.getStringSet("fav:$peerId", emptySet()) ?: emptySet(),
+                p.getStringSet("pl:$peerId", emptySet()) ?: emptySet(),
+            )
+            val local = LibraryMerge.snapshot(repository)
+            val merged = LibraryMerge.merge(base, local, offered)
+            val changed = LibraryMerge.apply(repository, local, merged)
+            val agreed = LibraryMerge.baseOf(merged)
+            val now = System.currentTimeMillis()
+            p.edit()
+                .putStringSet("fav:$peerId", agreed.favorites)
+                .putStringSet("pl:$peerId", agreed.playlists)
+                .putLong("lastSync", now)
+                .putString("lastDevice", peerName)
+                .apply()
+            _status.value = Status(true, now, peerName)
+            Log.i(TAG, "Library merged with '$peerName': ${if (changed) "updated here" else "already the same"}")
+            merged
+        }
     }
 }

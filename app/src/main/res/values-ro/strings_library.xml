@@ -35,4 +35,28 @@
         <item quantity="one">Mix • %1$d piesă</item>
         <item quantity="other">Mix • %1$d piese</item>
     </plurals>
+    <string name="library_header_summary">%1$d colecții · %2$d favorite</string>
+    <string name="library_search_hint">Caută playlisturi, artiști sau piese…</string>
+    <string name="library_collection_search_hint">Caută în această colecție…</string>
+    <string name="library_search_empty">Niciun rezultat găsit</string>
+    <string name="library_filter_all">Toate</string>
+    <string name="library_filter_playlists">Playlisturi</string>
+    <string name="library_filter_mixes">Mixuri</string>
+    <string name="library_filter_artists">Artiști</string>
+    <string name="library_filter_offline">Offline</string>
+    <string name="library_sort_recent">Recente</string>
+    <string name="library_sort_az">A–Z</string>
+    <string name="library_sort_tracks">Cele mai multe piese</string>
+    <string name="library_view_grid">Vedere grilă</string>
+    <string name="library_view_list">Vedere listă</string>
+    <string name="library_quick_import_title">Importă</string>
+    <string name="library_quick_import_sub">Spotify și YouTube</string>
+    <string name="library_recently_added">Adăugate recent</string>
+    <string name="library_see_all">Vezi tot</string>
+    <string name="library_your_playlists">Playlisturile tale</string>
+    <string name="library_spotlight_favorites">Colecție · Favorite</string>
+    <string name="library_spotlight_recent">Ascultate recent</string>
+    <string name="library_spotlight_offline">Disponibile offline</string>
+    <string name="library_spotlight_mix">Mix salvat</string>
+    <string name="library_spotlight_playlist">Playlist recomandat</string>
 </resources>

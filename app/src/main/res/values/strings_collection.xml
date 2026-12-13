@@ -20,6 +20,6 @@
     <plurals name="collection_track_count">
         <item quantity="one">%1$d brano</item>
         <item quantity="few">%1$d brani</item>
-        <item quantity="other">%1$d di brani</item>
+        <item quantity="other">%1$d brani</item>
     </plurals>
 </resources>

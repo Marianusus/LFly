@@ -29,8 +29,18 @@ import org.sonora.android.playback.automix.MixRecipe
 import org.sonora.android.playback.automix.TransitionCurves
 import kotlin.math.abs
 
-/** Where a preview is: its position across the previewed stretch, 0..1, and whether it plays. */
-data class PreviewState(val progress: Float, val playing: Boolean)
+/**
+ * Where a preview is: its position across the previewed stretch, 0..1, and whether it plays.
+ * [moving] turns true once the sound runs (not while the songs are still loading).
+ */
+data class PreviewState(
+    val progress: Float,
+    val playing: Boolean,
+    /** True once the songs sound: before that they are still loading. */
+    val moving: Boolean = false,
+    /** The songs could not be loaded: the editor says so instead of going quiet. */
+    val failed: Boolean = false
+)
 
 /**
  * Plays one transition of a mixed playlist on its own, for the editor: a few bars of the outgoing
@@ -46,10 +56,9 @@ internal class TransitionPreview(private val context: Context, private val scope
         const val LEAD_BARS = 2
         const val AFTER_BARS = 2
         const val POLL_MS = 20L
-        const val STEP_MS = 40L
         const val SETTLE_MS = 500L
         const val ALIGN_TOLERANCE_BEATS = 0.04
-        const val READY_TIMEOUT_MS = 15_000L
+        const val READY_TIMEOUT_MS = 30_000L
     }
 
     private val _state = MutableStateFlow<PreviewState?>(null)
@@ -109,12 +118,17 @@ internal class TransitionPreview(private val context: Context, private val scope
 
         job = scope.launch {
             val ready = withTimeoutOrNull(READY_TIMEOUT_MS) {
-                while (a.playbackState != Player.STATE_READY || b.playbackState != Player.STATE_READY) delay(POLL_MS)
+                while (a.playbackState != Player.STATE_READY || b.playbackState != Player.STATE_READY) {
+                    // A source that failed will not get ready: say so now, not in half a minute.
+                    if (a.playerError != null || b.playerError != null) return@withTimeoutOrNull false
+                    delay(POLL_MS)
+                }
                 true
             }
             if (ready != true) {
-                Log.w(TAG, "Preview sources did not load in time")
+                Log.w(TAG, "Preview sources did not load: ${a.playerError?.errorCodeName ?: b.playerError?.errorCodeName ?: "timeout"}")
                 stop()
+                _state.value = PreviewState(0f, playing = false, failed = true)
                 return@launch
             }
             a.play()
@@ -124,13 +138,19 @@ internal class TransitionPreview(private val context: Context, private val scope
                 delay(POLL_MS)
             }
             b.play()
-            alignIncoming(a, b, request)
+            // The incoming song is put on the bar while it is silent, beside the loop below: the
+            // playhead and the outgoing side's curves must not wait for it (they used to stop for
+            // up to a second here, then jump).
+            var aligned = false
+            launch {
+                try { alignIncoming(a, b, request) } finally { aligned = true }
+            }
             var joinedAt = 0L
             while (true) {
                 val position = a.currentPosition
                 val p = ((position - request.exitMs).toFloat() / request.mixMs).coerceIn(0f, 1f)
                 val frame = TransitionCurves.frame(request.recipe, p, gain, swapWidth = swapWidth)
-                if (joinedAt == 0L && b.isPlaying) joinedAt = SystemClock.elapsedRealtime()
+                if (joinedAt == 0L && aligned && b.isPlaying) joinedAt = SystemClock.elapsedRealtime()
                 val join = if (joinedAt == 0L) 0f else ((SystemClock.elapsedRealtime() - joinedAt) / 400f).coerceIn(0f, 1f)
                 b.volume = frame.incoming.volume * if (p >= 1f) 1f else join
                 // Each deck processes well ahead of what is heard: its EQ and filters are set for the
@@ -148,7 +168,7 @@ internal class TransitionPreview(private val context: Context, private val scope
                 }
                 publish(position, startMs, span)
                 if (p >= 1f) break
-                delay(STEP_MS)
+                delay(POLL_MS)
             }
             // An effect's tail rings on over the incoming song; otherwise the outgoing one is done.
             if (!effects) a.pause()
@@ -157,7 +177,7 @@ internal class TransitionPreview(private val context: Context, private val scope
             val tailStart = SystemClock.elapsedRealtime()
             while (SystemClock.elapsedRealtime() - tailStart < afterMs) {
                 publish(request.exitMs + request.mixMs + (SystemClock.elapsedRealtime() - tailStart), startMs, span)
-                delay(STEP_MS)
+                delay(POLL_MS)
             }
             stop()
         }
@@ -174,7 +194,7 @@ internal class TransitionPreview(private val context: Context, private val scope
     }
 
     private fun publish(position: Long, startMs: Long, span: Float) {
-        _state.value = PreviewState(((position - startMs) / span).coerceIn(0f, 1f), playing = true)
+        _state.value = PreviewState(((position - startMs) / span).coerceIn(0f, 1f), playing = true, moving = true)
     }
 
     /** Seeks the still silent incoming song onto the outgoing song's bar, like the real transition does. */
