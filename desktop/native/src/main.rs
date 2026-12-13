@@ -1319,6 +1319,7 @@ fn test_route(r: &str) -> Option<Route> {
     let (k, id) = r.split_once(':').unwrap_or((r, ""));
     match k {
         "home" => Some(Route::Home),
+        "search" => Some(Route::Search),
         "liked" => Some(Route::Liked),
         "downloads" => Some(Route::Downloads),
         "library" => Some(Route::Library),

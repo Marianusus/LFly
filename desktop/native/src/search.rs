@@ -679,7 +679,10 @@ impl Render for Search {
                         let me = me.clone();
                         div()
                             .id(q)
-                            .w(px(tile_w))
+                            // Grows to fill its line: the page's width is only an estimate, so a
+                            // computed width left a gap at the right when it was a little off.
+                            .flex_1()
+                            .min_w(px(tile_w))
                             .h(px(96.))
                             .p(px(14.))
                             .rounded(px(14.))
