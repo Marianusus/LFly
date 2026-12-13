@@ -542,8 +542,9 @@ impl Render for Home {
         // `.quick`: grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)), gap 10.
         let avail = (self.page_width - 48.).max(230.);
         let cols = ((avail + 10.) / 240.).floor().max(1.);
-        // Floored: three 252.67 px tiles and their gaps must not add up past the row.
-        let quick_w = ((avail - 10. * (cols - 1.)) / cols).floor();
+        // Rows of [cols] tiles sharing the row (flex), never wrapped by width: a tile exactly as
+        // wide as its share wrapped to a column of its own on a 1 px rounding.
+        let cols = cols as usize;
         let core = self.core.clone();
         let nav = self.nav.clone();
 
@@ -559,8 +560,8 @@ impl Render for Home {
                     .id(SharedString::from(format!("q-{}", p.id)))
                     .group(group.clone())
                     .relative()
-                    .w(px(quick_w))
-                    .flex_none()
+                    .flex_1()
+                    .min_w_0()
                     .h(px(56.))
                     .flex()
                     .items_center()
@@ -678,7 +679,18 @@ impl Render for Home {
             )
             .children(self.dj_card(&s, cx))
             .when(!quick_tiles.is_empty(), |d| {
-                d.child(div().px(px(24.)).mb(px(36.)).flex().flex_wrap().gap(px(10.)).children(quick_tiles))
+                let mut tiles = quick_tiles.into_iter();
+                let mut rows: Vec<AnyElement> = Vec::new();
+                loop {
+                    let row: Vec<AnyElement> = tiles.by_ref().take(cols).collect();
+                    if row.is_empty() {
+                        break;
+                    }
+                    // The last row keeps the others' tile width.
+                    let spare = cols - row.len();
+                    rows.push(div().flex().gap(px(10.)).children(row).children((0..spare).map(|_| div().flex_1().min_w_0())).into_any_element());
+                }
+                d.child(div().px(px(24.)).mb(px(36.)).flex().flex_col().gap(px(10.)).children(rows))
             })
             .children(sections)
     }

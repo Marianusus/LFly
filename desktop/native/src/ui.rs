@@ -22,7 +22,7 @@ impl SidePanel {
         }
     }
 
-    fn parse(v: &str) -> Option<Self> {
+    pub(crate) fn parse(v: &str) -> Option<Self> {
         match v {
             "queue" => Some(SidePanel::Queue),
             "lyrics" => Some(SidePanel::Lyrics),

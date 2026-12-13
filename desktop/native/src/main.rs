@@ -184,6 +184,8 @@ struct Lfly {
     /// (App.svelte: grid-template-columns 460 ms).
     side_w: Option<Tween>,
     panel_w: Option<Tween>,
+    /// The open panel's width: its content keeps it while the column folds shut.
+    panel_open_w: f32,
     /// The panel sliding in (true) or out, since when (`fly` x 24, 260 ms).
     panel_motion: Option<(std::time::Instant, bool)>,
     panel_shown: bool,
@@ -517,6 +519,7 @@ impl Lfly {
             last_played: None,
             side_w: None,
             panel_w: None,
+            panel_open_w: 288.,
             panel_motion: None,
             panel_shown: false,
             np_motion: None,
@@ -588,6 +591,16 @@ impl Lfly {
                 if let Some(route) = test_route(&r) {
                     let _ = nav.update(cx, |n, cx| n.go(route, cx));
                 }
+            })
+            .detach();
+        }
+        // LFLY_PANEL_AFTER="<queue|lyrics|devices|none>@<seconds>" (tests): opens (or closes) the
+        // side panel later, as its button does.
+        if let Some((p, secs)) = std::env::var("LFLY_PANEL_AFTER").ok().and_then(|v| v.rsplit_once('@').map(|(p, s)| (p.to_string(), s.parse::<f64>().unwrap_or(3.)))) {
+            let ui = this.ui.clone();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs_f64(secs)).await;
+                let _ = ui.update(cx, |u, cx| u.set_panel(crate::ui::SidePanel::parse(&p), cx));
             })
             .detach();
         }
@@ -1305,6 +1318,7 @@ fn saved_window() -> Option<(f32, f32, bool)> {
 fn test_route(r: &str) -> Option<Route> {
     let (k, id) = r.split_once(':').unwrap_or((r, ""));
     match k {
+        "home" => Some(Route::Home),
         "liked" => Some(Route::Liked),
         "downloads" => Some(Route::Downloads),
         "library" => Some(Route::Library),
@@ -1380,6 +1394,9 @@ impl Render for Lfly {
         let pw = self.panel_w.get_or_insert(Tween::still(panel_target));
         pw.retarget(panel_target, fold_ms, &FOLD);
         let panel_w = pw.value(&FOLD);
+        if panel_target > 0. {
+            self.panel_open_w = panel_target;
+        }
         let folding = self.side_w.is_some_and(|t| t.running()) || self.panel_w.is_some_and(|t| t.running());
 
         // The panel's content flies in from 24 px to the right (260 ms) and back out.
@@ -1414,6 +1431,10 @@ impl Render for Lfly {
             }
         });
         let stage_w = win_w - side_w - panel_w;
+        // The pages lay themselves out for the width they are going to have: while the columns
+        // fold (460 ms) they reflow once, not on every frame (Home's tiles jumped 3 → 2 → 1
+        // columns and its shelves re-snapped whenever a panel opened or the sidebar folded).
+        let page_w = win_w - side_target - panel_target;
         let bar_w = (stage_w - 24.).min(1180.);
         // The sizes the views lay themselves out by; a change redraws them.
         self.bar.update(cx, |b, cx| {
@@ -1422,7 +1443,7 @@ impl Render for Lfly {
             }
         });
         self.home.update(cx, |h, cx| {
-            if put(&mut h.width, win_w) | put(&mut h.page_width, stage_w) {
+            if put(&mut h.width, win_w) | put(&mut h.page_width, page_w) {
                 cx.notify();
             }
         });
@@ -1432,22 +1453,22 @@ impl Render for Lfly {
             }
         });
         self.library_page.update(cx, |l, cx| {
-            if put(&mut l.page_width, stage_w) {
+            if put(&mut l.page_width, page_w) {
                 cx.notify();
             }
         });
         self.settings.update(cx, |s, cx| {
-            if put(&mut s.page_width, stage_w) {
+            if put(&mut s.page_width, page_w) {
                 cx.notify();
             }
         });
         self.search.update(cx, |s, cx| {
-            if put(&mut s.width, win_w) | put(&mut s.page_width, stage_w) {
+            if put(&mut s.width, win_w) | put(&mut s.page_width, page_w) {
                 cx.notify();
             }
         });
         self.artist.update(cx, |a, cx| {
-            if put(&mut a.width, win_w) | put(&mut a.page_width, stage_w) | put(&mut a.height, win_h) {
+            if put(&mut a.width, win_w) | put(&mut a.page_width, page_w) | put(&mut a.height, win_h) {
                 cx.notify();
             }
         });
@@ -1457,7 +1478,7 @@ impl Render for Lfly {
             }
         });
         self.lyrics_page.update(cx, |l, cx| {
-            if put(&mut l.width, win_w) | put(&mut l.page_width, stage_w) | put(&mut l.height, win_h) {
+            if put(&mut l.width, win_w) | put(&mut l.page_width, page_w) | put(&mut l.height, win_h) {
                 cx.notify();
             }
         });
@@ -1602,7 +1623,7 @@ impl Render for Lfly {
                         .flex_none()
                         .h_full()
                         .overflow_hidden()
-                        .child(div().relative().h_full().w(px(panel_target.max(panel_w).max(1.))).pt(px(12.)).pr(px(12.)).pb(px(12.)).children(panel_el.take().map(|p| {
+                        .child(div().relative().h_full().w(px(self.panel_open_w.max(panel_w).max(1.))).pt(px(12.)).pr(px(12.)).pb(px(12.)).children(panel_el.take().map(|p| {
                             div().relative().size_full().child(p)
                         }))),
                 );
