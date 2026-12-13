@@ -1,5 +1,6 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.theme.LFlyFont
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -338,7 +339,7 @@ fun SendPlaylistToChatSheet(playlist: Playlist, onDismiss: () -> Unit) {
                 Modifier
                     .padding(horizontal = 20.dp, vertical = 12.dp)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(Color.White.copy(alpha = 0.08f))
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
@@ -346,7 +347,7 @@ fun SendPlaylistToChatSheet(playlist: Playlist, onDismiss: () -> Unit) {
                 BasicTextField(
                     value = words,
                     onValueChange = { words = it.take(500) },
-                    textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                    textStyle = TextStyle(fontFamily = LFlyFont, color = Color.White, fontSize = 15.sp),
                     cursorBrush = SolidColor(Color.White),
                     modifier = Modifier.fillMaxWidth()
                 )

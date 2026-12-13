@@ -138,7 +138,7 @@ private fun rememberLineTone(state: SpicyState, reduceMotion: Boolean): State<Fl
     },
     animationSpec = when {
         reduceMotion -> snap()
-        state == SpicyState.Active -> tween(300, easing = FastOutSlowInEasing)
+        state == SpicyState.Active -> tween(240, easing = FastOutSlowInEasing)
         state == SpicyState.Sung -> tween(Spicy.LINE_MS, delayMillis = 150, easing = Spicy.Smooth)
         else -> tween(Spicy.LINE_MS, easing = Spicy.Smooth)
     },

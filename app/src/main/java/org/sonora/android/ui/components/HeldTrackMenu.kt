@@ -1,5 +1,6 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.Springs
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -31,6 +32,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,11 +78,16 @@ data class HeldTrackAction(
     val label: String,
     val tint: Color? = null,
     val enabled: Boolean = true,
+    /** Shown instead of [label] when the action sits in a quick-action tile. */
+    val shortLabel: String? = null,
     val onClick: () -> Unit
 )
 
-/** Actions separated from the previous group by a 6dp band. */
-data class HeldTrackMenuGroup(val actions: List<HeldTrackAction>)
+/**
+ * Actions separated from the previous group by a hairline. A [quick] group is drawn as a row of
+ * tiles across the top of the panel (two to four actions read best).
+ */
+data class HeldTrackMenuGroup(val actions: List<HeldTrackAction>, val quick: Boolean = false)
 
 /**
  * Mutable window anchor kept outside Compose state: rows update it on every layout/scroll,
@@ -179,17 +188,17 @@ fun HeldTrackMenuHost(request: HeldTrackMenuRequest?) {
     LaunchedEffect(animationKey) { appeared = true }
 
     val scale by animateFloatAsState(
-        targetValue = if (appeared) 1f else 0.92f,
+        targetValue = if (appeared) 1f else 0.88f,
         animationSpec = if (motion.reduceMotion) {
             snap()
         } else {
-            spring(dampingRatio = 0.72f, stiffness = 420f)
+            spring(dampingRatio = 0.78f, stiffness = 520f)
         },
         label = "heldTrackMenuScale"
     )
     val alpha by animateFloatAsState(
         targetValue = if (appeared) 1f else 0f,
-        animationSpec = if (motion.reduceMotion) snap() else tween(durationMillis = 120),
+        animationSpec = if (motion.reduceMotion) snap() else tween(durationMillis = 160),
         label = "heldTrackMenuAlpha"
     )
 
@@ -245,67 +254,49 @@ fun HeldTrackMenuHost(request: HeldTrackMenuRequest?) {
 
             val availableHeightDp =
                 (heightDp - safeTopDp - safeBottomDp - 16f).coerceAtLeast(160f)
-            // Card (66dp) + 8dp gap + a little breathing room around the panel.
-            val menuMaxHeight = (availableHeightDp - 74f).coerceAtLeast(92f).dp
+            // Card (62dp) + 10dp gap.
+            val menuMaxHeight = (availableHeightDp - 72f).coerceAtLeast(92f).dp
 
             val panelAlpha = if (panelSize == IntSize.Zero) 0f else alpha
+            val menuColors = lflyMenuColors()
+            // Grow from the side of the panel that faces the pressed row.
+            val growsDown = positionDp.y >= anchorDp.top
 
             Box(
                 modifier = Modifier
                     .matchParentSize()
+                    .graphicsLayer { this.alpha = alpha }
                     .background(
-                        Color.Black.copy(alpha = if (scheme.isLight) 0.44f else 0.62f)
+                        Color.Black.copy(alpha = if (scheme.isLight) 0.30f else 0.50f)
                     )
                     .pointerInput(Unit) {
                         detectTapGestures { dismiss() }
                     }
             )
 
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 280.dp)
-                    .fillMaxWidth()
-                    .offset { positionPx }
-                    .onSizeChanged { panelSize = it }
-                    .pointerInput(Unit) { detectTapGestures(onTap = {}) }
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        this.alpha = panelAlpha
-                    }
-            ) {
-                HeldTrackCard(track = request.track)
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                val visibleGroups = request.groups.filter { it.actions.isNotEmpty() }
+            CompositionLocalProvider(LocalLFlyMenuColors provides menuColors) {
                 Column(
                     modifier = Modifier
+                        .widthIn(max = 288.dp)
                         .fillMaxWidth()
-                        .shadow(elevation = 14.dp, shape = RoundedCornerShape(18.dp))
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(SonoraOpaqueSurfaceCard)
-                        .border(
-                            width = 1.dp,
-                            color = scheme.glassBorder,
-                            shape = RoundedCornerShape(18.dp)
-                        )
-                        .heightIn(max = menuMaxHeight)
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 6.dp)
+                        .offset { positionPx }
+                        .onSizeChanged { panelSize = it }
+                        .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+                        .graphicsLayer {
+                            transformOrigin = TransformOrigin(0.5f, if (growsDown) 0f else 1f)
+                            scaleX = scale
+                            scaleY = scale
+                            this.alpha = panelAlpha
+                        }
                 ) {
-                    visibleGroups.forEachIndexed { groupIndex, group ->
-                        if (groupIndex > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .background(scheme.onBackground.copy(alpha = 0.06f))
-                            )
-                        }
-                        group.actions.forEach { action ->
-                            HeldTrackActionRow(action = action, onDismiss = request.onDismiss)
-                        }
+                    if (!growsDown) {
+                        HeldMenuPanel(request, menuMaxHeight)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HeldTrackCard(track = request.track, colors = menuColors)
+                    } else {
+                        HeldTrackCard(track = request.track, colors = menuColors)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        HeldMenuPanel(request, menuMaxHeight)
                     }
                 }
             }
@@ -314,26 +305,75 @@ fun HeldTrackMenuHost(request: HeldTrackMenuRequest?) {
 }
 
 @Composable
-private fun HeldTrackCard(track: Track) {
-    val scheme = LocalBackgroundScheme.current
+private fun HeldMenuPanel(request: HeldTrackMenuRequest, maxHeight: androidx.compose.ui.unit.Dp) {
+    val colors = LocalLFlyMenuColors.current
+    val visibleGroups = request.groups.filter { it.actions.isNotEmpty() }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .lflyMenuPanel(colors)
+            .heightIn(max = maxHeight)
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 8.dp)
+    ) {
+        visibleGroups.forEachIndexed { groupIndex, group ->
+            if (groupIndex > 0) LFlyMenuSeparator()
+            if (group.quick) {
+                LFlyMenuQuickActions {
+                    group.actions.forEach { action ->
+                        LFlyMenuQuickAction(
+                            icon = action.icon,
+                            label = action.shortLabel ?: action.label,
+                            tint = action.tint,
+                            enabled = action.enabled,
+                            onClick = {
+                                action.onClick()
+                                request.onDismiss()
+                            }
+                        )
+                    }
+                }
+            } else {
+                group.actions.forEach { action ->
+                    LFlyMenuItem(
+                        text = { Text(action.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = action.icon,
+                                contentDescription = null,
+                                tint = action.tint ?: LocalContentColor.current
+                            )
+                        },
+                        enabled = action.enabled,
+                        destructive = action.tint == HeldMenuDestructive,
+                        onClick = {
+                            action.onClick()
+                            request.onDismiss()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Tint that marks an action as destructive: its row is drawn in the menu's red. */
+val HeldMenuDestructive = Color(0xFFE57373)
+
+/** The pressed song, lifted out of the list above (or below) its menu. */
+@Composable
+private fun HeldTrackCard(track: Track, colors: LFlyMenuColors) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(elevation = 18.dp, shape = RoundedCornerShape(18.dp))
-            .clip(RoundedCornerShape(18.dp))
-            .background(SonoraOpaqueSurfaceCard)
-            .border(
-                width = 1.dp,
-                color = scheme.glassBorder,
-                shape = RoundedCornerShape(18.dp)
-            )
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .lflyMenuPanel(colors)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         TrackThumb(
             url = track.artworkUrl,
             size = 46.dp,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(8.dp),
             contentDescription = track.title
         )
         Spacer(modifier = Modifier.width(12.dp))
@@ -342,7 +382,7 @@ private fun HeldTrackCard(track: Track) {
                 text = track.title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = scheme.onBackground,
+                color = colors.label,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -350,55 +390,10 @@ private fun HeldTrackCard(track: Track) {
             Text(
                 text = track.artist,
                 style = MaterialTheme.typography.bodySmall,
-                color = scheme.onBackgroundSecondary,
+                color = colors.secondaryLabel,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-    }
-}
-
-@Composable
-private fun HeldTrackActionRow(action: HeldTrackAction, onDismiss: () -> Unit) {
-    val scheme = LocalBackgroundScheme.current
-    val contentColor = when {
-        !action.enabled -> scheme.onBackgroundTertiary
-        action.tint != null -> action.tint
-        else -> scheme.onBackgroundSecondary
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clickable(
-                enabled = action.enabled,
-                role = Role.Button,
-                onClick = {
-                    action.onClick()
-                    onDismiss()
-                }
-            )
-            .semantics(mergeDescendants = true) {
-                if (!action.enabled) disabled()
-            }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = action.label,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodyMedium,
-            color = contentColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Icon(
-            imageVector = action.icon,
-            contentDescription = null,
-            tint = contentColor,
-            modifier = Modifier.size(18.dp)
-        )
     }
 }

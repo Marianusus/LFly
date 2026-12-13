@@ -748,7 +748,7 @@ private fun TrackInfoRows(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(scheme.glassTint.copy(alpha = 0.62f))
             .padding(horizontal = 14.dp, vertical = 4.dp)
     ) {

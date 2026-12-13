@@ -501,6 +501,9 @@ class SonoraViewModel @JvmOverloads constructor(
 
     // Screen Navigation Destination Stack
     private val navStack = mutableListOf<ScreenDestination>(ScreenDestination.TabContent)
+
+    /** How many pages are stacked (1 = a tab's root): tells a push from a pop for the page motion. */
+    val navDepth: Int get() = navStack.size
     private val _currentDestination = MutableStateFlow<ScreenDestination>(ScreenDestination.TabContent)
     val currentDestination: StateFlow<ScreenDestination> = _currentDestination.asStateFlow()
 

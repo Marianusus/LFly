@@ -1,5 +1,6 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.Springs
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -52,21 +53,21 @@ fun LaunchSplash(reduceMotion: Boolean, onFinished: () -> Unit) {
         if (reduceMotion) {
             trail.snapTo(1f); note.snapTo(1f); plane.snapTo(1f)
             delay(250)
-            exit.animateTo(1f, tween(200))
+            exit.animateTo(1f, tween(160))
         } else {
             coroutineScope {
-                launch { trail.animateTo(1f, tween(560, easing = FastOutSlowInEasing)) }
+                launch { trail.animateTo(1f, tween(400, easing = FastOutSlowInEasing)) }
                 launch {
                     delay(260)
-                    note.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow))
+                    note.animateTo(1f, Springs.bouncy())
                 }
                 launch {
                     delay(420)
-                    plane.animateTo(1f, tween(480, easing = LinearOutSlowInEasing))
+                    plane.animateTo(1f, tween(400, easing = LinearOutSlowInEasing))
                 }
             }
             delay(120)
-            exit.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
+            exit.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
         }
         onFinished()
     }

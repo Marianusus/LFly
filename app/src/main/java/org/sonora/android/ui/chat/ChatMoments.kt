@@ -1,5 +1,6 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.theme.LFlyFont
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -281,7 +282,7 @@ private fun MomentComposer(image: String, track: Track?, onRetake: () -> Unit, o
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp)
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(24.dp))
                     .background(Color(0xFF111111))
             ) {
                 MomentFilterPager(image, stamp, filters, Modifier.fillMaxSize())
@@ -298,7 +299,7 @@ private fun MomentComposer(image: String, track: Track?, onRetake: () -> Unit, o
                     BasicTextField(
                         value = caption,
                         onValueChange = { caption = it.take(ProfileStore.MOMENT_CAPTION) },
-                        textStyle = TextStyle(color = Color.White, fontSize = 17.sp, textAlign = TextAlign.Center),
+                        textStyle = TextStyle(fontFamily = LFlyFont, color = Color.White, fontSize = 17.sp, textAlign = TextAlign.Center),
                         cursorBrush = SolidColor(Color.White),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -369,7 +370,7 @@ private fun SongSticker(track: Track, onRemove: (() -> Unit)? = null, onPlay: ((
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(Color.White)
             .then(if (onPlay != null) Modifier.clickable(onClick = onPlay) else Modifier)
             .padding(start = 6.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)
@@ -476,12 +477,12 @@ internal fun MomentViewer(
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                     moments.indices.forEach { i ->
-                        val fill by animateFloatAsState(if (i <= safePage) 1f else 0.35f, tween(250), label = "bar")
+                        val fill by animateFloatAsState(if (i <= safePage) 1f else 0.35f, tween(240), label = "bar")
                         Box(
                             Modifier
                                 .weight(1f)
                                 .height(3.dp)
-                                .clip(RoundedCornerShape(2.dp))
+                                .clip(RoundedCornerShape(4.dp))
                                 .background(Color.White.copy(alpha = fill))
                         )
                     }

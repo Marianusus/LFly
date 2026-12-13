@@ -1,5 +1,6 @@
 package org.sonora.android.ui.ambient
 
+import org.sonora.android.ui.theme.LFlyFont
 import android.content.Context
 import android.os.Build
 import android.text.format.DateFormat
@@ -117,16 +118,16 @@ private const val CLOCK_WIDEST_TEXT = "00:00"
 
 /** 3:1 on the darkest part of the scrim over a white cover. */
 
-private val ClockStyle = TextStyle(
+private val ClockStyle = TextStyle(fontFamily = LFlyFont, 
     color = AmbientInk,
     fontSize = 92.sp,
     fontWeight = FontWeight.Medium,
     fontFeatureSettings = "tnum"
 )
-private val TitleStyle = TextStyle(color = AmbientInk, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
-private val ArtistStyle = TextStyle(color = AmbientInkSecondary, fontSize = 18.sp, fontWeight = FontWeight.Normal)
-private val LyricStyle = TextStyle(color = AmbientInk, fontSize = 30.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold)
-private val NextLyricStyle = TextStyle(color = AmbientInk, fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
+private val TitleStyle = TextStyle(fontFamily = LFlyFont, color = AmbientInk, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+private val ArtistStyle = TextStyle(fontFamily = LFlyFont, color = AmbientInkSecondary, fontSize = 18.sp, fontWeight = FontWeight.Normal)
+private val LyricStyle = TextStyle(fontFamily = LFlyFont, color = AmbientInk, fontSize = 28.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold)
+private val NextLyricStyle = TextStyle(fontFamily = LFlyFont, color = AmbientInk, fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
 private const val SPICY_INTRO_MS = 3_000L
 
 /** StandBy-style bedside clock for the full player: the time and the song, on true black. */

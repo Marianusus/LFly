@@ -77,7 +77,7 @@ private fun <T> SlidingSegmentedPills(
         modifier = modifier
             .fillMaxWidth()
             .height(44.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(24.dp))
             .background(SonoraSurfaceHighlight)
     ) {
         SlidingLiquidIndicator(

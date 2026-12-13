@@ -1,5 +1,8 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import org.sonora.android.ui.theme.LFlyFont
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -232,25 +235,15 @@ fun ChatScreen(
     }
 
     if (place != ChatPlace.Inbox) BackHandler { back() }
-    // Deeper places slide in from the side, as on Instagram; going back slides them out.
+    // Deeper places are pushed like any page of the app; going back pops them.
     val depth = places.size
     androidx.compose.animation.AnimatedContent(
         targetState = place to depth,
         transitionSpec = {
-            if (reduceMotion) {
-                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(0)) togetherWith
-                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(0))
-            } else {
-                val forward = targetState.second >= initialState.second
-                val spec = androidx.compose.animation.core.tween<androidx.compose.ui.unit.IntOffset>(320, easing = androidx.compose.animation.core.FastOutSlowInEasing)
-                if (forward) {
-                    (androidx.compose.animation.slideInHorizontally(spec) { it } + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220))) togetherWith
-                        (androidx.compose.animation.slideOutHorizontally(spec) { -it / 4 } + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(220)))
-                } else {
-                    (androidx.compose.animation.slideInHorizontally(spec) { -it / 4 } + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220))) togetherWith
-                        (androidx.compose.animation.slideOutHorizontally(spec) { it } + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(220)))
-                }
-            }
+            org.sonora.android.ui.theme.pushTransition(
+                back = targetState.second < initialState.second,
+                reduceMotion = reduceMotion
+            )
         },
         contentKey = { it.first.key() },
         label = "chatPlace",
@@ -460,7 +453,7 @@ private fun Inbox(
             ) {
                 Text(
                     text = myUsername.takeIf { signedIn && it.isNotEmpty() } ?: stringResource(R.string.chat_title),
-                    style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold, fontSize = 26.sp, letterSpacing = (-0.3).sp),
+                    style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold, fontSize = 28.sp, letterSpacing = (-0.3).sp),
                     color = scheme.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -675,7 +668,7 @@ private fun SearchField(query: String, onChange: (String) -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(scheme.onBackground.copy(alpha = 0.08f))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -723,7 +716,7 @@ private fun ThreadRow(
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalBackgroundScheme.current
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberLFlyHaptics()
     val interaction = remember { MutableInteractionSource() }
     val infoLabel = stringResource(R.string.chat_info)
     val last = matchedMessage ?: thread.messages.lastOrNull()
@@ -740,7 +733,7 @@ private fun ThreadRow(
                 indication = null,
                 onClick = onClick,
                 onLongClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    haptics.play(Haptic.LongPress)
                     onLongClick()
                 },
                 onLongClickLabel = infoLabel
@@ -880,7 +873,7 @@ private fun SignInCard(onSignIn: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(ChatPink.copy(alpha = 0.16f))
             .padding(16.dp)
     ) {
@@ -908,7 +901,7 @@ private fun MyCodeCard(code: String) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(scheme.glassTint)
             .padding(16.dp)
     ) {
@@ -986,7 +979,7 @@ internal fun AddFriendDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(Color.White.copy(alpha = 0.08f))
                         .padding(4.dp)
                 ) {
@@ -999,7 +992,7 @@ internal fun AddFriendDialog(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(if (selected) ChatPink else Color.Transparent)
                                 .clickable { tab = idx }
                                 .padding(vertical = 9.dp)
@@ -1050,7 +1043,7 @@ internal fun AddFriendDialog(
                     label = { Text(stringResource(R.string.chat_friend_code)) },
                     placeholder = { Text("K7M2-QX9P") },
                     singleLine = true,
-                    textStyle = TextStyle(letterSpacing = 1.sp),
+                    textStyle = TextStyle(fontFamily = LFlyFont, letterSpacing = 1.sp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(
@@ -1077,7 +1070,7 @@ internal fun AddFriendDialog(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(22.dp))
+                            .clip(RoundedCornerShape(24.dp))
                             .background(Color.White)
                             .padding(18.dp)
                     ) {

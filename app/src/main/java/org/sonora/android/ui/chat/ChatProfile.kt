@@ -1,5 +1,6 @@
 package org.sonora.android.ui.chat
 
+import androidx.compose.animation.core.tween
 import android.content.Intent
 import androidx.compose.foundation.Image
 import androidx.compose.animation.togetherWith
@@ -328,8 +329,8 @@ private fun ProfileTabs(selected: Int, onSelect: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth()) {
         tabs.forEachIndexed { i, (icon, label) ->
             val on = i == selected
-            val alpha by androidx.compose.animation.core.animateFloatAsState(if (on) 1f else 0.45f, label = "tab")
-            val line by androidx.compose.animation.core.animateFloatAsState(if (on) 1f else 0f, label = "tabLine")
+            val alpha by androidx.compose.animation.core.animateFloatAsState(if (on) 1f else 0.45f, tween(160), label = "tab")
+            val line by androidx.compose.animation.core.animateFloatAsState(if (on) 1f else 0f, tween(240), label = "tabLine")
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
@@ -444,15 +445,15 @@ private fun Stat(value: Int?, label: String, onClick: (() -> Unit)? = null) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
         androidx.compose.animation.AnimatedContent(
             targetState = value,
             transitionSpec = {
-                (androidx.compose.animation.slideInVertically { it / 2 } + androidx.compose.animation.fadeIn()) togetherWith
-                    (androidx.compose.animation.slideOutVertically { -it / 2 } + androidx.compose.animation.fadeOut())
+                (androidx.compose.animation.slideInVertically(tween(240)) { it / 2 } + androidx.compose.animation.fadeIn(tween(240))) togetherWith
+                    (androidx.compose.animation.slideOutVertically(tween(160)) { -it / 2 } + androidx.compose.animation.fadeOut(tween(160)))
             },
             label = "stat"
         ) { v ->
@@ -471,7 +472,7 @@ private fun ProfileButton(text: String, modifier: Modifier = Modifier, strong: B
     val scheme = LocalBackgroundScheme.current
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(if (strong) ChatPink else scheme.onBackground.copy(alpha = 0.1f))
             .clickable(onClick = onClick)
             .padding(vertical = 9.dp),
@@ -492,7 +493,7 @@ private fun ListeningCard(track: Track, now: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(scheme.onBackground.copy(alpha = 0.07f))
             .clickable(onClick = onClick)
             .padding(8.dp),

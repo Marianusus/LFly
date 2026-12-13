@@ -236,7 +236,7 @@ private fun TopPickCard(pick: TopPick, moodLabel: String?, onClick: () -> Unit, 
         }
     }
     val gradient = rememberArtworkGradient(art, scheme.accent)
-    val shape = RoundedCornerShape(26.dp)
+    val shape = RoundedCornerShape(28.dp)
     Column(
         modifier = modifier
             .pressScale(interaction)
@@ -263,7 +263,7 @@ private fun TopPickCard(pick: TopPick, moodLabel: String?, onClick: () -> Unit, 
         Spacer(modifier = Modifier.height(12.dp))
         Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 23.sp),
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 23.sp),
             color = Color.White,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -333,7 +333,7 @@ private fun RecentTile(track: Track, resume: Boolean, isCurrent: Boolean, isPlay
             HomeArtwork(
                 artworkUrl = track.artworkUrl,
                 modifier = Modifier.size(RECENT_SIDE),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(16.dp)
             )
             when {
                 isCurrent -> Icon(
@@ -414,7 +414,7 @@ internal fun HomeMadeForYou(
 @Composable
 private fun MixTile(mix: Mix, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val interaction = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
     Box(
         modifier = modifier
             .aspectRatio(1f)

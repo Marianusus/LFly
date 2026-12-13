@@ -354,7 +354,7 @@ internal fun CurrentDeviceCard(
             Box(
                 modifier = Modifier
                     .size(56.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(ConnectGreen.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center,
             ) {

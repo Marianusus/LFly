@@ -181,8 +181,8 @@ fun DownloadMenuEntry(
         else -> secondary
     }
 
-    androidx.compose.material3.DropdownMenuItem(
-        text = { androidx.compose.material3.Text(label, color = primary) },
+    LFlyMenuItem(
+        text = { androidx.compose.material3.Text(label) },
         leadingIcon = {
             Icon(imageVector = icon, contentDescription = null, tint = tint)
         },

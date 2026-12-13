@@ -1,5 +1,25 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import org.sonora.android.ui.theme.Springs
+import org.sonora.android.ui.theme.LFlyFont
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -117,7 +137,7 @@ private const val GlassTabGroupSharedKey = "sonora.glass.tabGroup"
 private const val GlassSearchSharedKey = "sonora.glass.search"
 private val GlassPillShape = RoundedCornerShape(percent = 50)
 private val GlassBarHeight = 64.dp
-private val GlassNowPlayingHeight = 64.dp
+private val GlassNowPlayingHeight = 48.dp
 private val GlassSearchSize = 64.dp
 private val GlassTabGap = 6.dp
 private val GlassInset = 6.dp
@@ -197,7 +217,7 @@ fun LiquidGlassChrome(
         MinimizedCallBottomPill()
         AnimatedContent(
             targetState = isInline && track != null,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            transitionSpec = { fadeIn(tween(240, delayMillis = 40)) togetherWith fadeOut(tween(160)) },
             contentAlignment = Alignment.BottomCenter,
             label = "glassChromeMode"
         ) { inline ->
@@ -378,6 +398,8 @@ private fun InlineChrome(
             track = track,
             isPlaying = playbackState.isPlaying,
             isLoading = playbackState.isLoading,
+            positionMs = playbackState.positionMs,
+            durationMs = playbackState.durationMs,
             onPlayPause = onPlayPause,
             onSkipNext = onSkipNext,
             onSkipPrevious = onSkipPrevious,
@@ -416,31 +438,23 @@ private fun GlassNowPlaying(
     fallback: Color,
     modifier: Modifier = Modifier
 ) {
-    val scheme = LocalBackgroundScheme.current
     val content = glassContentColor()
     val jamSession by ChatJamManager.session.collectAsState()
-    val progress = if (durationMs > 0L) {
-        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-    val haptics = LocalHapticFeedback.current
-    val favScale by animateFloatAsState(
-        targetValue = if (isFavorite) 1.2f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "glassFavScale"
-    )
+    val haptics = rememberLFlyHaptics()
+    val pressSource = remember { MutableInteractionSource() }
+    val pressScale = rememberGlassPressScale(pressSource)
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(GlassNowPlayingHeight)
+            .reportMiniPlayerSurface()
             .miniPlayerGestures(
                 onNext = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.play(Haptic.SkipNext)
                     onSkipNext()
                 },
                 onPrevious = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.play(Haptic.SkipPrevious)
                     onSkipPrevious()
                 },
                 onPullStart = onPullStart,
@@ -448,87 +462,41 @@ private fun GlassNowPlaying(
                 onPullRelease = onPullRelease,
                 reduceMotion = LocalMotionPreferences.current.reduceMotion
             )
+            // The glass swells a little under the finger: a surface you can push on.
+            .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
             .chromeLiquidGlass(GlassPillShape, fallback)
             .then(
-                if (jamSession.isActive) {
-                    Modifier.border(1.2.dp, MiniPlayerJamGradient, GlassPillShape)
-                } else {
-                    Modifier
-                }
+                if (jamSession.isActive) Modifier.border(1.2.dp, MiniPlayerJamGradient, GlassPillShape)
+                else Modifier
             )
-            .clickable(onClick = onOpenPlayer)
+            // Silent on purpose: the sheet rising is its own confirmation; the glyphs still buzz.
+            .clickable(interactionSource = pressSource, indication = null, onClick = onOpenPlayer)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(GlassPillShape)
-        ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.dp)
-                .background(Color.White.copy(alpha = 0.12f))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(progress)
-                    .height(2.dp)
-                    .then(
-                        if (jamSession.isActive) Modifier.background(MiniPlayerJamGradient)
-                        else Modifier.background(scheme.accent)
-                    )
-            )
-        }
         AnimatedContent(
             targetState = track,
             transitionSpec = {
-                (slideInVertically(animationSpec = tween(260)) { height -> -height / 3 } +
-                    fadeIn(tween(180))) togetherWith
-                    (slideOutVertically(animationSpec = tween(220)) { height -> height / 3 } +
+                (slideInVertically(animationSpec = tween(240)) { height -> -height / 3 } +
+                    fadeIn(tween(160))) togetherWith
+                    (slideOutVertically(animationSpec = tween(240)) { height -> height / 3 } +
                         fadeOut(tween(160))) using SizeTransform(clip = false)
             },
-            label = "glassTrackChange"
+            label = "glassTrackChange",
+            modifier = Modifier.fillMaxSize()
         ) { currentTrack ->
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .fillMaxSize()
+                    // The artwork sits in the end of a capsule that curves away from it.
+                    .padding(start = 16.dp, end = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.White.copy(alpha = 0.10f))
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(8.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!currentTrack.artworkUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = currentTrack.artworkUrl,
-                            contentDescription = currentTrack.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(40.dp)
-                        )
-                    } else {
-                        Icon(Icons.Default.MusicNote, null, tint = content.copy(alpha = 0.6f), modifier = Modifier.size(22.dp))
-                    }
-                    if (jamSession.isActive) {
-                        MiniPlayerJamCornerDot(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(2.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.width(10.dp))
+                MiniPlayerArtwork(currentTrack, size = AccessoryArtSize, jam = jamSession.isActive, content = content)
+                Spacer(Modifier.width(9.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
+                    FadingLine(
                         text = currentTrack.title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                        color = content,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        style = AccessoryTitleStyle,
+                        color = content
                     )
                     // Active Jam or remote playback takes the subtitle line, just like Spotify Jam.
                     val elsewhere = rememberPlayingElsewhere()
@@ -538,12 +506,10 @@ private fun GlassNowPlaying(
                             onClick = { ChatJamManager.openSheet() }
                         )
                         elsewhere != null -> PlayingOnLine(elsewhere, isPlaying)
-                        else -> Text(
+                        else -> FadingLine(
                             text = currentTrack.artist,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                            color = content.copy(alpha = 0.70f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            style = AccessoryArtistStyle,
+                            color = content.copy(alpha = 0.70f)
                         )
                     }
                 }
@@ -551,44 +517,14 @@ private fun GlassNowPlaying(
                     MiniPlayerJamBadge(
                         session = jamSession,
                         onClick = { ChatJamManager.openSheet() },
-                        modifier = Modifier.padding(end = 2.dp)
-                    )
-                } else {
-                    IconButton(onClick = onFavoriteToggle, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = stringResource(R.string.mini_player_favorite),
-                            tint = content.copy(alpha = if (isFavorite) 1f else 0.70f),
-                            modifier = Modifier
-                                .size(20.dp)
-                                .graphicsLayer { scaleX = favScale; scaleY = favScale }
-                        )
-                    }
-                }
-                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                    if (isLoading) {
-                        CircularProgressIndicator(color = content, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
-                    } else {
-                        IconButton(onClick = onPlayPause, modifier = Modifier.size(40.dp)) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = stringResource(if (isPlaying) R.string.mini_player_pause else R.string.mini_player_play),
-                                tint = content,
-                                modifier = Modifier.size(32.dp)
-                            )
-                        }
-                    }
-                }
-                IconButton(onClick = onSkipNext, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.SkipNext,
-                        contentDescription = stringResource(R.string.mini_player_next),
-                        tint = content,
-                        modifier = Modifier.size(25.dp)
+                        modifier = Modifier.padding(end = 4.dp)
                     )
                 }
+                MiniPlayPauseGlyph(isPlaying = isPlaying, isLoading = isLoading, tint = content, onClick = onPlayPause, slot = 40.dp, glyph = 29.dp)
+                // Glyph centres 44dp apart, as Apple's are.
+                Spacer(Modifier.width(4.dp))
+                MiniSkipGlyph(tint = content, onClick = onSkipNext)
             }
-        }
         }
     }
 }
@@ -598,6 +534,8 @@ private fun GlassInlineNowPlaying(
     track: Track,
     isPlaying: Boolean,
     isLoading: Boolean,
+    positionMs: Long,
+    durationMs: Long,
     onPlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
@@ -609,18 +547,21 @@ private fun GlassInlineNowPlaying(
     modifier: Modifier = Modifier
 ) {
     val content = glassContentColor()
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberLFlyHaptics()
     val jamSession by ChatJamManager.session.collectAsState()
+    val pressSource = remember { MutableInteractionSource() }
+    val pressScale = rememberGlassPressScale(pressSource)
     Row(
         modifier = modifier
             .height(GlassBarHeight)
+            .reportMiniPlayerSurface()
             .miniPlayerGestures(
                 onNext = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.play(Haptic.SkipNext)
                     onSkipNext()
                 },
                 onPrevious = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.play(Haptic.SkipPrevious)
                     onSkipPrevious()
                 },
                 onPullStart = onPullStart,
@@ -628,42 +569,25 @@ private fun GlassInlineNowPlaying(
                 onPullRelease = onPullRelease,
                 reduceMotion = LocalMotionPreferences.current.reduceMotion
             )
+            .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
             .chromeLiquidGlass(GlassPillShape, fallback)
             .then(
                 if (jamSession.isActive) Modifier.border(1.1.dp, MiniPlayerJamGradient, GlassPillShape)
                 else Modifier
             )
-            .clickable(onClick = onOpenPlayer)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .clickable(interactionSource = pressSource, indication = null, onClick = onOpenPlayer)
+            .padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(Color.White.copy(alpha = 0.10f)),
-            contentAlignment = Alignment.Center
-        ) {
-            if (!track.artworkUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = track.artworkUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(32.dp)
-                )
-            } else {
-                Icon(Icons.Default.MusicNote, null, tint = content.copy(alpha = 0.7f), modifier = Modifier.size(18.dp))
-            }
-        }
+        MiniPlayerArtwork(track, size = AccessoryArtSize, jam = false, content = content)
         Spacer(Modifier.width(8.dp))
         val elsewhere = rememberPlayingElsewhere()
+        // Title and artist at both densities, as Apple's accessory has them; only the width changes.
         Column(Modifier.weight(1f)) {
-            Text(
+            FadingLine(
                 text = track.title,
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                color = content,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                style = AccessoryTitleStyle,
+                color = content
             )
             when {
                 jamSession.isActive -> MiniPlayerJamLine(
@@ -671,23 +595,181 @@ private fun GlassInlineNowPlaying(
                     onClick = { ChatJamManager.openSheet() }
                 )
                 elsewhere != null -> PlayingOnLine(elsewhere, isPlaying, fontSize = 11.sp)
+                else -> FadingLine(
+                    text = track.artist,
+                    style = AccessoryArtistStyle,
+                    color = content.copy(alpha = 0.70f)
+                )
             }
         }
-        Spacer(Modifier.width(4.dp))
-        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-            if (isLoading) {
-                CircularProgressIndicator(color = content, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
-            } else {
-                IconButton(onClick = onPlayPause, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = stringResource(if (isPlaying) R.string.mini_player_pause else R.string.mini_player_play),
-                        tint = content,
-                        modifier = Modifier.size(28.dp)
+        // Inline drops the skip button: the title is what has to survive the shared width.
+        MiniPlayPauseGlyph(isPlaying = isPlaying, isLoading = isLoading, tint = content, onClick = onPlayPause, slot = 36.dp, glyph = 24.dp)
+    }
+}
+
+/** Apple's tab-bar accessory, measured: ~30pt cover, 13pt semibold title over 12pt artist, set slightly loose. */
+private val AccessoryArtSize = 30.dp
+private val AccessoryTitleStyle = TextStyle(fontFamily = LFlyFont, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.15.sp)
+private val AccessoryArtistStyle = TextStyle(fontFamily = LFlyFont, fontSize = 12.sp, fontWeight = FontWeight.Normal, letterSpacing = 0.35.sp)
+
+/** 1 → 1.04 while pressed, on a soft spring, so the glass gives under the finger. */
+@Composable
+private fun rememberGlassPressScale(source: MutableInteractionSource): Float {
+    val pressed by source.collectIsPressedAsState()
+    val reduceMotion = LocalMotionPreferences.current.reduceMotion
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && !reduceMotion) 1.04f else 1f,
+        animationSpec = Springs.smooth(),
+        label = "accessoryPressScale"
+    )
+    return scale
+}
+
+@Composable
+private fun MiniPlayerArtwork(track: Track, size: Dp, jam: Boolean, content: Color) {
+    val shape = RoundedCornerShape(size * 0.19f)
+    Box(
+        modifier = Modifier
+            .size(size)
+            .reportMiniPlayerArt()
+            .clip(shape)
+            .background(content.copy(alpha = 0.10f))
+            .border(0.5.dp, content.copy(alpha = 0.10f), shape),
+        contentAlignment = Alignment.Center
+    ) {
+        if (!track.artworkUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = track.artworkUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(size)
+            )
+        } else {
+            Icon(Icons.Default.MusicNote, null, tint = content.copy(alpha = 0.6f), modifier = Modifier.size(size * 0.5f))
+        }
+        if (jam) {
+            MiniPlayerJamCornerDot(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(2.dp)
+            )
+        }
+    }
+}
+
+/** One line that fades out at its end instead of an ellipsis, so a long title reads as cut by the edge. */
+@Composable
+private fun FadingLine(text: String, style: TextStyle, color: Color) {
+    var overflows by remember(text) { mutableStateOf(false) }
+    Text(
+        text = text,
+        style = style,
+        color = color,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Clip,
+        onTextLayout = { overflows = it.hasVisualOverflow },
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                if (overflows) {
+                    val fade = 28.dp.toPx().coerceAtMost(size.width)
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(Color.Black, Color.Transparent),
+                            startX = size.width - fade,
+                            endX = size.width
+                        ),
+                        topLeft = Offset(size.width - fade, 0f),
+                        size = Size(fade, size.height),
+                        blendMode = BlendMode.DstIn
                     )
                 }
             }
+    )
+}
+
+/** Plain rounded play/pause glyph; it dips on tap and the two shapes cross-fade. */
+@Composable
+private fun MiniPlayPauseGlyph(
+    isPlaying: Boolean,
+    isLoading: Boolean,
+    tint: Color,
+    onClick: () -> Unit,
+    slot: Dp,
+    glyph: Dp
+) {
+    val haptics = rememberLFlyHaptics()
+    val reduceMotion = LocalMotionPreferences.current.reduceMotion
+    val scope = rememberCoroutineScope()
+    val press = remember { Animatable(1f) }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(slot)
+            .clip(CircleShape)
+            .clickable(enabled = !isLoading) {
+                haptics.play((if (isPlaying) Haptic.Pause else Haptic.Play))
+                if (!reduceMotion) scope.launch {
+                    press.snapTo(0.82f)
+                    press.animateTo(1f, Springs.bouncy())
+                }
+                onClick()
+            }
+    ) {
+        if (isLoading) {
+            CircularProgressIndicator(color = tint, strokeWidth = 2.dp, modifier = Modifier.size(glyph * 0.7f))
+        } else {
+            Crossfade(targetState = isPlaying, animationSpec = tween(if (reduceMotion) 0 else 140), label = "miniPlayPause") { playing ->
+                Icon(
+                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = stringResource(if (playing) R.string.mini_player_pause else R.string.mini_player_play),
+                    tint = tint,
+                    modifier = Modifier
+                        .size(glyph)
+                        .graphicsLayer { scaleX = press.value; scaleY = press.value }
+                )
+            }
         }
+    }
+}
+
+/** Apple-style forward glyph (two triangles, squashed a little); it nudges right on tap. */
+@Composable
+private fun MiniSkipGlyph(tint: Color, onClick: () -> Unit) {
+    val haptics = rememberLFlyHaptics()
+    val reduceMotion = LocalMotionPreferences.current.reduceMotion
+    val scope = rememberCoroutineScope()
+    val nudge = remember { Animatable(0f) }
+    val density = LocalDensity.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .clickable {
+                haptics.play(Haptic.SkipNext)
+                if (!reduceMotion) scope.launch {
+                    nudge.snapTo(0f)
+                    nudge.animateTo(1f, tween(90))
+                    nudge.animateTo(0f, Springs.bouncy())
+                }
+                onClick()
+            }
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.FastForward,
+            contentDescription = stringResource(R.string.mini_player_next),
+            tint = tint,
+            modifier = Modifier
+                .size(25.dp)
+                .graphicsLayer {
+                    scaleY = 0.85f
+                    translationX = nudge.value * with(density) { 5.dp.toPx() }
+                }
+        )
     }
 }
 
@@ -703,7 +785,7 @@ private fun GlassTabPill(
     if (items.isEmpty()) return
     val content = glassContentColor()
     val motionPrefs = LocalMotionPreferences.current
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberLFlyHaptics()
     val density = LocalDensity.current
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
     val isRtl = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl
@@ -811,7 +893,7 @@ private fun GlassTabPill(
                                 val tick = absolute.roundToInt()
                                 if (tick != lastHapticTab) {
                                     lastHapticTab = tick
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.play(Haptic.Tick)
                                 }
                             }
                         )
@@ -831,7 +913,7 @@ private fun GlassTabPill(
                                 indication = null
                             ) {
                                 if (!selected) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.play(Haptic.Select)
                                     val targetIndex = items.indexOfFirst { it.tab == item.tab }
                                     if (targetIndex >= 0) pill.animateTo(targetIndex)
                                 }
@@ -865,7 +947,7 @@ private fun GlassTabPill(
                         Text(
                             text = stringResource(item.titleRes),
                             color = if (selected) content else content.copy(alpha = 0.65f),
-                            fontSize = 10.5.sp,
+                            fontSize = 11.sp,
                             lineHeight = 13.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
@@ -957,7 +1039,7 @@ private fun SharedTransitionScope.sharedElementModifier(
 ): Modifier = Modifier.sharedBounds(
     sharedContentState = rememberSharedContentState(key),
     animatedVisibilityScope = animatedVisibilityScope,
-    enter = fadeIn(tween(170)),
-    exit = fadeOut(tween(130)),
+    enter = fadeIn(tween(160)),
+    exit = fadeOut(tween(160)),
     resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds
 )

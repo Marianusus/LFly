@@ -39,6 +39,8 @@
     <string name="library_search_hint">Cerca playlist, artisti o brani…</string>
     <string name="library_collection_search_hint">Cerca in questa raccolta…</string>
     <string name="library_search_empty">Nessun risultato trovato</string>
+    <string name="library_artists_empty_title">Nessun artista seguito</string>
+    <string name="library_artists_empty_body">Gli artisti che segui compariranno qui.</string>
     <string name="library_filter_all">Tutto</string>
     <string name="library_filter_playlists">Playlist</string>
     <string name="library_filter_mixes">Mix</string>

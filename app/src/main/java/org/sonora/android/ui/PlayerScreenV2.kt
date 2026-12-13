@@ -1,5 +1,16 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.rememberHeartPulse
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import org.sonora.android.ui.theme.Springs
+import org.sonora.android.ui.components.playerHeroMorph
 import androidx.compose.runtime.collectAsState
 import androidx.compose.material.icons.filled.Speaker
 import androidx.activity.compose.BackHandler
@@ -239,6 +250,22 @@ fun PlayerScreenV2(
     modifier: Modifier = Modifier
 ) {
     val currentTrack = playbackState.currentTrack ?: return
+    // Every transport and toggle in the player answers with its own haptic.
+    val feel = rememberLFlyHaptics()
+    @Suppress("NAME_SHADOWING")
+    val onPlayPause = { feel.play(if (playbackState.isPlaying) Haptic.Pause else Haptic.Play); onPlayPause() }
+    @Suppress("NAME_SHADOWING")
+    val onPlayNext = { feel.play(Haptic.SkipNext); onPlayNext() }
+    @Suppress("NAME_SHADOWING")
+    val onPlayPrevious = { feel.play(Haptic.SkipPrevious); onPlayPrevious() }
+    @Suppress("NAME_SHADOWING")
+    val onToggleShuffle = { feel.play(Haptic.Select); onToggleShuffle() }
+    @Suppress("NAME_SHADOWING")
+    val onToggleRepeat = { feel.play(Haptic.Select); onToggleRepeat() }
+    @Suppress("NAME_SHADOWING")
+    val onToggleFavorite = { t: Track -> feel.play(if (isFavorite) Haptic.ToggleOff else Haptic.ToggleOn); onToggleFavorite(t) }
+    @Suppress("NAME_SHADOWING")
+    val onToggleDislike = { t: Track -> feel.play(Haptic.Tap); onToggleDislike(t) }
     val scheme = LocalBackgroundScheme.current
     val gradient = rememberArtworkGradient(currentTrack.artworkUrl, scheme.accent)
 
@@ -264,7 +291,7 @@ fun PlayerScreenV2(
         } else {
             queueProgress.animateTo(
                 targetValue = target,
-                animationSpec = tween(420, easing = FastOutSlowInEasing)
+                animationSpec = tween(400, easing = FastOutSlowInEasing)
             )
         }
     }
@@ -369,6 +396,7 @@ fun PlayerScreenV2(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(coverHeight)
+                    .playerHeroMorph()
                     .graphicsLayer {
                         val p = queueSlide
                         val scale = 1f + (heroScale - 1f) * p
@@ -611,8 +639,8 @@ fun PlayerScreenV2(
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(6f),
-            enter = fadeIn(tween(260)) + slideInVertically(tween(320)) { it / 4 },
-            exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { it / 4 }
+            enter = fadeIn(tween(240)) + slideInVertically(tween(400)) { it / 4 },
+            exit = fadeOut(tween(240)) + slideOutVertically(tween(240)) { it / 4 }
         ) {
             LyricsView(
                 track = currentTrack,
@@ -663,7 +691,7 @@ private fun HeroCover(
     val scope = rememberCoroutineScope()
     val offset = remember { Animatable(0f) }
     var widthPx by remember { mutableFloatStateOf(1f) }
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberLFlyHaptics()
     val peek = when {
         offset.value > 0f -> previousTrack
         offset.value < 0f -> nextTrack
@@ -681,11 +709,10 @@ private fun HeroCover(
                         val current = offset.value
                         scope.launch {
                             if (kotlin.math.abs(current) > threshold) {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 val forward = current < 0f
                                 offset.animateTo(
                                     targetValue = if (forward) -widthPx else widthPx,
-                                    animationSpec = tween(180)
+                                    animationSpec = tween(160)
                                 )
                                 if (forward) {
                                     if (canGoNext) onNext()
@@ -694,7 +721,7 @@ private fun HeroCover(
                                 }
                                 offset.snapTo(0f)
                             } else {
-                                offset.animateTo(0f, tween(180))
+                                offset.animateTo(0f, tween(160))
                             }
                         }
                     },
@@ -849,7 +876,7 @@ private fun TrackMetaRow(
                 track = track,
                 style = MaterialTheme.typography.bodyLarge.copy(
                     fontWeight = FontWeight.Normal,
-                    fontSize = 19.sp,
+                    fontSize = 20.sp,
                     lineHeight = 24.sp,
                     letterSpacing = (-0.38).sp
                 ),
@@ -861,14 +888,7 @@ private fun TrackMetaRow(
         }
         }
 
-        val heartScale by animateFloatAsState(
-            targetValue = if (isFavorite) 1.10f else 1f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMedium
-            ),
-            label = "playerHeartScale"
-        )
+        val heartPulse = rememberHeartPulse(isFavorite)
         BareIconButton(
             onClick = onToggleFavorite,
             enabled = controlsAlpha > 0.2f,
@@ -883,8 +903,9 @@ private fun TrackMetaRow(
                 modifier = Modifier
                     .size(26.dp)
                     .graphicsLayer {
-                        scaleX = heartScale
-                        scaleY = heartScale
+                        val beat = heartPulse()
+                        scaleX = beat
+                        scaleY = beat
                     }
             )
         }
@@ -1068,24 +1089,20 @@ private fun TransportRow(
     onPrevious: () -> Unit,
     onNext: () -> Unit
 ) {
+    val playLabel = stringResource(R.string.player_play)
+    val pauseLabel = stringResource(R.string.player_pause)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(
-            onClick = onPrevious,
-            modifier = Modifier
-                .size(62.dp)
-                .pressScale()
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.flamingo_rewind),
-                contentDescription = stringResource(R.string.player_previous),
-                tint = ink,
-                modifier = Modifier.size(38.dp)
-            )
-        }
+        TransportSkipButton(
+            painter = painterResource(R.drawable.flamingo_rewind),
+            contentDescription = stringResource(R.string.player_previous),
+            ink = ink,
+            direction = -1,
+            onClick = onPrevious
+        )
 
         Box(modifier = Modifier.size(76.dp), contentAlignment = Alignment.Center) {
             if (playbackState.isLoading) {
@@ -1095,39 +1112,124 @@ private fun TransportRow(
                     modifier = Modifier.size(44.dp)
                 )
             } else {
-                IconButton(
-                    onClick = onPlayPause,
+                val playSource = remember { MutableInteractionSource() }
+                TransportBubble(source = playSource, ink = ink, size = 76.dp)
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(72.dp)
-                        .pressScale()
+                        .size(76.dp)
+                        .pressScale(playSource, pressedScale = 0.86f)
+                        .clickable(
+                            interactionSource = playSource,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = onPlayPause
+                        )
+                        .semantics {
+                            contentDescription = if (playbackState.isPlaying) pauseLabel else playLabel
+                        }
                 ) {
-                    Icon(
-                        painter = painterResource(
-                            if (playbackState.isPlaying) R.drawable.flamingo_pause else R.drawable.flamingo_play
-                        ),
-                        contentDescription = if (playbackState.isPlaying) {
-                            stringResource(R.string.player_pause)
-                        } else {
-                            stringResource(R.string.player_play)
+                    // Pause and play trade places: the old glyph shrinks away as the new one
+                    // grows in, so the button reads as one control changing state.
+                    AnimatedContent(
+                        targetState = playbackState.isPlaying,
+                        transitionSpec = {
+                            (fadeIn(tween(160)) + scaleIn(spring(dampingRatio = 0.6f, stiffness = 520f), initialScale = 0.5f)) togetherWith
+                                (fadeOut(tween(110)) + scaleOut(tween(140), targetScale = 0.5f))
                         },
-                        tint = ink,
-                        modifier = Modifier.size(46.dp)
-                    )
+                        label = "transportPlayPause"
+                    ) { playing ->
+                        Icon(
+                            painter = painterResource(if (playing) R.drawable.flamingo_pause else R.drawable.flamingo_play),
+                            contentDescription = null,
+                            tint = ink,
+                            modifier = Modifier.size(46.dp)
+                        )
+                    }
                 }
             }
         }
 
-        IconButton(
-            onClick = onNext,
+        TransportSkipButton(
+            painter = painterResource(R.drawable.flamingo_fforward),
+            contentDescription = stringResource(R.string.player_next),
+            ink = ink,
+            direction = 1,
+            onClick = onNext
+        )
+    }
+}
+
+/** The soft disc that lights up behind a transport button while it is held, as on iOS. */
+@Composable
+private fun TransportBubble(source: MutableInteractionSource, ink: Color, size: Dp) {
+    val pressed by source.collectIsPressedAsState()
+    val alpha by animateFloatAsState(
+        targetValue = if (pressed) 0.14f else 0f,
+        animationSpec = if (pressed) tween(60) else tween(260),
+        label = "transportBubble"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 1f else 0.8f,
+        animationSpec = if (pressed) spring(dampingRatio = 1f, stiffness = 1200f) else tween(260),
+        label = "transportBubbleScale"
+    )
+    Box(
+        Modifier
+            .size(size)
+            .graphicsLayer {
+                this.alpha = alpha
+                scaleX = scale
+                scaleY = scale
+            }
+            .background(ink, CircleShape)
+    )
+}
+
+/**
+ * Previous / next: the glyph sinks under the finger and, on a tap, darts a few dp the way the
+ * song is going before springing home.
+ */
+@Composable
+private fun TransportSkipButton(
+    painter: androidx.compose.ui.graphics.painter.Painter,
+    contentDescription: String,
+    ink: Color,
+    direction: Int,
+    onClick: () -> Unit
+) {
+    val source = remember { MutableInteractionSource() }
+    val nudge = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val reduceMotion = LocalMotionPreferences.current.reduceMotion
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(66.dp)) {
+        TransportBubble(source = source, ink = ink, size = 62.dp)
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(62.dp)
-                .pressScale()
+                .pressScale(source, pressedScale = 0.84f)
+                .clickable(
+                    interactionSource = source,
+                    indication = null,
+                    role = Role.Button,
+                    onClickLabel = contentDescription
+                ) {
+                    onClick()
+                    if (!reduceMotion) scope.launch {
+                        nudge.snapTo(0f)
+                        nudge.animateTo(1f, tween(90, easing = FastOutLinearInEasing))
+                        nudge.animateTo(0f, spring(dampingRatio = 0.5f, stiffness = 380f))
+                    }
+                }
         ) {
             Icon(
-                painter = painterResource(R.drawable.flamingo_fforward),
-                contentDescription = stringResource(R.string.player_next),
+                painter = painter,
+                contentDescription = contentDescription,
                 tint = ink,
-                modifier = Modifier.size(38.dp)
+                modifier = Modifier
+                    .size(38.dp)
+                    .graphicsLayer { translationX = nudge.value * direction * 7.dp.toPx() }
             )
         }
     }
@@ -1223,7 +1325,7 @@ private fun CurrentLyricStrip(
         modifier = Modifier
             .fillMaxWidth()
             .height(30.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 2.dp),
         contentAlignment = Alignment.CenterStart

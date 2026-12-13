@@ -21,4 +21,5 @@
         <item quantity="few">%1$d melodii</item>
         <item quantity="other">%1$d de melodii</item>
     </plurals>
+    <string name="yt_detail_latest_release">Cea mai nouă lansare</string>
 </resources>

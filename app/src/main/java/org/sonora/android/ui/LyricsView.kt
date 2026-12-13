@@ -1,5 +1,9 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.components.LFlyMenuSeparator
+import androidx.compose.material3.LocalContentColor
+import org.sonora.android.ui.components.LFlyMenuItem
+import org.sonora.android.ui.components.LFlyDropdownMenu
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
@@ -56,8 +60,6 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -436,7 +438,7 @@ fun LyricsView(
                                                 style = MaterialTheme.typography.bodyLarge.copy(
                                                     color = Color.White,
                                                     lineHeight = 30.sp,
-                                                    fontSize = 21.sp,
+                                                    fontSize = 22.sp,
                                                     fontWeight = FontWeight.Medium
                                                 )
                                             )
@@ -683,7 +685,7 @@ private fun SyncedLyricsList(
                     }
                     val lineStyle = MaterialTheme.typography.headlineSmall.copy(
                         fontWeight = FontWeight.Bold,
-                        fontSize = 30.sp,
+                        fontSize = 28.sp,
                         lineHeight = 40.sp
                     )
                     val timed = remember(line, nextLineStartMs) { LyricsTiming.wordTimingsForLine(line, nextLineStartMs) }
@@ -927,20 +929,19 @@ private fun LyricsFooter(
                     )
                 }
 
-                DropdownMenu(
+                LFlyDropdownMenu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                     shape = RoundedCornerShape(16.dp),
                     containerColor = SonoraOpaqueSurfaceCard,
                     border = androidx.compose.foundation.BorderStroke(1.dp, SonoraTheme.colors.cardBorder)
                 ) {
-                    DropdownMenuItem(
+                    LFlyMenuItem(
                         text = {
                             Text(
                                 text = stringResource(
                                     if (translateLyrics) R.string.lyrics_translate_on else R.string.lyrics_translate_off
-                                ),
-                                color = SonoraTextPrimary
+                                )
                             )
                         },
                         leadingIcon = {
@@ -964,14 +965,13 @@ private fun LyricsFooter(
                             onToggleTranslate(!translateLyrics)
                         }
                     )
-                    DropdownMenuItem(
+                    LFlyMenuItem(
                         text = {
                             Text(
                                 text = stringResource(
                                     R.string.lyrics_language_format,
                                     translationLanguageLabel(targetLang)
-                                ),
-                                color = SonoraTextPrimary
+                                )
                             )
                         },
                         leadingIcon = {
@@ -986,22 +986,21 @@ private fun LyricsFooter(
                             onOpenLanguagePicker()
                         }
                     )
-                    HorizontalDivider(color = SonoraTheme.colors.cardBorder)
-                    DropdownMenuItem(
+                    LFlyMenuSeparator()
+                    LFlyMenuItem(
                         text = {
                             Text(
                                 text = stringResource(
                                     R.string.lyrics_source_format,
                                     activeSource?.label ?: stringResource(R.string.lyrics_source_automatic),
-                                ),
-                                color = SonoraTextPrimary
+                                )
                             )
                         },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Default.Star,
                                 contentDescription = null,
-                                tint = SonoraTextSecondary
+                                tint = LocalContentColor.current
                             )
                         },
                         onClick = {
@@ -1010,14 +1009,13 @@ private fun LyricsFooter(
                         }
                     )
                     if (hasSyncedLyrics) {
-                        DropdownMenuItem(
+                        LFlyMenuItem(
                             text = {
                                 Text(
                                     text = stringResource(
                                         R.string.lyrics_sync_offset_format,
                                         formatLyricsOffset(lyricsOffsetMs),
-                                    ),
-                                    color = SonoraTextPrimary
+                                    )
                                 )
                             },
                             leadingIcon = {
@@ -1033,14 +1031,14 @@ private fun LyricsFooter(
                             }
                         )
                     }
-                    HorizontalDivider(color = SonoraTheme.colors.cardBorder)
+                    LFlyMenuSeparator()
                     listOf(
                         HighlightMode.AUTO to stringResource(R.string.lyrics_highlight_auto),
                         HighlightMode.WORD to stringResource(R.string.lyrics_highlight_word),
                         HighlightMode.LINE to stringResource(R.string.lyrics_highlight_line)
                     ).forEach { (mode, label) ->
-                        DropdownMenuItem(
-                            text = { Text(label, color = SonoraTextPrimary) },
+                        LFlyMenuItem(
+                            text = { Text(label) },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Default.Star,

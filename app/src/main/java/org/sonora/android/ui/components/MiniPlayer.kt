@@ -1,5 +1,8 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import org.sonora.android.ui.theme.Springs
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.runtime.collectAsState
@@ -155,7 +158,7 @@ fun MiniPlayer(
         Modifier
     }
 
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberLFlyHaptics()
     val motion = LocalMotionPreferences.current
 
     Card(
@@ -165,11 +168,11 @@ fun MiniPlayer(
             .then(sharedSurfaceModifier)
             .miniPlayerGestures(
                 onNext = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.play(Haptic.SkipNext)
                     onSkipNext()
                 },
                 onPrevious = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.play(Haptic.SkipPrevious)
                     onSkipPrevious()
                 },
                 onPullStart = onPullStart,
@@ -291,10 +294,7 @@ fun MiniPlayer(
 
                 val favScale by animateFloatAsState(
                     targetValue = if (isFavorite) 1.2f else 1.0f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    ),
+                    animationSpec = Springs.bouncy(),
                     label = "favScale"
                 )
                 val favColor by animateColorAsState(
@@ -471,10 +471,7 @@ internal fun Modifier.miniPlayerGestures(
                         animate(
                             initialValue = from,
                             targetValue = 0f,
-                            animationSpec = spring(
-                                dampingRatio = 0.65f,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
+                            animationSpec = Springs.bouncy()
                         ) { value, _ -> lift.floatValue = value }
                     }
                 }

@@ -341,7 +341,7 @@ private fun OfflineLyricsRow(
             TrackThumb(
                 url = track.coverUrl,
                 size = 48.dp,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 contentDescription = track.title,
             )
             Spacer(modifier = Modifier.width(Spacing.md))

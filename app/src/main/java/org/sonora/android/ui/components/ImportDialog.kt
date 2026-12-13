@@ -393,7 +393,7 @@ fun YouTubeImportBody(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp)),
+                                .clip(RoundedCornerShape(4.dp)),
                             color = YouTubeBrandRed,
                             trackColor = SonoraSurfaceHighlight
                         )
@@ -402,7 +402,7 @@ fun YouTubeImportBody(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp)),
+                                .clip(RoundedCornerShape(4.dp)),
                             color = YouTubeBrandRed,
                             trackColor = SonoraSurfaceHighlight
                         )

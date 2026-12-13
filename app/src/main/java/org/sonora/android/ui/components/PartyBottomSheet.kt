@@ -238,7 +238,7 @@ private fun PartyHeader(
             )
             Text(
                 text = stringResource(R.string.party_subtitle),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                 color = Color.White.copy(alpha = 0.55f),
                 maxLines = 2
             )
@@ -357,7 +357,7 @@ private fun PartyRadarCard(
         modifier = modifier
             .fillMaxWidth()
             .height(176.dp)
-            .clip(RoundedCornerShape(26.dp))
+            .clip(RoundedCornerShape(28.dp))
             .background(
                 Brush.radialGradient(
                     colors = listOf(
@@ -367,7 +367,7 @@ private fun PartyRadarCard(
                     )
                 )
             )
-            .border(1.dp, Color.White.copy(alpha = 0.075f), RoundedCornerShape(26.dp)),
+            .border(1.dp, Color.White.copy(alpha = 0.075f), RoundedCornerShape(28.dp)),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -447,7 +447,7 @@ private fun PartyRadarCard(
             text = stringResource(R.string.party_title).uppercase(),
             style = MaterialTheme.typography.labelSmall.copy(
                 fontWeight = FontWeight.Bold,
-                fontSize = 8.5.sp,
+                fontSize = 9.sp,
                 letterSpacing = 1.5.sp
             ),
             color = Color.White.copy(alpha = 0.34f),
@@ -488,7 +488,7 @@ private fun PartyIdleContent(
         )
         Text(
             text = stringResource(R.string.party_create_hint),
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
             color = Color.White.copy(alpha = 0.48f),
             modifier = Modifier.padding(horizontal = 4.dp)
         )
@@ -614,7 +614,7 @@ private fun PartyIdleContent(
         } else if (!state.busy) {
             Text(
                 text = stringResource(R.string.party_nearby_empty),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                 color = Color.White.copy(alpha = 0.42f),
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
@@ -636,7 +636,7 @@ private fun PartyPrimaryButton(
         modifier = modifier
             .fillMaxWidth()
             .height(54.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(
                 Brush.linearGradient(
                     listOf(
@@ -645,7 +645,7 @@ private fun PartyPrimaryButton(
                     )
                 )
             )
-            .border(1.dp, Color.White.copy(alpha = 0.20f * alpha), RoundedCornerShape(18.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.20f * alpha), RoundedCornerShape(20.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 18.dp),
         horizontalArrangement = Arrangement.Center,
@@ -698,7 +698,7 @@ private fun GlassPartyButton(
             text = label,
             style = MaterialTheme.typography.bodyMedium.copy(
                 fontWeight = FontWeight.Medium,
-                fontSize = 12.5.sp
+                fontSize = 13.sp
             ),
             color = Color.White.copy(alpha = 0.88f),
             maxLines = 1
@@ -716,9 +716,9 @@ private fun NearbyPartyRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(Color.White.copy(alpha = 0.05f))
-            .border(1.dp, Color.White.copy(alpha = 0.065f), RoundedCornerShape(18.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.065f), RoundedCornerShape(20.dp))
             .clickable(onClick = onJoin)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -831,7 +831,7 @@ private fun PartyHostContent(
         if (state.guests.isEmpty()) {
             Text(
                 text = stringResource(R.string.party_waiting_guests),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                 color = Color.White.copy(alpha = 0.42f)
             )
         } else {
@@ -948,7 +948,7 @@ private fun SessionCodeCard(
                 text = code,
                 style = MaterialTheme.typography.headlineSmall.copy(
                     fontWeight = FontWeight.Bold,
-                    fontSize = 25.sp,
+                    fontSize = 24.sp,
                     letterSpacing = 3.5.sp
                 ),
                 color = scheme.accent,
@@ -965,7 +965,7 @@ private fun SessionCodeCard(
                 Spacer(Modifier.width(5.dp))
                 Text(
                     text = stringResource(R.string.party_tap_copy),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                     color = Color.White.copy(alpha = 0.52f)
                 )
             }
@@ -1003,7 +1003,7 @@ private fun GuestChip(
         Spacer(Modifier.width(7.dp))
         Text(
             text = nick,
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
             color = Color.White.copy(alpha = 0.82f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -1034,9 +1034,9 @@ private fun PartyGuestContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(24.dp))
                 .background(Color.White.copy(alpha = 0.05f))
-                .border(1.dp, Color.White.copy(alpha = 0.075f), RoundedCornerShape(22.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.075f), RoundedCornerShape(24.dp))
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1101,7 +1101,7 @@ private fun PartyGuestContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(Color.White.copy(alpha = 0.04f))
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1115,7 +1115,7 @@ private fun PartyGuestContent(
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = stringResource(R.string.party_action_not_allowed),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                     color = Color.White.copy(alpha = 0.48f)
                 )
             }
@@ -1153,7 +1153,7 @@ private fun SwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp),
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
             color = Color.White.copy(alpha = 0.84f),
             modifier = Modifier
                 .weight(1f)
@@ -1193,7 +1193,7 @@ private fun NudgeSlider(nudgeMs: Long, onNudgeChange: (Long) -> Unit) {
                 text = stringResource(R.string.party_nudge),
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.5.sp
+                    fontSize = 13.sp
                 ),
                 color = Color.White.copy(alpha = 0.84f)
             )
@@ -1218,7 +1218,7 @@ private fun NudgeSlider(nudgeMs: Long, onNudgeChange: (Long) -> Unit) {
         )
         Text(
             text = stringResource(R.string.party_nudge_hint),
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
             color = Color.White.copy(alpha = 0.42f)
         )
     }
@@ -1254,7 +1254,7 @@ private fun PermissionCard(onRequestPermissions: () -> Unit) {
             Spacer(Modifier.width(10.dp))
             Text(
                 text = stringResource(R.string.party_permissions),
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp),
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                 color = Color.White.copy(alpha = 0.78f),
                 modifier = Modifier.weight(1f)
             )
@@ -1268,7 +1268,7 @@ private fun PermissionCard(onRequestPermissions: () -> Unit) {
                 containerColor = scheme.accent,
                 contentColor = Color.White
             ),
-            shape = RoundedCornerShape(15.dp)
+            shape = RoundedCornerShape(16.dp)
         ) {
             Text(stringResource(R.string.party_grant), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
         }

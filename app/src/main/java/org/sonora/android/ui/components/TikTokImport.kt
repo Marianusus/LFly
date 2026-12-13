@@ -246,7 +246,7 @@ private fun VideoPreview(video: TikTokVideo) {
         Box(
             modifier = Modifier
                 .size(width = 54.dp, height = 72.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(12.dp))
         ) {
             AsyncImage(
                 model = video.coverUrl,

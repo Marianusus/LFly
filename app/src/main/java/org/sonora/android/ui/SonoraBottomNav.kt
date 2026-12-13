@@ -1,5 +1,7 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -100,7 +102,7 @@ fun SonoraBottomNav(
     val motion = LocalMotionPreferences.current
     val chrome = chromeSurface(scheme)
     val density = LocalDensity.current
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberLFlyHaptics()
     val selectedIndex = navItems.indexOfFirst { it.tab == currentTab }.coerceAtLeast(0)
 
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
@@ -210,7 +212,7 @@ fun SonoraBottomNav(
                                 val tickIndex = absolute.roundToInt()
                                 if (tickIndex != lastTickIndex) {
                                     lastTickIndex = tickIndex
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.play(Haptic.Tick)
                                 }
                             }
                         )
@@ -225,7 +227,7 @@ fun SonoraBottomNav(
                         isSelected = isSelected,
                         onClick = {
                             if (!isSelected) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.play(Haptic.Select)
                             }
                             currentOnSelect(item.tab)
                         },

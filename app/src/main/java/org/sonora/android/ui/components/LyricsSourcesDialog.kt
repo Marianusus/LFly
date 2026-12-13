@@ -130,7 +130,7 @@ fun LyricsSourcesDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(SonoraSurfaceHighlight, RoundedCornerShape(14.dp))
+                                    .background(SonoraSurfaceHighlight, RoundedCornerShape(16.dp))
                                     .padding(horizontal = 8.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {

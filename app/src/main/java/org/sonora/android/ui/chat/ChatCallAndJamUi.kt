@@ -165,7 +165,7 @@ internal fun ChatJamBanner(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(38.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(Color.Black.copy(alpha = 0.3f))
             )
         } else {
@@ -173,7 +173,7 @@ internal fun ChatJamBanner(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(38.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(Color.White.copy(alpha = 0.16f))
             ) {
                 Icon(Icons.Default.Headphones, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
@@ -333,7 +333,7 @@ internal fun ChatJamSheet(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(64.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(16.dp))
                                 .background(Color.Black.copy(alpha = 0.3f))
                         ) {
                             if (!shownTrack?.artworkUrl.isNullOrBlank()) {
@@ -374,7 +374,7 @@ internal fun ChatJamSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(20.dp))
                                 .background(Color.Black.copy(alpha = 0.28f))
                                 .padding(vertical = 6.dp)
                         ) {
@@ -581,7 +581,7 @@ internal fun ChatJamSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(JamCardSurface)
                             .padding(horizontal = 14.dp, vertical = 8.dp)
                     ) {
@@ -601,7 +601,7 @@ internal fun ChatJamSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(JamCardSurface)
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
@@ -718,13 +718,13 @@ fun GlobalChatCallAndJamHost(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .shadow(18.dp, RoundedCornerShape(26.dp), ambientColor = Color.Black, spotColor = Color.Black)
-                    .clip(RoundedCornerShape(26.dp))
+                    .shadow(18.dp, RoundedCornerShape(28.dp), ambientColor = Color.Black, spotColor = Color.Black)
+                    .clip(RoundedCornerShape(28.dp))
                     .background(Color(0xFF14141A).copy(alpha = 0.96f))
                     .border(
                         1.dp,
                         Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.2f), JamGreen.copy(alpha = 0.55f))),
-                        RoundedCornerShape(26.dp)
+                        RoundedCornerShape(28.dp)
                     )
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
@@ -911,7 +911,7 @@ private fun FullScreenVoiceCallDialog(
                 text = callState.peerName,
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
-                fontSize = 26.sp,
+                fontSize = 28.sp,
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(6.dp))
@@ -934,9 +934,9 @@ private fun FullScreenVoiceCallDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(24.dp))
                     .background(Color.White.copy(alpha = 0.10f))
-                    .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(22.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(24.dp))
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -951,7 +951,7 @@ private fun FullScreenVoiceCallDialog(
                             model = jamSession.track?.artworkUrl,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(Color.Black.copy(alpha = 0.3f))
+                            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.3f))
                         )
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
@@ -982,7 +982,7 @@ private fun FullScreenVoiceCallDialog(
                         horizontalArrangement = Arrangement.Center,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(Brush.horizontalGradient(listOf(ChatPurple.copy(alpha = 0.55f), ChatPink.copy(alpha = 0.55f))))
                             .clickable(onClick = onStartJamNow)
                             .padding(vertical = 11.dp, horizontal = 14.dp)

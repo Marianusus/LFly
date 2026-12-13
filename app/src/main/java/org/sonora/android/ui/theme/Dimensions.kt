@@ -32,8 +32,9 @@ object Spacing {
 
 /** Motion durations in milliseconds (zeroed by Reduce Motion at read time). */
 object Durations {
-    const val MICRO = 180
+    // Three steps for every timed animation in the app (fades, colour, small moves).
+    const val MICRO = 160
     const val STANDARD = 240
-    const val NAVIGATION = 320
-    const val BACKGROUND = 380
+    const val NAVIGATION = 400
+    const val BACKGROUND = 400
 }

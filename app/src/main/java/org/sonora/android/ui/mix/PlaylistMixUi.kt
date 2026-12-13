@@ -1,5 +1,8 @@
 package org.sonora.android.ui.mix
 
+import androidx.compose.material3.LocalContentColor
+import org.sonora.android.ui.components.LFlyMenuItem
+import org.sonora.android.ui.components.LFlyDropdownMenu
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.offset
 import androidx.compose.material.icons.filled.Close
@@ -13,8 +16,6 @@ import org.sonora.android.playback.automix.AutomixPlanner
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.ui.graphics.PathEffect
@@ -264,24 +265,24 @@ fun PlaylistMixButton(
                 },
             )
         }
-        DropdownMenu(
+        LFlyDropdownMenu(
             expanded = menu,
             onDismissRequest = { menu = false },
             shape = RoundedCornerShape(16.dp),
             containerColor = SonoraOpaqueSurfaceCard,
             border = BorderStroke(1.dp, scheme.glassBorder),
         ) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.playlist_mixing_smart_reorder), color = scheme.onBackground) },
-                leadingIcon = { Icon(Icons.Default.SwapVert, contentDescription = null, tint = scheme.onBackgroundSecondary) },
+            LFlyMenuItem(
+                text = { Text(stringResource(R.string.playlist_mixing_smart_reorder)) },
+                leadingIcon = { Icon(Icons.Default.SwapVert, contentDescription = null, tint = LocalContentColor.current) },
                 onClick = {
                     menu = false
                     onSmartReorder()
                 },
             )
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.playlist_mixing_turn_off), color = scheme.onBackground) },
-                leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null, tint = scheme.onBackgroundSecondary) },
+            LFlyMenuItem(
+                text = { Text(stringResource(R.string.playlist_mixing_turn_off)) },
+                leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null, tint = LocalContentColor.current) },
                 onClick = {
                     menu = false
                     onToggle()

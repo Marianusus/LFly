@@ -1,5 +1,8 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import org.sonora.android.ui.theme.LFlyFont
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -206,9 +209,9 @@ private fun NoteItem(
                     horizontalArrangement = Arrangement.Center,
                     modifier = Modifier
                         .widthIn(min = 56.dp, max = 88.dp)
-                        .clip(RoundedCornerShape(15.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(bubbleBg)
-                        .border(1.dp, bubbleBorder, RoundedCornerShape(15.dp))
+                        .border(1.dp, bubbleBorder, RoundedCornerShape(16.dp))
                         .padding(horizontal = 7.dp, vertical = 5.dp)
                 ) {
                     if (trackCover != null) {
@@ -319,7 +322,7 @@ internal fun FriendNoteSheet(
     myUid: String? = null,
 ) {
     val context = LocalContext.current
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberLFlyHaptics()
     val note = thread.noteNow(now)
     val listening = thread.listening?.fresh(now)
     val track = note?.track ?: listening?.track
@@ -373,9 +376,9 @@ internal fun FriendNoteSheet(
                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold, lineHeight = 30.sp),
                     textAlign = TextAlign.Center,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(22.dp))
+                        .clip(RoundedCornerShape(24.dp))
                         .background(SheetField)
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(24.dp))
                         .padding(horizontal = 20.dp, vertical = 14.dp)
                 )
             }
@@ -428,7 +431,7 @@ internal fun FriendNoteSheet(
                             .clip(CircleShape)
                             .background(SheetField)
                             .clickable {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                haptics.play(Haptic.LongPress)
                                 onReply(emoji, quote)
                                 Toast.makeText(context, sent, Toast.LENGTH_SHORT).show()
                                 onDismiss()
@@ -518,7 +521,7 @@ private fun SongRow(track: Track, isLive: Boolean = false, onPlay: () -> Unit) {
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(54.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(Color.White.copy(alpha = 0.08f))
         )
         Spacer(Modifier.width(12.dp))
@@ -579,7 +582,7 @@ internal fun MyNoteSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp)
         ) {
-            Text(stringResource(R.string.chat_note_yours), fontWeight = FontWeight.Bold, fontSize = 19.sp)
+            Text(stringResource(R.string.chat_note_yours), fontWeight = FontWeight.Bold, fontSize = 20.sp)
             if (remainingHours != null) {
                 Text(
                     stringResource(R.string.chat_note_expires_in, remainingHours),
@@ -606,7 +609,7 @@ internal fun MyNoteSheet(
                 BasicTextField(
                     value = text,
                     onValueChange = { text = it.replace('\n', ' ').take(FriendNote.MAX_CHARS) },
-                    textStyle = TextStyle(color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center),
+                    textStyle = TextStyle(fontFamily = LFlyFont, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center),
                     cursorBrush = SolidColor(ChatPink),
                     maxLines = 3,
                     modifier = Modifier.widthIn(min = 170.dp)
@@ -681,7 +684,7 @@ internal fun MyNoteSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(16.dp))
                                 .background(SheetField)
                                 .clickable { chosenSong = playing }
                                 .padding(horizontal = 12.dp, vertical = 11.dp)
@@ -703,7 +706,7 @@ internal fun MyNoteSheet(
                         horizontalArrangement = Arrangement.Center,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(SheetField)
                             .clickable { pickingSong = true }
                             .padding(horizontal = 12.dp, vertical = 11.dp)

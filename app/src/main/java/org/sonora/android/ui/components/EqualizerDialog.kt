@@ -46,8 +46,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -494,7 +492,7 @@ private fun PresetSelectorSection(
                 Box {
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(SonoraSurfaceHighlight)
                             .clickable(enabled = isEnabled) { dropdownExpanded = true }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -516,7 +514,7 @@ private fun PresetSelectorSection(
                         )
                     }
 
-                    DropdownMenu(
+                    LFlyDropdownMenu(
                         expanded = dropdownExpanded,
                         onDismissRequest = { dropdownExpanded = false },
                         shape = RoundedCornerShape(16.dp),
@@ -525,7 +523,7 @@ private fun PresetSelectorSection(
                     ) {
                         EqualizerPreset.entries.forEach { preset ->
                             val isSelected = preset == currentPreset
-                            DropdownMenuItem(
+                            LFlyMenuItem(
                                 text = {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -649,7 +647,7 @@ private fun GraphicEqualizerSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(64.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(SonoraSurfaceHighlight.copy(alpha = 0.5f))
             )
 
@@ -932,8 +930,8 @@ private fun VerticalEqualizerBandSlider(
                 modifier = Modifier
                     .offset(y = thumbOffsetY)
                     .size(width = thumbWidth, height = thumbHeight)
-                    .shadow(elevation = 6.dp, shape = RoundedCornerShape(10.dp))
-                    .clip(RoundedCornerShape(10.dp))
+                    .shadow(elevation = 6.dp, shape = RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(
                         if (isEnabled) {
                             if (band.gainDb != 0f) SonoraEmerald else Color(0xFFE0E0E0)
@@ -944,7 +942,7 @@ private fun VerticalEqualizerBandSlider(
                     .border(
                         width = 1.dp,
                         color = if (isEnabled) Color.White.copy(alpha = 0.6f) else Color.Transparent,
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(12.dp)
                     ),
                 contentAlignment = Alignment.Center
             ) {

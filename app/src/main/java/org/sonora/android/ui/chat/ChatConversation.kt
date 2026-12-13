@@ -1,5 +1,10 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.components.LFlyMenuItem
+import org.sonora.android.ui.components.LFlyDropdownMenu
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import org.sonora.android.ui.theme.Springs
 import android.Manifest
 import android.content.pm.PackageManager
 import android.widget.Toast
@@ -190,7 +195,7 @@ internal fun ChatConversation(
     val friendId = thread.friend.id
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberLFlyHaptics()
     // Messages already here when the conversation opened stay still; new ones pop in.
     val initialIds = remember(friendId) { thread.messages.mapTo(HashSet()) { it.id } }
     var highlight by remember(friendId, focus) { mutableStateOf(focus) }
@@ -253,7 +258,7 @@ internal fun ChatConversation(
             recElapsedMs = 0L
             recAmps.clear()
             recording = true
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            haptics.play(Haptic.LongPress)
         }
     }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -499,7 +504,7 @@ internal fun ChatConversation(
                                 expandedTimeId = if (expandedTimeId == row.message.id) null else row.message.id
                             },
                             onLongPress = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                haptics.play(Haptic.LongPress)
                                 menuMessage = row.message
                             },
                             onReply = { replyTo = buildReplyFor(row.message) },
@@ -826,7 +831,7 @@ private fun ConversationIntro(thread: ChatThread, onOpenInfo: () -> Unit) {
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = scheme.onBackground,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(scheme.onBackground.copy(alpha = 0.1f))
                     .clickable(onClick = onOpenInfo)
                     .padding(horizontal = 16.dp, vertical = 8.dp)
@@ -860,8 +865,8 @@ private fun MessageRow(
     val message = row.message
     // A new message springs up from its side; one found by search glows for a moment.
     val pop = remember(message.id) { Animatable(if (isNew) 0f else 1f) }
-    LaunchedEffect(message.id) { if (pop.value < 1f) pop.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 380f)) }
-    val glow by androidx.compose.animation.core.animateFloatAsState(if (highlight) 1f else 0f, tween(450), label = "found")
+    LaunchedEffect(message.id) { if (pop.value < 1f) pop.animateTo(1f, Springs.bouncy()) }
+    val glow by androidx.compose.animation.core.animateFloatAsState(if (highlight) 1f else 0f, tween(400), label = "found")
     // The big heart over the bubble, each time a heart is put on it.
     var burst by remember(message.id) { mutableIntStateOf(0) }
     val heart: () -> Unit = {
@@ -870,7 +875,7 @@ private fun MessageRow(
     }
     val mine = message.fromMe
     val density = LocalDensity.current
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberLFlyHaptics()
     val scope = rememberCoroutineScope()
     val drag = remember { Animatable(0f) }
     val trigger = with(density) { 64.dp.toPx() }
@@ -904,7 +909,7 @@ private fun MessageRow(
                     onDragEnd = {
                         if (drag.value >= trigger) onReply()
                         armed = false
-                        scope.launch { drag.animateTo(0f, spring(dampingRatio = 0.7f)) }
+                        scope.launch { drag.animateTo(0f, Springs.bouncy()) }
                     },
                     onDragCancel = {
                         armed = false
@@ -915,7 +920,7 @@ private fun MessageRow(
                         val next = (drag.value + amount * 0.6f).coerceIn(0f, max)
                         if (!armed && next >= trigger) {
                             armed = true
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            haptics.play(Haptic.LongPress)
                         } else if (armed && next < trigger) armed = false
                         scope.launch { drag.snapTo(next) }
                     }
@@ -970,7 +975,7 @@ private fun MessageRow(
         if (reactions.isNotEmpty()) lastReactions = reactions
         AnimatedVisibility(
             visible = reactions.isNotEmpty(),
-            enter = scaleIn(spring(dampingRatio = 0.4f, stiffness = 500f), initialScale = 0.2f) + fadeIn(),
+            enter = scaleIn(Springs.bouncy(), initialScale = 0.2f) + fadeIn(),
             exit = scaleOut(targetScale = 0.4f) + fadeOut(),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -984,9 +989,9 @@ private fun MessageRow(
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(scheme.gradient.last())
-                        .border(1.2.dp, scheme.gradient.first().copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .border(1.2.dp, scheme.gradient.first().copy(alpha = 0.6f), RoundedCornerShape(16.dp))
                         .clickable(onClick = onLongPress)
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
@@ -1073,8 +1078,8 @@ private fun QuotedReply(reply: ChatReply, mine: Boolean, friendName: String, onC
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .padding(top = 2.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .border(1.dp, scheme.onBackground.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(16.dp))
+                .border(1.dp, scheme.onBackground.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
                 .then(if (!note) Modifier.clickable(onClick = onClick) else Modifier)
                 .padding(horizontal = 10.dp, vertical = 6.dp)
         )
@@ -1330,8 +1335,8 @@ private fun HeartBurst(trigger: Int) {
     LaunchedEffect(trigger) {
         alpha.snapTo(1f)
         scale.snapTo(0.2f)
-        scale.animateTo(1.25f, spring(dampingRatio = 0.38f, stiffness = 420f))
-        alpha.animateTo(0f, tween(260))
+        scale.animateTo(1.25f, Springs.bouncy())
+        alpha.animateTo(0f, tween(240))
     }
     Text(
         text = "❤️",
@@ -1367,7 +1372,7 @@ private fun TypingRow(thread: ChatThread, modifier: Modifier = Modifier) {
                 val lift by transition.animateFloat(
                     initialValue = 0f,
                     targetValue = 1f,
-                    animationSpec = infiniteRepeatable(tween(420, delayMillis = i * 140), RepeatMode.Reverse),
+                    animationSpec = infiniteRepeatable(tween(400, delayMillis = i * 140), RepeatMode.Reverse),
                     label = "dot$i"
                 )
                 Box(
@@ -1390,7 +1395,7 @@ private fun ComposerStrip(title: String, body: String, onClose: () -> Unit, cove
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(scheme.onBackground.copy(alpha = 0.07f))
             .padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1442,7 +1447,7 @@ private fun Composer(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(26.dp))
+            .clip(RoundedCornerShape(28.dp))
             .background(scheme.onBackground.copy(alpha = 0.08f))
             .padding(4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1464,19 +1469,19 @@ private fun Composer(
                     modifier = Modifier.size(22.dp)
                 )
             }
-            androidx.compose.material3.DropdownMenu(expanded = musicMenu, onDismissRequest = { musicMenu = false }) {
-                androidx.compose.material3.DropdownMenuItem(
+            LFlyDropdownMenu(expanded = musicMenu, onDismissRequest = { musicMenu = false }) {
+                LFlyMenuItem(
                     text = { Text(stringResource(R.string.chat_share_menu_song)) },
                     leadingIcon = { Icon(Icons.Default.MusicNote, contentDescription = null) },
                     enabled = canAttach,
                     onClick = { musicMenu = false; onAttach() }
                 )
-                androidx.compose.material3.DropdownMenuItem(
+                LFlyMenuItem(
                     text = { Text(stringResource(R.string.chat_share_menu_search_song)) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     onClick = { musicMenu = false; onPickSong() }
                 )
-                androidx.compose.material3.DropdownMenuItem(
+                LFlyMenuItem(
                     text = { Text(stringResource(R.string.chat_share_menu_playlist)) },
                     leadingIcon = { Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
                     onClick = { musicMenu = false; onPickPlaylist() }
@@ -1515,13 +1520,13 @@ private fun Composer(
                     .padding(7.dp)
                     .size(23.dp)
             )
-            androidx.compose.material3.DropdownMenu(expanded = photoMenu, onDismissRequest = { photoMenu = false }) {
-                androidx.compose.material3.DropdownMenuItem(
+            LFlyDropdownMenu(expanded = photoMenu, onDismissRequest = { photoMenu = false }) {
+                LFlyMenuItem(
                     text = { Text(stringResource(R.string.moment_take)) },
                     leadingIcon = { Icon(androidx.compose.material.icons.Icons.Default.PhotoCamera, contentDescription = null) },
                     onClick = { photoMenu = false; onCamera() }
                 )
-                androidx.compose.material3.DropdownMenuItem(
+                LFlyMenuItem(
                     text = { Text(stringResource(R.string.moment_pick)) },
                     leadingIcon = { Icon(androidx.compose.material.icons.Icons.Default.PhotoLibrary, contentDescription = null) },
                     onClick = { photoMenu = false; onGallery() }
@@ -1554,7 +1559,7 @@ private fun Composer(
         AnimatedVisibility(visible = !canSend, enter = fadeIn(), exit = fadeOut()) {
             Text(
                 text = "❤️",
-                fontSize = 21.sp,
+                fontSize = 22.sp,
                 modifier = Modifier
                     .clip(CircleShape)
                     .clickable { onSend("❤️") }

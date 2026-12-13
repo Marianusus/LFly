@@ -383,16 +383,10 @@ fun SettingsScreen(
         androidx.compose.animation.AnimatedContent(
             targetState = page,
             transitionSpec = {
-                val forward = targetState != SettingsPage.ROOT
-                if (reduceMotion) {
-                    androidx.compose.animation.fadeIn(tween(150)) togetherWith androidx.compose.animation.fadeOut(tween(150))
-                } else {
-                    val dir = if (forward) 1 else -1
-                    (androidx.compose.animation.slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { w -> dir * w / 3 } +
-                        androidx.compose.animation.fadeIn(tween(220, delayMillis = 60))) togetherWith
-                        (androidx.compose.animation.slideOutHorizontally(tween(320, easing = FastOutSlowInEasing)) { w -> -dir * w / 4 } +
-                            androidx.compose.animation.fadeOut(tween(160)))
-                }
+                org.sonora.android.ui.theme.pushTransition(
+                    back = targetState == SettingsPage.ROOT,
+                    reduceMotion = reduceMotion
+                )
             },
             label = "settingsPage"
         ) { shown ->
@@ -675,7 +669,7 @@ private fun CountryPickerDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { onSelect(country.code) }
                             .padding(horizontal = 8.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -747,7 +741,7 @@ private fun AppLanguageDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { onSelect(tag) }
                             .padding(horizontal = 8.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -863,7 +857,7 @@ private fun ThemeSelectionSection(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(
                                 if (isSelected) accentColor.copy(alpha = 0.14f)
                                 else SonoraSurfaceHighlight
@@ -871,7 +865,7 @@ private fun ThemeSelectionSection(
                             .border(
                                 width = if (isSelected) 1.5.dp else 1.dp,
                                 color = if (isSelected) accentColor else if (style == ThemeStyle.APPLE_LIQUID_GLASS) LiquidGlassCardBorder else Color.Transparent,
-                                shape = RoundedCornerShape(14.dp)
+                                shape = RoundedCornerShape(16.dp)
                             )
                             .clickable { onThemeSelected(style) }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -886,12 +880,12 @@ private fun ThemeSelectionSection(
                             Box(
                                 modifier = Modifier
                                     .size(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(cardBgColor)
                                     .border(
                                         width = 1.dp,
                                         color = if (style == ThemeStyle.APPLE_LIQUID_GLASS) LiquidGlassCardBorder else Color(0x33FFFFFF),
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = RoundedCornerShape(12.dp)
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1691,7 +1685,11 @@ private fun CacheSection(
                 onClick = onClearCache
             )
         }
-        AnimatedVisibility(visible = cacheCleared) {
+        AnimatedVisibility(
+            visible = cacheCleared,
+            enter = androidx.compose.animation.fadeIn(tween(240)) + androidx.compose.animation.expandVertically(tween(240)),
+            exit = androidx.compose.animation.fadeOut(tween(160)) + androidx.compose.animation.shrinkVertically(tween(240))
+        ) {
             SettingsFootnote(
                 text = stringResource(R.string.settings_cache_cleared_message),
                 color = SonoraTheme.colors.primaryAccent,
@@ -1859,7 +1857,7 @@ private fun AboutSonoraSection() {
         Box(
             modifier = Modifier
                 .size(64.dp)
-                .background(SonoraTheme.colors.primaryAccent, RoundedCornerShape(15.dp)),
+                .background(SonoraTheme.colors.primaryAccent, RoundedCornerShape(16.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(

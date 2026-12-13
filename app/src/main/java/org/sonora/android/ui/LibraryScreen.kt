@@ -1,5 +1,12 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.pushTransition
+import androidx.compose.animation.AnimatedContent
+import org.sonora.android.ui.components.SongMenuItems
+import org.sonora.android.ui.components.LFlyMenuItem
+import org.sonora.android.ui.components.LFlyDropdownMenu
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -63,8 +70,6 @@ import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -199,25 +204,6 @@ private sealed interface LibraryShelfItem {
     }
 }
 
-private sealed interface SpotlightEntry {
-    val key: String
-
-    data class Favorites(val tracks: List<Track>) : SpotlightEntry {
-        override val key: String get() = "spot_favorites"
-    }
-
-    data class History(val tracks: List<Track>) : SpotlightEntry {
-        override val key: String get() = "spot_history"
-    }
-
-    data class Downloads(val tracks: List<Track>) : SpotlightEntry {
-        override val key: String get() = "spot_downloads"
-    }
-
-    data class FeaturedShelf(val item: LibraryShelfItem) : SpotlightEntry {
-        override val key: String get() = "spot_${item.key}"
-    }
-}
 
 /**
  * Apple Music / iOS 26 Liquid Glass Library:
@@ -328,18 +314,6 @@ fun LibraryScreen(
         }
     }
 
-    val spotlightEntries = remember(favorites, history, downloadedTracks, showDownloads, allShelf) {
-        buildList<SpotlightEntry> {
-            add(SpotlightEntry.Favorites(favorites))
-            if (history.isNotEmpty()) add(SpotlightEntry.History(history))
-            if (showDownloads) add(SpotlightEntry.Downloads(downloadedTracks))
-            allShelf
-                .sortedByDescending { it.updatedAt }
-                .filter { it.trackCount > 0 }
-                .take(2)
-                .forEach { add(SpotlightEntry.FeaturedShelf(it)) }
-        }
-    }
 
     val matchingArtists = remember(followedArtists, trimmedQuery) {
         if (trimmedQuery.isEmpty()) emptyList()
@@ -375,7 +349,15 @@ fun LibraryScreen(
         modifier = modifier.fillMaxSize(),
         color = if (SonoraTheme.colors.isLiquidGlass) Color.Transparent else SonoraAmoledBlack
     ) {
-        when (val open = subPage) {
+        val libraryMotion = LocalMotionPreferences.current
+        // Favourites, History, Downloads and Artists are pushed over the Library like any page.
+        AnimatedContent(
+            targetState = subPage,
+            transitionSpec = { pushTransition(back = targetState == null, reduceMotion = libraryMotion.reduceMotion) },
+            label = "librarySubPage",
+            modifier = Modifier.fillMaxSize()
+        ) { shownPage ->
+        when (val open = shownPage) {
             is LibrarySubPage.Tracks -> {
                 val collection = open.collection
                 val tracks = when (collection) {
@@ -497,7 +479,7 @@ fun LibraryScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = HomeDimens.Gutter, vertical = 10.dp)
-                                        .homeLiquidGlass(RoundedCornerShape(18.dp))
+                                        .homeLiquidGlass(RoundedCornerShape(20.dp))
                                         .padding(horizontal = 14.dp, vertical = 11.dp)
                                 ) {
                                     Icon(
@@ -541,265 +523,182 @@ fun LibraryScreen(
                             }
                         }
 
-                        // 2. Refracting Liquid Glass Quick-Jump Pills (Favorites / History / Artists / Offline / Import)
+                        // 2. Apple Music-style category list: tinted symbol, name, count, chevron.
+                        //    Plain rows on the page (HIG: no glass in the content layer).
                         if (!isSearching) {
-                            item(key = "lg_quick_pills") {
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = HomeDimens.Gutter),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.padding(top = 10.dp, bottom = 14.dp)
-                                ) {
-                                    item(key = "pill_fav") {
-                                        GlassActionPill(
-                                            icon = Icons.Default.Favorite,
-                                            iconTint = Color(0xFFFF4D6D),
-                                            label = stringResource(LibraryCollection.FAVORITES.titleRes),
-                                            badge = favorites.size.takeIf { it > 0 }?.toString(),
-                                            onClick = { subPage = LibrarySubPage.Tracks(LibraryCollection.FAVORITES) }
-                                        )
-                                    }
-                                    item(key = "pill_hist") {
-                                        GlassActionPill(
-                                            icon = Icons.Default.History,
-                                            iconTint = Color(0xFFFF9F43),
-                                            label = stringResource(LibraryCollection.HISTORY.titleRes),
-                                            badge = history.size.takeIf { it > 0 }?.toString(),
-                                            onClick = { subPage = LibrarySubPage.Tracks(LibraryCollection.HISTORY) }
-                                        )
-                                    }
-                                    if (followedArtists.isNotEmpty()) {
-                                        item(key = "pill_artists") {
-                                            GlassActionPill(
-                                                icon = Icons.Default.Person,
-                                                iconTint = Color(0xFFA66BFF),
-                                                label = stringResource(R.string.library_filter_artists),
-                                                badge = followedArtists.size.toString(),
-                                                onClick = { subPage = LibrarySubPage.Artists }
-                                            )
-                                        }
-                                    }
+                            item(key = "lib_categories") {
+                                Column(modifier = Modifier.padding(top = 6.dp)) {
+                                    LibraryCategoryRow(
+                                        icon = Icons.Default.Favorite,
+                                        tint = Color(0xFFFF375F),
+                                                                                label = stringResource(LibraryCollection.FAVORITES.titleRes),
+                                        count = favorites.size,
+                                        onClick = { subPage = LibrarySubPage.Tracks(LibraryCollection.FAVORITES) },
+                                    )
+                                    LibraryCategoryRow(
+                                        icon = Icons.Default.History,
+                                        tint = Color(0xFFFF9500),
+                                                                                label = stringResource(LibraryCollection.HISTORY.titleRes),
+                                        count = history.size,
+                                        onClick = { subPage = LibrarySubPage.Tracks(LibraryCollection.HISTORY) },
+                                    )
+                                    LibraryCategoryRow(
+                                        icon = Icons.Default.Person,
+                                        tint = Color(0xFFAF52DE),
+                                                                                label = stringResource(R.string.library_filter_artists),
+                                        count = followedArtists.size,
+                                        onClick = { subPage = LibrarySubPage.Artists },
+                                    )
                                     if (showDownloads) {
-                                        item(key = "pill_offline") {
-                                            GlassActionPill(
-                                                icon = Icons.Default.DownloadDone,
-                                                iconTint = Color(0xFF34C759),
-                                                label = stringResource(LibraryCollection.DOWNLOADS.titleRes),
-                                                badge = downloadedTracks.size.takeIf { it > 0 }?.toString(),
-                                                onClick = { subPage = LibrarySubPage.Tracks(LibraryCollection.DOWNLOADS) }
-                                            )
-                                        }
-                                    }
-                                    item(key = "pill_import") {
-                                        GlassActionPill(
-                                            icon = Icons.Default.SwapHoriz,
-                                            iconTint = scheme.accent,
-                                            label = stringResource(R.string.library_quick_import_title),
-                                            badge = null,
-                                            onClick = { showImportDialog = true }
+                                        LibraryCategoryRow(
+                                            icon = Icons.Default.DownloadDone,
+                                            tint = Color(0xFF34C759),
+                                                                                        label = stringResource(LibraryCollection.DOWNLOADS.titleRes),
+                                            count = downloadedTracks.size,
+                                            onClick = { subPage = LibrarySubPage.Tracks(LibraryCollection.DOWNLOADS) },
                                         )
                                     }
+                                    LibraryCategoryRow(
+                                        icon = Icons.Default.SwapHoriz,
+                                        tint = Color(0xFF0A84FF),
+                                                                                label = stringResource(R.string.library_quick_import_title),
+                                        count = null,
+                                        showDivider = false,
+                                        onClick = { showImportDialog = true },
+                                    )
                                 }
-                            }
-
-                            // 3. Snapping Album-Tinted Liquid Glass Spotlight Carousel
-                            item(key = "lg_spotlight") {
-                                SpotlightCarousel(
-                                    entries = spotlightEntries,
-                                    onOpenCollection = { subPage = LibrarySubPage.Tracks(it) },
-                                    onPlayFavorites = onPlayAllFavorites,
-                                    onShuffleFavorites = onShuffleFavorites,
-                                    onPlayHistory = {
-                                        onPlayAllHistory?.invoke() ?: history.firstOrNull()?.let(onTrackClick)
-                                    },
-                                    onPlayDownloads = {
-                                        onPlayDownloads?.invoke(downloadedTracks) ?: downloadedTracks.firstOrNull()?.let(onTrackClick)
-                                    },
-                                    onOpenShelf = { entry ->
-                                        when (entry) {
-                                            is LibraryShelfItem.UserPlaylist -> onPlaylistClick(entry.playlist)
-                                            is LibraryShelfItem.SavedMix -> onMixClick(entry.mix)
-                                        }
-                                    },
-                                    onPlayShelf = { entry ->
-                                        when (entry) {
-                                            is LibraryShelfItem.UserPlaylist -> (onPlayPlaylist ?: onPlaylistClick)(entry.playlist)
-                                            is LibraryShelfItem.SavedMix -> onMixClick(entry.mix)
-                                        }
-                                    }
-                                )
                             }
                         }
 
-                        // 4. Followed Artists Glass Portraits Rail (or Search Hits)
+                        // 3. Followed artists (or the artists matching the search): round portraits.
                         val railArtists = if (isSearching) matchingArtists else followedArtists
                         if (railArtists.isNotEmpty()) {
-                            item(key = "lg_artists_section") {
-                                Column(modifier = Modifier.padding(top = 26.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = HomeDimens.Gutter)
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.library_followed_artists_title),
-                                            style = MaterialTheme.typography.titleLarge.copy(
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 21.sp,
-                                                letterSpacing = (-0.3).sp
-                                            ),
-                                            color = scheme.onBackground,
-                                            modifier = Modifier.weight(1f)
+                            item(key = "lib_artists_title") {
+                                LibrarySectionTitle(
+                                    title = stringResource(R.string.library_followed_artists_title),
+                                    onClick = if (!isSearching) ({ subPage = LibrarySubPage.Artists }) else null,
+                                )
+                            }
+                            item(key = "lib_artists") {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = HomeDimens.Gutter),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    items(railArtists, key = { it.artistKey }) { artist ->
+                                        GlassArtistPortrait(
+                                            artist = artist,
+                                            onClick = { onFollowedArtistClick(artist) }
                                         )
-                                        if (!isSearching && followedArtists.size > 4) {
-                                            Text(
-                                                text = stringResource(R.string.library_see_all),
-                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                                color = scheme.accent,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(50))
-                                                    .clickable { subPage = LibrarySubPage.Artists }
-                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                            )
-                                        }
-                                    }
-                                    Spacer(Modifier.height(12.dp))
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = HomeDimens.Gutter),
-                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                                    ) {
-                                        items(railArtists, key = { it.artistKey }) { artist ->
-                                            GlassArtistPortrait(
-                                                artist = artist,
-                                                onClick = { onFollowedArtistClick(artist) }
-                                            )
-                                        }
                                     }
                                 }
                             }
                         }
 
-                        // 5. Playlists & Mixes Header + Floating Glass Sort & View Controls
-                        item(key = "lg_playlists_header") {
+                        // 4. Playlists & mixes title with plain sort / view controls.
+                        item(key = "lib_playlists_title") {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(
-                                        start = HomeDimens.Gutter,
-                                        end = HomeDimens.Gutter,
-                                        top = 28.dp,
-                                        bottom = 14.dp
-                                    )
+                                    .padding(start = HomeDimens.Gutter, end = 8.dp, top = 26.dp, bottom = 8.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = stringResource(R.string.library_your_playlists),
-                                        style = MaterialTheme.typography.titleLarge.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 21.sp,
-                                            letterSpacing = (-0.3).sp
-                                        ),
-                                        color = scheme.onBackground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Box {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier
-                                                .homeLiquidGlass(RoundedCornerShape(50))
-                                                .clickable { sortMenuOpen = true }
-                                                .padding(horizontal = 12.dp, vertical = 7.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.SwapVert,
-                                                contentDescription = null,
-                                                tint = scheme.onBackgroundSecondary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(Modifier.width(5.dp))
-                                            Text(
-                                                text = stringResource(sortMode.labelRes),
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = scheme.onBackground,
-                                                maxLines = 1
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = sortMenuOpen,
-                                            onDismissRequest = { sortMenuOpen = false }
-                                        ) {
-                                            LibrarySort.entries.forEach { mode ->
-                                                DropdownMenuItem(
-                                                    text = {
-                                                        Text(
-                                                            stringResource(mode.labelRes),
-                                                            fontWeight = if (mode == sortMode) FontWeight.Bold else FontWeight.Normal,
-                                                            color = if (mode == sortMode) scheme.accent else scheme.onBackground
-                                                        )
-                                                    },
-                                                    trailingIcon = if (mode == sortMode) {
-                                                        { Icon(Icons.Default.Check, contentDescription = null, tint = scheme.accent, modifier = Modifier.size(18.dp)) }
-                                                    } else null,
-                                                    onClick = {
-                                                        sortMode = mode
-                                                        sortMenuOpen = false
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Box(
-                                        contentAlignment = Alignment.Center,
+                                Text(
+                                    text = stringResource(R.string.library_your_playlists),
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.2).sp,
+                                    color = scheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
-                                            .size(34.dp)
-                                            .homeLiquidGlass(CircleShape)
-                                            .clickable {
-                                                val next = !gridMode
-                                                gridMode = next
-                                                uiPrefs.edit().putBoolean(KEY_LIBRARY_GRID, next).apply()
-                                            }
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable { sortMenuOpen = true }
+                                            .padding(horizontal = 10.dp, vertical = 10.dp)
                                     ) {
+                                        Text(
+                                            text = stringResource(sortMode.labelRes),
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = scheme.onBackgroundSecondary,
+                                            maxLines = 1
+                                        )
                                         Icon(
-                                            imageVector = if (gridMode) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
-                                            contentDescription = stringResource(if (gridMode) R.string.library_view_list else R.string.library_view_grid),
-                                            tint = scheme.onBackground,
-                                            modifier = Modifier.size(18.dp)
+                                            Icons.Default.SwapVert,
+                                            contentDescription = null,
+                                            tint = scheme.onBackgroundSecondary,
+                                            modifier = Modifier.padding(start = 3.dp).size(17.dp)
                                         )
                                     }
+                                    LFlyDropdownMenu(
+                                        expanded = sortMenuOpen,
+                                        onDismissRequest = { sortMenuOpen = false }
+                                    ) {
+                                        LibrarySort.entries.forEach { mode ->
+                                            LFlyMenuItem(
+                                                text = {
+                                                    Text(
+                                                        stringResource(mode.labelRes),
+                                                        fontWeight = if (mode == sortMode) FontWeight.Bold else FontWeight.Normal,
+                                                        color = if (mode == sortMode) scheme.accent else scheme.onBackground
+                                                    )
+                                                },
+                                                trailingIcon = if (mode == sortMode) {
+                                                    { Icon(Icons.Default.Check, contentDescription = null, tint = scheme.accent, modifier = Modifier.size(18.dp)) }
+                                                } else null,
+                                                onClick = {
+                                                    sortMode = mode
+                                                    sortMenuOpen = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            val next = !gridMode
+                                            gridMode = next
+                                            uiPrefs.edit().putBoolean(KEY_LIBRARY_GRID, next).apply()
+                                        }
+                                ) {
+                                    Icon(
+                                        imageVector = if (gridMode) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+                                        contentDescription = stringResource(if (gridMode) R.string.library_view_list else R.string.library_view_grid),
+                                        tint = scheme.onBackgroundSecondary,
+                                        modifier = Modifier.size(21.dp)
+                                    )
                                 }
                             }
                         }
 
-                        // 6. Full-Bleed Album-Tinted Liquid Glass Gallery (or Glass List)
+                        // 5. Covers grid (two columns, like Apple Music's Recently Added) or a plain list.
                         if (shelfItems.isEmpty()) {
-                            item(key = "lg_empty") {
+                            item(key = "lib_empty") {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = HomeDimens.Gutter)
-                                        .homeLiquidGlass(RoundedCornerShape(24.dp))
-                                        .padding(horizontal = 24.dp, vertical = 28.dp)
+                                        .padding(horizontal = 32.dp, vertical = 28.dp)
                                 ) {
                                     Icon(
                                         imageVector = if (isSearching) Icons.Default.Search else Icons.Default.LibraryMusic,
                                         contentDescription = null,
-                                        tint = scheme.onBackgroundSecondary,
-                                        modifier = Modifier.size(38.dp)
+                                        tint = scheme.onBackgroundTertiary,
+                                        modifier = Modifier.size(44.dp)
                                     )
-                                    Spacer(Modifier.height(10.dp))
+                                    Spacer(Modifier.height(12.dp))
                                     Text(
                                         text = stringResource(if (isSearching) R.string.library_search_empty else R.string.library_no_playlists_title),
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = scheme.onBackground,
                                         textAlign = TextAlign.Center
                                     )
@@ -807,37 +706,42 @@ fun LibraryScreen(
                                         Spacer(Modifier.height(6.dp))
                                         Text(
                                             text = stringResource(R.string.library_no_playlists_body),
-                                            style = MaterialTheme.typography.bodySmall,
+                                            fontSize = 15.sp,
                                             color = scheme.onBackgroundSecondary,
                                             textAlign = TextAlign.Center
                                         )
-                                        Spacer(Modifier.height(14.dp))
-                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Spacer(Modifier.height(18.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                             Box(
+                                                contentAlignment = Alignment.Center,
                                                 modifier = Modifier
+                                                    .height(44.dp)
                                                     .clip(RoundedCornerShape(50))
                                                     .background(scheme.accent)
                                                     .clickable { showCreateDialog = true }
-                                                    .padding(horizontal = 18.dp, vertical = 9.dp)
+                                                    .padding(horizontal = 22.dp)
                                             ) {
                                                 Text(
                                                     stringResource(R.string.library_create_action),
                                                     color = accentContentColor(),
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 13.sp
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 16.sp
                                                 )
                                             }
                                             Box(
+                                                contentAlignment = Alignment.Center,
                                                 modifier = Modifier
-                                                    .homeLiquidGlass(RoundedCornerShape(50))
+                                                    .height(44.dp)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(scheme.onBackground.copy(alpha = 0.08f))
                                                     .clickable { showImportDialog = true }
-                                                    .padding(horizontal = 18.dp, vertical = 9.dp)
+                                                    .padding(horizontal = 22.dp)
                                             ) {
                                                 Text(
                                                     stringResource(R.string.library_quick_import_title),
-                                                    color = scheme.onBackground,
+                                                    color = scheme.accent,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 13.sp
+                                                    fontSize = 16.sp
                                                 )
                                             }
                                         }
@@ -846,17 +750,17 @@ fun LibraryScreen(
                             }
                         } else if (gridMode) {
                             val pairs = shelfItems.chunked(2)
-                            items(pairs, key = { p -> "lg_g_${p.first().key}" }) { pair ->
+                            items(pairs, key = { p -> "lib_g_${p.first().key}" }) { pair ->
                                 Row(
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = HomeDimens.Gutter)
-                                        .padding(bottom = 14.dp)
+                                        .padding(bottom = 18.dp)
                                         .animateItem()
                                 ) {
                                     pair.forEach { entry ->
-                                        LiquidGlassArtworkCard(
+                                        LibraryPlaylistTile(
                                             item = entry,
                                             onClick = {
                                                 when (entry) {
@@ -878,8 +782,9 @@ fun LibraryScreen(
                             }
                         } else {
                             items(shelfItems, key = { it.key }) { entry ->
-                                LiquidGlassPlaylistRow(
+                                LibraryPlaylistListRow(
                                     item = entry,
+                                    showDivider = entry != shelfItems.last(),
                                     onClick = {
                                         when (entry) {
                                             is LibraryShelfItem.UserPlaylist -> onPlaylistClick(entry.playlist)
@@ -892,10 +797,7 @@ fun LibraryScreen(
                                             is LibraryShelfItem.SavedMix -> onMixClick(entry.mix)
                                         }
                                     },
-                                    modifier = Modifier
-                                        .padding(horizontal = HomeDimens.Gutter)
-                                        .padding(bottom = 10.dp)
-                                        .animateItem()
+                                    modifier = Modifier.animateItem()
                                 )
                             }
                         }
@@ -908,6 +810,7 @@ fun LibraryScreen(
                     )
                 }
             }
+        }
         }
 
         // Create Playlist Dialog
@@ -1095,13 +998,13 @@ private fun LiquidGlassLibraryHeader(
                         modifier = Modifier.size(21.dp)
                     )
                 }
-                DropdownMenu(expanded = addMenuOpen, onDismissRequest = onDismissAddMenu) {
-                    DropdownMenuItem(
+                LFlyDropdownMenu(expanded = addMenuOpen, onDismissRequest = onDismissAddMenu) {
+                    LFlyMenuItem(
                         text = { Text(stringResource(R.string.library_new_playlist_dialog_title)) },
                         leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
                         onClick = onCreatePlaylist
                     )
-                    DropdownMenuItem(
+                    LFlyMenuItem(
                         text = { Text(stringResource(R.string.library_import_playlist_content_description)) },
                         leadingIcon = { Icon(Icons.Default.SwapHoriz, contentDescription = null) },
                         onClick = onImportPlaylist
@@ -1173,632 +1076,20 @@ private fun LiquidGlassCompactTitle(collapse: Float, modifier: Modifier = Modifi
     }
 }
 
-@Composable
-private fun GlassActionPill(
-    icon: ImageVector,
-    iconTint: Color,
-    label: String,
-    badge: String?,
-    onClick: () -> Unit,
-) {
-    val scheme = LocalBackgroundScheme.current
-    val interaction = remember { MutableInteractionSource() }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .pressScale(interaction)
-            .homeLiquidGlass(RoundedCornerShape(50))
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(start = 12.dp, end = 14.dp, top = 9.dp, bottom = 9.dp)
-    ) {
-        Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(17.dp))
-        Spacer(Modifier.width(7.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp),
-            color = scheme.onBackground,
-            maxLines = 1
-        )
-        if (!badge.isNullOrBlank()) {
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = badge,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
-                color = scheme.onBackgroundSecondary,
-                maxLines = 1
-            )
-        }
-    }
-}
 
 // ==========================================
 // Snapping Album-Tinted Liquid Glass Spotlight Carousel
 // ==========================================
 
-@Composable
-private fun SpotlightCarousel(
-    entries: List<SpotlightEntry>,
-    onOpenCollection: (LibraryCollection) -> Unit,
-    onPlayFavorites: () -> Unit,
-    onShuffleFavorites: () -> Unit,
-    onPlayHistory: () -> Unit,
-    onPlayDownloads: () -> Unit,
-    onOpenShelf: (LibraryShelfItem) -> Unit,
-    onPlayShelf: (LibraryShelfItem) -> Unit,
-) {
-    val state = rememberLazyListState()
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val cardWidth = (maxWidth - HomeDimens.Gutter * 2) * 0.84f
-        LazyRow(
-            state = state,
-            flingBehavior = rememberSnapFlingBehavior(state),
-            contentPadding = PaddingValues(horizontal = HomeDimens.Gutter),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            items(entries, key = { it.key }) { entry ->
-                when (entry) {
-                    is SpotlightEntry.Favorites -> {
-                        val covers = remember(entry.tracks) {
-                            entry.tracks.mapNotNull { it.artworkUrl?.takeIf { u -> u.isNotBlank() } }.distinct().take(3)
-                        }
-                        val meta = listOfNotNull(
-                            pluralStringResource(R.plurals.collection_track_count, entry.tracks.size, entry.tracks.size),
-                            formatCollectionDuration(entry.tracks.sumOf { it.durationMs })?.takeIf { entry.tracks.isNotEmpty() }
-                        ).joinToString(" · ")
-                        SpotlightGlassCard(
-                            eyebrow = stringResource(R.string.library_spotlight_favorites),
-                            title = stringResource(LibraryCollection.FAVORITES.titleRes),
-                            subtitle = meta,
-                            tintArtworkUrl = covers.firstOrNull(),
-                            fallbackAccent = Color(0xFFFF375F),
-                            covers = covers,
-                            emblem = Icons.Default.Favorite,
-                            canPlay = entry.tracks.isNotEmpty(),
-                            onClick = { onOpenCollection(LibraryCollection.FAVORITES) },
-                            onPlay = onPlayFavorites,
-                            onShuffle = if (entry.tracks.size > 1) onShuffleFavorites else null,
-                            modifier = Modifier.width(cardWidth)
-                        )
-                    }
 
-                    is SpotlightEntry.History -> {
-                        val covers = remember(entry.tracks) {
-                            entry.tracks.mapNotNull { it.artworkUrl?.takeIf { u -> u.isNotBlank() } }.distinct().take(3)
-                        }
-                        SpotlightGlassCard(
-                            eyebrow = stringResource(R.string.library_spotlight_recent),
-                            title = stringResource(LibraryCollection.HISTORY.titleRes),
-                            subtitle = entry.tracks.firstOrNull()?.let { "${it.title} · ${it.artist}" }
-                                ?: pluralStringResource(R.plurals.collection_track_count, entry.tracks.size, entry.tracks.size),
-                            tintArtworkUrl = covers.firstOrNull(),
-                            fallbackAccent = Color(0xFFFF9F43),
-                            covers = covers,
-                            emblem = Icons.Default.History,
-                            canPlay = entry.tracks.isNotEmpty(),
-                            onClick = { onOpenCollection(LibraryCollection.HISTORY) },
-                            onPlay = onPlayHistory,
-                            onShuffle = null,
-                            modifier = Modifier.width(cardWidth)
-                        )
-                    }
 
-                    is SpotlightEntry.Downloads -> {
-                        val covers = remember(entry.tracks) {
-                            entry.tracks.mapNotNull { it.artworkUrl?.takeIf { u -> u.isNotBlank() } }.distinct().take(3)
-                        }
-                        SpotlightGlassCard(
-                            eyebrow = stringResource(R.string.library_spotlight_offline),
-                            title = stringResource(LibraryCollection.DOWNLOADS.titleRes),
-                            subtitle = pluralStringResource(R.plurals.collection_track_count, entry.tracks.size, entry.tracks.size),
-                            tintArtworkUrl = covers.firstOrNull(),
-                            fallbackAccent = Color(0xFF34C759),
-                            covers = covers,
-                            emblem = Icons.Default.DownloadDone,
-                            canPlay = entry.tracks.isNotEmpty(),
-                            onClick = { onOpenCollection(LibraryCollection.DOWNLOADS) },
-                            onPlay = onPlayDownloads,
-                            onShuffle = null,
-                            modifier = Modifier.width(cardWidth)
-                        )
-                    }
 
-                    is SpotlightEntry.FeaturedShelf -> {
-                        val pl = entry.item.playlist
-                        val covers = remember(pl) {
-                            buildList {
-                                pl.coverUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
-                                pl.tracks.mapNotNull { it.artworkUrl?.takeIf { u -> u.isNotBlank() } }.forEach { add(it) }
-                            }.distinct().take(3)
-                        }
-                        SpotlightGlassCard(
-                            eyebrow = stringResource(if (entry.item.isMix) R.string.library_spotlight_mix else R.string.library_spotlight_playlist),
-                            title = entry.item.name,
-                            subtitle = pluralStringResource(
-                                if (entry.item.isMix) R.plurals.library_mix_track_count else R.plurals.library_playlist_track_count,
-                                entry.item.trackCount,
-                                entry.item.trackCount
-                            ),
-                            tintArtworkUrl = covers.firstOrNull(),
-                            fallbackAccent = Color(0xFFA66BFF),
-                            covers = covers,
-                            emblem = Icons.Default.LibraryMusic,
-                            canPlay = entry.item.trackCount > 0,
-                            onClick = { onOpenShelf(entry.item) },
-                            onPlay = { onPlayShelf(entry.item) },
-                            onShuffle = null,
-                            modifier = Modifier.width(cardWidth)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SpotlightGlassCard(
-    eyebrow: String,
-    title: String,
-    subtitle: String,
-    tintArtworkUrl: String?,
-    fallbackAccent: Color,
-    covers: List<String>,
-    emblem: ImageVector,
-    canPlay: Boolean,
-    onClick: () -> Unit,
-    onPlay: () -> Unit,
-    onShuffle: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    val gradient = rememberArtworkGradient(tintArtworkUrl, fallbackAccent)
-    val interaction = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(28.dp)
-    val rimBrush = remember {
-        Brush.linearGradient(
-            listOf(
-                Color.White.copy(alpha = 0.42f),
-                Color.White.copy(alpha = 0.14f),
-                Color.White.copy(alpha = 0.06f),
-                Color.White.copy(alpha = 0.24f),
-            )
-        )
-    }
-
-    Box(
-        modifier = modifier
-            .height(228.dp)
-            .pressScale(interaction)
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(gradient.top, gradient.bottom)))
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.18f), Color.Transparent),
-                    radius = 520f
-                )
-            )
-            .border(BorderStroke(1.dp, rimBrush), shape)
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
-            .padding(14.dp)
-    ) {
-        // Eyebrow frosted pill at top-left
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .clip(RoundedCornerShape(50))
-                .background(Color.White.copy(alpha = 0.16f))
-                .border(0.7.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(50))
-                .padding(horizontal = 10.dp, vertical = 5.dp)
-        ) {
-            Icon(emblem, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
-            Spacer(Modifier.width(5.dp))
-            Text(
-                text = eyebrow.uppercase(),
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp,
-                    letterSpacing = 0.8.sp
-                ),
-                color = Color.White.copy(alpha = 0.92f),
-                maxLines = 1
-            )
-        }
-
-        // Fanned floating artwork stack at top-right (tactile Apple Music depth!)
-        FannedArtworkStack(
-            covers = covers,
-            fallbackIcon = emblem,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 6.dp, end = 6.dp)
-        )
-
-        // Translucent specular frosted glass dock along the bottom
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(Color.Black.copy(alpha = 0.30f))
-                .border(
-                    BorderStroke(
-                        0.8.dp,
-                        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.35f), Color.White.copy(alpha = 0.08f)))
-                    ),
-                    RoundedCornerShape(20.dp)
-                )
-                .padding(start = 14.dp, end = 10.dp, top = 11.dp, bottom = 11.dp)
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        letterSpacing = (-0.2).sp
-                    ),
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(1.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                    color = Color.White.copy(alpha = 0.78f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (canPlay) {
-                if (onShuffle != null) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.18f))
-                            .border(0.7.dp, Color.White.copy(alpha = 0.3f), CircleShape)
-                            .clickable(onClick = onShuffle)
-                    ) {
-                        Icon(
-                            Icons.Default.Shuffle,
-                            contentDescription = stringResource(R.string.library_shuffle_action),
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.94f))
-                        .clickable(onClick = onPlay)
-                ) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = stringResource(R.string.library_play_action),
-                        tint = Color(0xFF141418),
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FannedArtworkStack(
-    covers: List<String>,
-    fallbackIcon: ImageVector,
-    modifier: Modifier = Modifier,
-) {
-    val size = 86.dp
-    Box(
-        modifier = modifier.size(width = 122.dp, height = 98.dp),
-        contentAlignment = Alignment.CenterEnd
-    ) {
-        if (covers.isEmpty()) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(size)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color.White.copy(alpha = 0.16f))
-                    .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(18.dp))
-            ) {
-                Icon(fallbackIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
-            }
-        } else {
-            if (covers.size >= 3) {
-                ArtworkLayer(
-                    url = covers[2],
-                    size = 72.dp,
-                    modifier = Modifier
-                        .offset(x = (-36).dp, y = 4.dp)
-                        .rotate(-12f)
-                )
-            }
-            if (covers.size >= 2) {
-                ArtworkLayer(
-                    url = covers[1],
-                    size = 78.dp,
-                    modifier = Modifier
-                        .offset(x = (-18).dp, y = 2.dp)
-                        .rotate(-6f)
-                )
-            }
-            ArtworkLayer(
-                url = covers[0],
-                size = size,
-                modifier = Modifier
-            )
-        }
-    }
-}
-
-@Composable
-private fun ArtworkLayer(url: String, size: Dp, modifier: Modifier = Modifier) {
-    val shape = RoundedCornerShape(16.dp)
-    AsyncImage(
-        model = url,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = modifier
-            .size(size)
-            .shadow(10.dp, shape, clip = false)
-            .clip(shape)
-            .background(Color.Black.copy(alpha = 0.3f))
-            .border(1.dp, Color.White.copy(alpha = 0.35f), shape)
-    )
-}
 
 // ==========================================
 // Full-Bleed Album-Tinted Liquid Glass Artwork Cards & Glass Rows
 // ==========================================
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun LiquidGlassArtworkCard(
-    item: LibraryShelfItem,
-    onClick: () -> Unit,
-    onQuickPlay: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val scheme = LocalBackgroundScheme.current
-    val haptics = LocalHapticFeedback.current
-    val interaction = remember { MutableInteractionSource() }
-    val leadCover = remember(item.playlist) {
-        item.playlist.coverUrl?.takeIf { it.isNotBlank() }
-            ?: item.playlist.tracks.firstOrNull { !it.artworkUrl.isNullOrBlank() }?.artworkUrl
-    }
-    val gradient = rememberArtworkGradient(leadCover, scheme.accent)
-    val shape = RoundedCornerShape(22.dp)
-    val rim = remember {
-        Brush.linearGradient(
-            listOf(
-                Color.White.copy(alpha = 0.36f),
-                Color.White.copy(alpha = 0.10f),
-                Color.White.copy(alpha = 0.22f),
-            )
-        )
-    }
 
-    Box(
-        modifier = modifier
-            .aspectRatio(0.88f)
-            .pressScale(interaction)
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(gradient.top, gradient.bottom)))
-            .border(BorderStroke(0.9.dp, rim), shape)
-            .combinedClickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onClick,
-                onLongClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onQuickPlay()
-                }
-            )
-    ) {
-        // Sharp square cover filling the top canvas
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .align(Alignment.TopCenter)
-        ) {
-            PlaylistCoverMosaic(
-                playlist = item.playlist,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        // Smooth color-matched glass gradient melting the artwork into the luminous footer
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.50f to Color.Transparent,
-                        0.72f to gradient.bottom.copy(alpha = 0.84f),
-                        1.0f to gradient.bottom.copy(alpha = 0.98f),
-                    )
-                )
-        )
-
-        // Subtle specular sheen across the upper-left corner
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.linearGradient(
-                        0f to Color.White.copy(alpha = 0.14f),
-                        0.32f to Color.Transparent,
-                        1f to Color.Transparent
-                    )
-                )
-        )
-
-        if (item.isMix) {
-            Text(
-                text = "MIX",
-                color = Color.White,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 0.8.sp,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .border(0.7.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(50))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            )
-        }
-
-        if (item.trackCount > 0) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp)
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.42f))
-                    .border(0.8.dp, Color.White.copy(alpha = 0.34f), CircleShape)
-                    .clickable(onClick = onQuickPlay)
-            ) {
-                Icon(
-                    Icons.Default.PlayArrow,
-                    contentDescription = stringResource(R.string.library_play_action),
-                    tint = Color.White,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp)
-        ) {
-            Text(
-                text = item.name,
-                style = MaterialTheme.typography.titleSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
-                    lineHeight = 19.sp
-                ),
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = pluralStringResource(
-                    if (item.isMix) R.plurals.library_mix_track_count else R.plurals.library_playlist_track_count,
-                    item.trackCount,
-                    item.trackCount
-                ),
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                color = Color.White.copy(alpha = 0.76f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun LiquidGlassPlaylistRow(
-    item: LibraryShelfItem,
-    onClick: () -> Unit,
-    onQuickPlay: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val scheme = LocalBackgroundScheme.current
-    val haptics = LocalHapticFeedback.current
-    val interaction = remember { MutableInteractionSource() }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .fillMaxWidth()
-            .pressScale(interaction)
-            .homeLiquidGlass(RoundedCornerShape(18.dp))
-            .combinedClickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onClick,
-                onLongClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onQuickPlay()
-                }
-            )
-            .padding(10.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(scheme.glassTint)
-        ) {
-            PlaylistCoverMosaic(
-                playlist = item.playlist,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-        Spacer(Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = item.name,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp
-                ),
-                color = scheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = pluralStringResource(
-                    if (item.isMix) R.plurals.library_mix_track_count else R.plurals.library_playlist_track_count,
-                    item.trackCount,
-                    item.trackCount
-                ),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                color = scheme.onBackgroundSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (item.trackCount > 0) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(scheme.onBackground.copy(alpha = 0.12f))
-                    .clickable(onClick = onQuickPlay)
-            ) {
-                Icon(
-                    Icons.Default.PlayArrow,
-                    contentDescription = stringResource(R.string.library_play_action),
-                    tint = scheme.onBackground,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-    }
-}
 
 @Composable
 private fun GlassArtistPortrait(
@@ -1810,16 +1101,16 @@ private fun GlassArtistPortrait(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .width(82.dp)
+            .width(88.dp)
             .pressScale(interaction)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(76.dp)
-                .homeLiquidGlass(CircleShape)
-                .padding(3.dp)
+                .size(84.dp)
+                .clip(CircleShape)
+                .background(scheme.onBackground.copy(alpha = 0.08f))
         ) {
             if (!artist.coverUrl.isNullOrBlank()) {
                 AsyncImage(
@@ -1986,6 +1277,19 @@ private fun FollowedArtistsDetail(
                             modifier = Modifier.padding(start = HomeDimens.Gutter + 66.dp, end = HomeDimens.Gutter)
                         )
                     }
+                }
+            }
+
+            if (shown.isEmpty()) {
+                item(key = "artists_empty", contentType = "empty") {
+                    val searching = query.trim().isNotEmpty()
+                    CollectionEmptyState(
+                        icon = if (searching) Icons.Default.Search else Icons.Default.Person,
+                        title = stringResource(
+                            if (searching) R.string.library_search_empty else R.string.library_artists_empty_title
+                        ),
+                        message = if (searching) "" else stringResource(R.string.library_artists_empty_body),
+                    )
                 }
             }
         }
@@ -2342,61 +1646,16 @@ private fun CollectionDetail(
                                     Modifier
                                 },
                                 menuContent = { dismiss ->
-                                    DownloadMenuEntry(
+                                    SongMenuItems(
                                         track = track,
-                                        onDismiss = dismiss,
-                                        accent = scheme.accent,
-                                        primary = scheme.onBackground,
-                                        secondary = scheme.onBackgroundSecondary,
+                                        dismiss = dismiss,
+                                        onPlayNext = onPlayNextTrack,
+                                        onAddToQueue = onAddToQueue,
+                                        onAddToPlaylist = onAddToPlaylist,
+                                        sourceActions = sourceActions,
+                                        isFavorite = if (collection == LibraryCollection.FAVORITES) true else isFavorite(track.id),
+                                        onFavoriteToggle = onFavoriteToggle,
                                     )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.album_play_next_action), color = scheme.onBackground) },
-                                        leadingIcon = {
-                                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = scheme.onBackgroundSecondary)
-                                        },
-                                        onClick = {
-                                            dismiss()
-                                            onPlayNextTrack(track)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.album_add_to_queue_action), color = scheme.onBackground) },
-                                        leadingIcon = {
-                                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = scheme.onBackgroundSecondary)
-                                        },
-                                        onClick = {
-                                            dismiss()
-                                            onAddToQueue(track)
-                                        },
-                                    )
-                                    if (onAddToPlaylist != null) {
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.album_add_to_playlist_action), color = scheme.onBackground) },
-                                            leadingIcon = {
-                                                Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, tint = scheme.onBackgroundSecondary)
-                                            },
-                                            onClick = {
-                                                dismiss()
-                                                onAddToPlaylist(track)
-                                            },
-                                        )
-                                    }
-                                    if (sourceActions != null &&
-                                        (track.id.startsWith("yt_") || track.id.startsWith("spotify_")) &&
-                                        !track.provider.equals("Local", ignoreCase = true)
-                                    ) {
-                                        SourceSwitchMenuItems(
-                                            sourceOverride = sourceActions.overrideFor(track.id),
-                                            onPlayViaSource = { src ->
-                                                dismiss()
-                                                sourceActions.onSelect(track, src)
-                                            },
-                                            onUseGlobalSource = {
-                                                dismiss()
-                                                sourceActions.onClear(track)
-                                            },
-                                        )
-                                    }
                                 },
                             )
                         }
@@ -2412,3 +1671,236 @@ private fun collectionMetadata(tracks: List<Track>): String? = joinCollectionMet
     pluralStringResource(R.plurals.collection_track_count, tracks.size, tracks.size),
     formatCollectionDuration(tracks.sumOf { it.durationMs }),
 )
+
+
+// ==========================================
+// Apple Music-style library building blocks
+// ==========================================
+
+/** One row of the category list: tinted symbol, name, optional count and a chevron. */
+@Composable
+private fun LibraryCategoryRow(
+    icon: ImageVector,
+    tint: Color,
+    label: String,
+    count: Int?,
+    onClick: () -> Unit,
+    showDivider: Boolean = true,
+) {
+    val scheme = LocalBackgroundScheme.current
+    Column {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .clickable(onClick = onClick)
+                .padding(horizontal = HomeDimens.Gutter)
+        ) {
+            // A white glyph on its own colour square reads on any canvas, including the
+            // dynamic cover backgrounds where the accent can match the page.
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(tint)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Text(
+                text = label,
+                fontSize = 20.sp,
+                color = scheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (count != null && count > 0) {
+                Text(
+                    text = count.toString(),
+                    fontSize = 16.sp,
+                    color = scheme.onBackgroundSecondary,
+                    modifier = Modifier.padding(end = 6.dp)
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = scheme.onBackgroundTertiary,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = scheme.onBackground.copy(alpha = 0.12f),
+                modifier = Modifier.padding(start = HomeDimens.Gutter + 46.dp)
+            )
+        }
+    }
+}
+
+/** Section title, "Title ›" when it opens a full page. */
+@Composable
+private fun LibrarySectionTitle(title: String, onClick: (() -> Unit)? = null) {
+    val scheme = LocalBackgroundScheme.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .padding(start = HomeDimens.Gutter, end = HomeDimens.Gutter, top = 26.dp, bottom = 12.dp)
+            .then(
+                if (onClick != null) Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick)
+                else Modifier
+            )
+    ) {
+        Text(
+            text = title,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.2).sp,
+            color = scheme.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (onClick != null) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = scheme.onBackgroundTertiary,
+                modifier = Modifier.size(26.dp)
+            )
+        }
+    }
+}
+
+/** Grid cell: plain square cover, then name and track count. Long press plays it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LibraryPlaylistTile(
+    item: LibraryShelfItem,
+    onClick: () -> Unit,
+    onQuickPlay: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = LocalBackgroundScheme.current
+    val haptics = rememberLFlyHaptics()
+    val interaction = remember { MutableInteractionSource() }
+    Column(
+        modifier = modifier
+            .pressScale(interaction)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+                onLongClick = {
+                    haptics.play(Haptic.LongPress)
+                    onQuickPlay()
+                }
+            )
+    ) {
+        PlaylistCoverMosaic(
+            playlist = item.playlist,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .border(0.5.dp, scheme.onBackground.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = item.name,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = scheme.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = pluralStringResource(
+                if (item.isMix) R.plurals.library_mix_track_count else R.plurals.library_playlist_track_count,
+                item.trackCount,
+                item.trackCount
+            ),
+            fontSize = 13.sp,
+            color = scheme.onBackgroundSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** List row: cover, name, track count, chevron; a hairline under it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LibraryPlaylistListRow(
+    item: LibraryShelfItem,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+    onQuickPlay: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = LocalBackgroundScheme.current
+    val haptics = rememberLFlyHaptics()
+    Column(modifier = modifier) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = {
+                        haptics.play(Haptic.LongPress)
+                        onQuickPlay()
+                    }
+                )
+                .padding(horizontal = HomeDimens.Gutter, vertical = 8.dp)
+        ) {
+            PlaylistCoverMosaic(
+                playlist = item.playlist,
+                modifier = Modifier
+                    .size(60.dp)
+                    .clip(RoundedCornerShape(8.dp))
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    fontSize = 17.sp,
+                    color = scheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = pluralStringResource(
+                        if (item.isMix) R.plurals.library_mix_track_count else R.plurals.library_playlist_track_count,
+                        item.trackCount,
+                        item.trackCount
+                    ),
+                    fontSize = 14.sp,
+                    color = scheme.onBackgroundSecondary,
+                    maxLines = 1
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = scheme.onBackgroundTertiary,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = scheme.onBackground.copy(alpha = 0.12f),
+                modifier = Modifier.padding(start = HomeDimens.Gutter + 74.dp)
+            )
+        }
+    }
+}

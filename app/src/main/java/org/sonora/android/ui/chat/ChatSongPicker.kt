@@ -1,5 +1,6 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.theme.LFlyFont
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -145,7 +146,7 @@ internal fun ChatSongPickerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(PickerSurface)
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
@@ -159,7 +160,7 @@ internal fun ChatSongPickerSheet(
                         value = query,
                         onValueChange = { query = it },
                         singleLine = true,
-                        textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                        textStyle = TextStyle(fontFamily = LFlyFont, color = Color.White, fontSize = 15.sp),
                         cursorBrush = SolidColor(ChatPink),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -219,7 +220,7 @@ internal fun ChatSongPickerSheet(
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(PickerSurface),
                             contentAlignment = Alignment.Center
                         ) {
@@ -308,7 +309,7 @@ fun SendTrackToChatSheet(track: Track, onDismiss: () -> Unit) {
                 Box(
                     modifier = Modifier
                         .size(54.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(PickerSurface),
                     contentAlignment = Alignment.Center
                 ) {
@@ -334,7 +335,7 @@ fun SendTrackToChatSheet(track: Track, onDismiss: () -> Unit) {
                 Modifier
                     .padding(horizontal = 20.dp, vertical = 12.dp)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(Color.White.copy(alpha = 0.08f))
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
@@ -342,7 +343,7 @@ fun SendTrackToChatSheet(track: Track, onDismiss: () -> Unit) {
                 BasicTextField(
                     value = words,
                     onValueChange = { words = it.take(500) },
-                    textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                    textStyle = TextStyle(fontFamily = LFlyFont, color = Color.White, fontSize = 15.sp),
                     cursorBrush = SolidColor(ChatPink),
                     modifier = Modifier.fillMaxWidth()
                 )

@@ -1,5 +1,6 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.theme.Springs
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -280,7 +281,7 @@ internal fun ChatInfoScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(scheme.onBackground.copy(alpha = 0.06f))
                     .padding(4.dp)
             ) {
@@ -294,7 +295,7 @@ internal fun ChatInfoScreen(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(if (on) ChatPink else Color.Transparent)
                             .clickable { mediaTab = idx }
                             .padding(vertical = 8.dp, horizontal = 4.dp)
@@ -405,7 +406,7 @@ internal fun ChatInfoScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(scheme.glassTint)
                                     .clickable { viewingPhoto = img }
                             )
@@ -527,7 +528,7 @@ internal fun ChatInfoScreen(
 internal fun PoppingAvatar(content: @Composable () -> Unit) {
     val reduce = LocalMotionPreferences.current.reduceMotion
     val scale = remember { Animatable(if (reduce) 1f else 0.7f) }
-    LaunchedEffect(Unit) { scale.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = 300f)) }
+    LaunchedEffect(Unit) { scale.animateTo(1f, Springs.bouncy()) }
     Box(Modifier.graphicsLayer { scaleX = scale.value; scaleY = scale.value }) { content() }
 }
 
@@ -537,7 +538,7 @@ private fun InfoAction(icon: ImageVector, label: String, active: Boolean = false
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(6.dp)
     ) {

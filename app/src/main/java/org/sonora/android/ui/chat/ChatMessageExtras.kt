@@ -1,5 +1,7 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
 import android.content.ContentValues
 import android.content.Context
 import android.os.Build
@@ -104,7 +106,7 @@ internal fun MessageActionsSheet(
     onSavePhoto: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberLFlyHaptics()
     val activeReaction = message.effectiveMyReaction
 
     ModalBottomSheet(
@@ -143,7 +145,7 @@ internal fun MessageActionsSheet(
                                 else Modifier
                             )
                             .clickable {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                haptics.play(Haptic.LongPress)
                                 onReact(emoji)
                                 onDismiss()
                             }
@@ -412,7 +414,7 @@ internal fun VoiceMessageBubble(
                         modifier = Modifier
                             .weight(1f)
                             .height((22f * h).dp)
-                            .clip(RoundedCornerShape(2.dp))
+                            .clip(RoundedCornerShape(4.dp))
                             .background(if (filled) ink else dimInk)
                     )
                 }
@@ -443,7 +445,7 @@ internal fun VoiceRecordingBar(
     val dotAlpha by pulse.animateFloat(
         initialValue = 0.35f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(550), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(400), RepeatMode.Reverse),
         label = "recDot"
     )
     Row(
@@ -451,9 +453,9 @@ internal fun VoiceRecordingBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(26.dp))
+            .clip(RoundedCornerShape(28.dp))
             .background(Color(0xFFFF3B5C).copy(alpha = 0.14f))
-            .border(1.dp, Color(0xFFFF3B5C).copy(alpha = 0.35f), RoundedCornerShape(26.dp))
+            .border(1.dp, Color(0xFFFF3B5C).copy(alpha = 0.35f), RoundedCornerShape(28.dp))
             .padding(4.dp)
     ) {
         IconButton(onClick = onCancel, modifier = Modifier.size(40.dp)) {
@@ -485,7 +487,7 @@ internal fun VoiceRecordingBar(
                     modifier = Modifier
                         .weight(1f)
                         .height((22f * amp.coerceIn(0.15f, 1f)).dp)
-                        .clip(RoundedCornerShape(2.dp))
+                        .clip(RoundedCornerShape(4.dp))
                         .background(ChatPink)
                 )
             }
@@ -525,7 +527,7 @@ internal fun LiveListeningBanner(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(
                 Brush.horizontalGradient(
                     listOf(
@@ -534,7 +536,7 @@ internal fun LiveListeningBanner(
                     )
                 )
             )
-            .border(1.dp, ChatPink.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+            .border(1.dp, ChatPink.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
             .clickable(onClick = onPlay)
             .padding(horizontal = 10.dp, vertical = 7.dp)
     ) {

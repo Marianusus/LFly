@@ -129,7 +129,7 @@ private fun ProviderRow(
             .fillMaxWidth()
             .background(
                 if (selected) SonoraEmerald.copy(alpha = 0.12f) else SonoraSurfaceHighlight,
-                RoundedCornerShape(14.dp),
+                RoundedCornerShape(16.dp),
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 11.dp),

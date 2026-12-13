@@ -2,6 +2,8 @@
 <resources>
     <string name="artist_failed_to_load_title">Încărcarea artistului a eșuat</string>
     <string name="artist_popular_tracks_count">Piese populare (%1$d)</string>
+    <string name="artist_show_all_tracks">Arată tot (%1$d)</string>
+    <string name="artist_show_fewer_tracks">Arată mai puțin</string>
     <string name="artist_albums_discography">Albume și discografie</string>
     <string name="artist_not_available_title">Artist indisponibil</string>
     <string name="artist_not_available_message">Nu s-au găsit date pentru acest artist.</string>

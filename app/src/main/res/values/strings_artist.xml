@@ -2,6 +2,8 @@
 <resources>
     <string name="artist_failed_to_load_title">Impossibile caricare l\'artista</string>
     <string name="artist_popular_tracks_count">Brani popolari (%1$d)</string>
+    <string name="artist_show_all_tracks">Mostra tutti (%1$d)</string>
+    <string name="artist_show_fewer_tracks">Mostra meno</string>
     <string name="artist_albums_discography">Album e discografia</string>
     <string name="artist_not_available_title">Artista non disponibile</string>
     <string name="artist_not_available_message">Nessun dato trovato per questo artista.</string>

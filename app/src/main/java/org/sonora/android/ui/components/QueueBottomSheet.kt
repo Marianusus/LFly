@@ -41,8 +41,6 @@ import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -103,7 +101,7 @@ fun AnimatedPlayingBars(
         initialValue = 0.25f,
         targetValue = 0.95f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 420, easing = LinearEasing),
+            animation = tween(durationMillis = 400, easing = LinearEasing),
             repeatMode = AnimationRepeatMode.Reverse
         ),
         label = "Bar1"
@@ -113,7 +111,7 @@ fun AnimatedPlayingBars(
         initialValue = 0.45f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 320, easing = LinearEasing),
+            animation = tween(durationMillis = 400, easing = LinearEasing),
             repeatMode = AnimationRepeatMode.Reverse
         ),
         label = "Bar2"
@@ -123,7 +121,7 @@ fun AnimatedPlayingBars(
         initialValue = 0.15f,
         targetValue = 0.85f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 520, easing = LinearEasing),
+            animation = tween(durationMillis = 400, easing = LinearEasing),
             repeatMode = AnimationRepeatMode.Reverse
         ),
         label = "Bar3"
@@ -133,7 +131,7 @@ fun AnimatedPlayingBars(
         initialValue = 0.35f,
         targetValue = 0.80f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 380, easing = LinearEasing),
+            animation = tween(durationMillis = 400, easing = LinearEasing),
             repeatMode = AnimationRepeatMode.Reverse
         ),
         label = "Bar4"
@@ -492,12 +490,12 @@ private fun QueueTabButton(
     val scheme = LocalBackgroundScheme.current
     val background by androidx.compose.animation.animateColorAsState(
         targetValue = if (selected) Color.White.copy(alpha = 0.13f) else Color.Transparent,
-        animationSpec = tween(180),
+        animationSpec = tween(160),
         label = "queueTabBackground"
     )
     val content by androidx.compose.animation.animateColorAsState(
         targetValue = if (selected) scheme.onBackground else scheme.onBackgroundSecondary,
-        animationSpec = tween(180),
+        animationSpec = tween(160),
         label = "queueTabContent"
     )
 
@@ -600,7 +598,7 @@ private fun QueueSheetHeader(
                 text = stringResource(R.string.queue_title),
                 style = MaterialTheme.typography.headlineSmall.copy(
                     fontWeight = FontWeight.Bold,
-                    fontSize = 27.sp,
+                    fontSize = 28.sp,
                     letterSpacing = (-0.6).sp
                 ),
                 color = scheme.onBackground
@@ -635,7 +633,7 @@ private fun QueueSheetHeader(
                     Text(
                         text = stringResource(R.string.queue_clear),
                         fontWeight = FontWeight.Medium,
-                        fontSize = 11.5.sp
+                        fontSize = 12.sp
                     )
                 }
             }
@@ -744,7 +742,7 @@ private fun NowPlayingQueueCard(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = track.subtitle(),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = scheme.onBackgroundSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -834,7 +832,7 @@ private fun AutoplayCard(
             )
             Text(
                 text = stringResource(R.string.queue_autoplay_subtitle),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                 color = scheme.onBackgroundSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -935,7 +933,7 @@ private fun UpcomingQueueItem(
                 text = track.title,
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
-                    fontSize = 14.5.sp,
+                    fontSize = 15.sp,
                     letterSpacing = (-0.2).sp
                 ),
                 color = titleColor,
@@ -973,7 +971,7 @@ private fun UpcomingQueueItem(
                 )
             }
 
-            DropdownMenu(
+            LFlyDropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
                 modifier = Modifier.width(280.dp),
@@ -989,8 +987,8 @@ private fun UpcomingQueueItem(
                     primary = Color.White,
                     secondary = Color.White.copy(alpha = 0.62f)
                 )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.queue_play_now), color = Color.White) },
+                LFlyMenuItem(
+                    text = { Text(stringResource(R.string.queue_play_now)) },
                     leadingIcon = {
                         Icon(
                             painter = painterResource(R.drawable.flamingo_play),
@@ -1004,9 +1002,9 @@ private fun UpcomingQueueItem(
                         onPlayNow()
                     }
                 )
-                HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.queue_remove_from_queue), color = Color.White) },
+                LFlyMenuSeparator()
+                LFlyMenuItem(
+                    text = { Text(stringResource(R.string.queue_remove_from_queue)) },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Default.DeleteOutline,

@@ -1,5 +1,6 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.theme.LFlyFont
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -345,7 +346,7 @@ private fun UnderlinedField(
                 onValueChange = onValue,
                 singleLine = singleLine,
                 maxLines = if (singleLine) 1 else 4,
-                textStyle = TextStyle(color = Color.White, fontSize = 17.sp),
+                textStyle = TextStyle(fontFamily = LFlyFont, color = Color.White, fontSize = 17.sp),
                 cursorBrush = SolidColor(ChatPink),
                 modifier = Modifier
                     .weight(1f)
@@ -478,7 +479,7 @@ private fun TagArtistsSheet(tagged: List<TaggedArtist>, onToggle: (TaggedArtist)
                         value = query,
                         onValueChange = { query = it },
                         singleLine = true,
-                        textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                        textStyle = TextStyle(fontFamily = LFlyFont, color = Color.White, fontSize = 15.sp),
                         cursorBrush = SolidColor(ChatPink),
                         modifier = Modifier
                             .fillMaxWidth()

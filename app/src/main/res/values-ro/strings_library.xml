@@ -39,6 +39,8 @@
     <string name="library_search_hint">Caută playlisturi, artiști sau piese…</string>
     <string name="library_collection_search_hint">Caută în această colecție…</string>
     <string name="library_search_empty">Niciun rezultat găsit</string>
+    <string name="library_artists_empty_title">Niciun artist urmărit</string>
+    <string name="library_artists_empty_body">Artiștii pe care îi urmărești vor apărea aici.</string>
     <string name="library_filter_all">Toate</string>
     <string name="library_filter_playlists">Playlisturi</string>
     <string name="library_filter_mixes">Mixuri</string>

@@ -2,6 +2,8 @@
 <resources>
     <string name="artist_failed_to_load_title">Failed to load artist</string>
     <string name="artist_popular_tracks_count">Popular Tracks (%1$d)</string>
+    <string name="artist_show_all_tracks">Show all (%1$d)</string>
+    <string name="artist_show_fewer_tracks">Show less</string>
     <string name="artist_albums_discography">Albums &amp; Discography</string>
     <string name="artist_not_available_title">Artist not available</string>
     <string name="artist_not_available_message">No data found for this artist.</string>

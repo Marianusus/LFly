@@ -1,5 +1,10 @@
 package org.sonora.android.ui.collection
 
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import androidx.compose.ui.graphics.graphicsLayer
+import org.sonora.android.ui.theme.rememberHeartPulse
+import org.sonora.android.ui.components.LFlyDropdownMenu
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -39,7 +44,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -683,7 +687,7 @@ fun CollectionTrackRow(
                 }
             }
 
-            if (density.fontScale < 1.25f && !compact) {
+            if (density.fontScale < 1.25f && !compact && track.durationMs > 0L) {
                 Spacer(Modifier.width(Spacing.sm))
                 Text(
                     text = track.formattedDuration,
@@ -708,8 +712,13 @@ fun CollectionTrackRow(
                     )
                 }
             } else {
+                val heartPulse = rememberHeartPulse(isFavorite)
+                val heartFeel = rememberLFlyHaptics()
                 if (!compact) IconButton(
-                    onClick = onFavoriteClick,
+                    onClick = {
+                        heartFeel.play(if (isFavorite) Haptic.ToggleOff else Haptic.ToggleOn)
+                        onFavoriteClick()
+                    },
                     modifier = Modifier.size(CollectionMetrics.ActionSize),
                 ) {
                     Icon(
@@ -719,7 +728,13 @@ fun CollectionTrackRow(
                             else R.string.track_item_favorite_add_content_description
                         ),
                         tint = if (isFavorite) scheme.accent else scheme.onBackgroundSecondary,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier
+                            .size(20.dp)
+                            .graphicsLayer {
+                                val beat = heartPulse()
+                                scaleX = beat
+                                scaleY = beat
+                            },
                     )
                 }
 
@@ -735,7 +750,7 @@ fun CollectionTrackRow(
                             modifier = Modifier.size(20.dp),
                         )
                     }
-                    DropdownMenu(
+                    LFlyDropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
                         shape = RoundedCornerShape(16.dp),
@@ -911,13 +926,13 @@ fun CollectionLoadingSkeleton(
                         modifier = Modifier
                             .fillMaxWidth(0.72f)
                             .height(15.dp)
-                            .shimmer(RoundedCornerShape(5.dp)),
+                            .shimmer(RoundedCornerShape(6.dp)),
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.42f)
                             .height(12.dp)
-                            .shimmer(RoundedCornerShape(5.dp)),
+                            .shimmer(RoundedCornerShape(6.dp)),
                     )
                 }
             }

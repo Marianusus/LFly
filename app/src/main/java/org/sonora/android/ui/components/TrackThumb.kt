@@ -46,7 +46,7 @@ fun TrackThumb(
     fallbackUrl: String? = null,
     size: Dp,
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(10.dp),
+    shape: Shape = RoundedCornerShape(12.dp),
     contentDescription: String? = null
 ) {
     val scheme = LocalBackgroundScheme.current

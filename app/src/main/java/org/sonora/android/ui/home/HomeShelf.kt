@@ -279,7 +279,7 @@ private fun HomeShelfCard(
         HomeArtwork(
             artworkUrl = artwork,
             modifier = Modifier.size(HomeDimens.ShelfArt),
-            shape = RoundedCornerShape(14.dp)
+            shape = RoundedCornerShape(16.dp)
         )
         Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {

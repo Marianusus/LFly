@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="song_menu_love">Love</string>
+    <string name="song_menu_loved">Loved</string>
+    <string name="song_menu_play_next">Next</string>
+    <string name="song_menu_queue">Queue</string>
+    <string name="song_menu_download">Download</string>
+    <string name="song_menu_downloaded">Saved</string>
+    <string name="song_menu_downloading">Cancel</string>
+    <string name="song_menu_retry">Retry</string>
+    <string name="song_menu_dislike">Dislike</string>
+    <string name="song_menu_share">Share</string>
+</resources>

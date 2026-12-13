@@ -34,8 +34,6 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -440,7 +438,7 @@ private fun QueueAutoplayHeading(
             )
             Text(
                 text = stringResource(R.string.queue_autoplay_subtitle),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                 color = Color.White.copy(alpha = 0.45f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -580,7 +578,7 @@ private fun QueuePanelRow(
             }
         }
 
-        DropdownMenu(
+        LFlyDropdownMenu(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false },
             modifier = Modifier.width(280.dp),
@@ -596,8 +594,8 @@ private fun QueuePanelRow(
                 primary = Color.White,
                 secondary = Color.White.copy(alpha = 0.62f)
             )
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.queue_play_now), color = Color.White) },
+            LFlyMenuItem(
+                text = { Text(stringResource(R.string.queue_play_now)) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
@@ -610,9 +608,9 @@ private fun QueuePanelRow(
                     onPlay()
                 }
             )
-            HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.queue_remove_from_queue), color = Color.White) },
+            LFlyMenuSeparator()
+            LFlyMenuItem(
+                text = { Text(stringResource(R.string.queue_remove_from_queue)) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,

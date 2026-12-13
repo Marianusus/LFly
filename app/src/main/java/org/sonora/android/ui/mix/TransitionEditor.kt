@@ -1,5 +1,7 @@
 package org.sonora.android.ui.mix
 
+import org.sonora.android.ui.components.LFlyMenuItem
+import org.sonora.android.ui.components.LFlyDropdownMenu
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -38,8 +40,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -456,7 +456,7 @@ private fun SongHeader(track: Track, bpm: Double?, key: MusicalKey?) {
             model = track.coverUrl,
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).background(scheme.glassTint),
+            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(scheme.glassTint),
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -930,15 +930,15 @@ private fun <T> CurveRow(color: Color, title: String, options: List<T>, selected
             )
             Icon(Icons.Default.ExpandMore, contentDescription = null, tint = scheme.onBackgroundTertiary, modifier = Modifier.padding(start = 4.dp).size(20.dp))
         }
-        DropdownMenu(
+        LFlyDropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
             shape = RoundedCornerShape(16.dp),
             containerColor = SonoraOpaqueSurfaceCard,
         ) {
             options.forEach { option ->
-                DropdownMenuItem(
-                    text = { Text(label(option), color = scheme.onBackground) },
+                LFlyMenuItem(
+                    text = { Text(label(option)) },
                     trailingIcon = if (option == selected) {
                         { Icon(Icons.Default.Check, contentDescription = null, tint = scheme.accent) }
                     } else null,

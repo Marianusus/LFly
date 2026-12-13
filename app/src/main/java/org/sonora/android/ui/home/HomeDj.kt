@@ -142,7 +142,7 @@ internal fun HomeDj(
                 text = stringResource(R.string.dj_card_title),
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontWeight = FontWeight.Bold,
-                    fontSize = 21.sp,
+                    fontSize = 22.sp,
                     lineHeight = 25.sp,
                     letterSpacing = (-0.4).sp
                 ),
@@ -216,7 +216,7 @@ internal fun DjSpeakingBars(color: Color) {
                     initialValue = 0.35f,
                     targetValue = rest,
                     animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 460, easing = FastOutSlowInEasing),
+                        animation = tween(durationMillis = 400, easing = FastOutSlowInEasing),
                         repeatMode = RepeatMode.Reverse,
                         initialStartOffset = StartOffset(index * 150)
                     ),

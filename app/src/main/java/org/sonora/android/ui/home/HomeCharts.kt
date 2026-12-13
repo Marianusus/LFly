@@ -326,7 +326,7 @@ private fun HomeEuropeCard(
                     modifier = Modifier
                         .height(12.dp)
                         .width(18.dp)
-                        .clip(RoundedCornerShape(2.dp))
+                        .clip(RoundedCornerShape(4.dp))
                 )
                 Spacer(modifier = Modifier.width(5.dp))
                 Text(

@@ -1,5 +1,19 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.pushTransition
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.animation.core.CubicBezierEasing
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import org.sonora.android.ui.theme.Springs
+import org.sonora.android.ui.components.LocalPlayerMorph
+import org.sonora.android.ui.components.playerMorphClip
+import org.sonora.android.ui.components.MorphingPlayerArtwork
+import org.sonora.android.ui.player.v2.rememberArtworkGradient
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.runtime.SideEffect
 import org.sonora.android.ui.mix.TransitionEditorDialog
 import org.sonora.android.ui.mix.SmartReorderDialog
 import org.sonora.android.ui.mix.PlaylistMixUiState
@@ -173,17 +187,25 @@ private fun tabMorphTransition(
     initial: NavigationTab,
     motion: MotionPreferences
 ): ContentTransform {
-    val forward = target.ordinal >= initial.ordinal
-    val dir = if (forward) 1 else -1
-    val nav = motion.navigationMs
-    val enter = slideInHorizontally(animationSpec = tween(nav)) { w -> dir * (w / 12) } +
-        fadeIn(animationSpec = tween(nav)) +
-        scaleIn(animationSpec = tween(nav), initialScale = 0.96f)
-    val exit = slideOutHorizontally(animationSpec = tween(nav)) { w -> -dir * (w / 16) } +
-        fadeOut(animationSpec = tween(nav)) +
-        scaleOut(animationSpec = tween(nav), targetScale = 1.03f)
+    // Tabs are siblings, not a stack: iOS swaps them in place. A quick fade-through with the
+    // incoming tab settling from 98.5% keeps the swap from looking like a cut without implying
+    // a direction the way a slide would.
+    if (motion.reduceMotion) {
+        return ContentTransform(fadeIn(tween(120)), fadeOut(tween(90)), sizeTransform = SizeTransform(clip = false))
+    }
+    val ease = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)
+    val enter = fadeIn(animationSpec = tween(220, delayMillis = 50, easing = ease)) +
+        scaleIn(animationSpec = tween(260, delayMillis = 50, easing = ease), initialScale = 0.985f)
+    val exit = fadeOut(animationSpec = tween(110, easing = LinearEasing))
     return ContentTransform(enter, exit, sizeTransform = SizeTransform(clip = false))
 }
+
+/** A key per page, so each pushed page keeps its own saved state (scroll position) in the stack. */
+private fun ScreenDestination.navKey(): String = when (this) {
+    ScreenDestination.TabContent -> "tabs"
+    else -> toString()
+}
+
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -263,6 +285,7 @@ fun MainScreen(
     var playerSuppressShared by remember { mutableStateOf(false) }
     var playerDragProgress by remember { mutableFloatStateOf(0f) }
     var playerSettleJob by remember { mutableStateOf<Job?>(null) }
+    val playerMorph = remember { org.sonora.android.ui.components.PlayerMorphGeometry() }
     LaunchedEffect(isPlayerExpanded, playerDragVisible, playerDragSession) {
         if (!isPlayerExpanded && !playerDragVisible) {
             if (playerDragSession) {
@@ -353,6 +376,13 @@ fun MainScreen(
         keyboardController?.hide()
     }
     // The full player never shares the screen with the keyboard, whatever opened it.
+    val playerFeel = rememberLFlyHaptics()
+    var playerFeelPrimed by remember { mutableStateOf(false) }
+    LaunchedEffect(isPlayerExpanded) {
+        // The player opening and closing is felt as a swell and a fall; not on first composition.
+        if (playerFeelPrimed) playerFeel.play(if (isPlayerExpanded) Haptic.Expand else Haptic.Collapse)
+        playerFeelPrimed = true
+    }
     LaunchedEffect(isPlayerExpanded) {
         if (isPlayerExpanded) dismissKeyboard()
     }
@@ -408,10 +438,7 @@ fun MainScreen(
             animate(
                 initialValue = playerDragProgress,
                 targetValue = if (shouldOpen) 1f else 0f,
-                animationSpec = spring(
-                    dampingRatio = 0.78f,
-                    stiffness = Spring.StiffnessMediumLow
-                )
+                animationSpec = Springs.bouncy()
             ) { value, _ -> playerDragProgress = value }
             if (shouldOpen) {
                 playerDragSession = false
@@ -606,8 +633,8 @@ fun MainScreen(
 
     val menuContext = LocalContext.current
     val menuAccent = LocalBackgroundScheme.current.accent
-    fun action(icon: ImageVector, label: String, tint: Color? = null, onClick: () -> Unit) =
-        HeldTrackAction(icon = icon, label = label, tint = tint, onClick = {
+    fun action(icon: ImageVector, label: String, tint: Color? = null, short: String? = null, onClick: () -> Unit) =
+        HeldTrackAction(icon = icon, label = label, tint = tint, shortLabel = short, onClick = {
             heldTrackMenu = null
             onClick()
         })
@@ -618,20 +645,24 @@ fun MainScreen(
         val progress = downloadUi.progressFor(track.id)
         val isLocal = track.provider.equals("Local", ignoreCase = true)
         val groups = buildList {
-            add(HeldTrackMenuGroup(buildList {
+            add(HeldTrackMenuGroup(quick = true, actions = buildList {
                 add(action(
                     if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                     menuContext.getString(if (isFav) R.string.track_actions_favorite_remove else R.string.track_actions_favorite_add),
-                    if (isFav) menuAccent else null,
+                    if (isFav) Color(0xFFFF375F) else null,
+                    short = menuContext.getString(if (isFav) R.string.song_menu_loved else R.string.song_menu_love),
                 ) { viewModel.toggleFavorite(track) })
                 add(action(
                     if (disliked) Icons.Default.ThumbDown else Icons.Default.ThumbDownOffAlt,
                     menuContext.getString(if (disliked) R.string.track_item_dislike_remove else R.string.track_item_dislike_add),
-                    if (disliked) Color(0xFFE57373) else null,
+                    if (disliked) Color(0xFFFF9F0A) else null,
+                    short = menuContext.getString(R.string.song_menu_dislike),
                 ) { viewModel.toggleDislike(track) })
-                add(action(Icons.AutoMirrored.Filled.PlaylistAdd, menuContext.getString(R.string.track_item_add_to_playlist)) {
-                    viewModel.showAddToPlaylistDialog(track)
-                })
+                add(action(
+                    Icons.Default.Share,
+                    menuContext.getString(R.string.track_item_share),
+                    short = menuContext.getString(R.string.song_menu_share),
+                ) { trackToShare = track })
             }))
             if (!isLocal) {
                 add(HeldTrackMenuGroup(buildList {
@@ -664,6 +695,9 @@ fun MainScreen(
             add(HeldTrackMenuGroup(buildList {
                 add(action(Icons.Default.PlayArrow, menuContext.getString(R.string.track_item_play_next)) { viewModel.addToQueueNext(track) })
                 add(action(Icons.Default.QueueMusic, menuContext.getString(R.string.track_item_add_to_queue)) { viewModel.addToQueue(track) })
+                add(action(Icons.AutoMirrored.Filled.PlaylistAdd, menuContext.getString(R.string.track_item_add_to_playlist)) {
+                    viewModel.showAddToPlaylistDialog(track)
+                })
             }))
             add(HeldTrackMenuGroup(buildList {
                 track.albumId?.let { albumId ->
@@ -678,7 +712,6 @@ fun MainScreen(
                 }
                 add(action(Icons.Default.Info, menuContext.getString(R.string.track_info_menu)) { infoTrack = track })
                 add(action(Icons.AutoMirrored.Filled.Send, menuContext.getString(R.string.playlist_send_chat)) { sendTrackToChat = track })
-                add(action(Icons.Default.Share, menuContext.getString(R.string.track_item_share)) { trackToShare = track })
                 add(action(Icons.Default.Equalizer, menuContext.getString(R.string.player_equalizer_dsp)) { viewModel.openEqualizerDialog() })
             }))
             if (trackSourceActions != null &&
@@ -786,7 +819,20 @@ fun MainScreen(
                         .fillMaxSize()
                         .padding(paddingValues)
                 ) {
-                when (val dest = currentDestination) {
+                val navHolder = rememberSaveableStateHolder()
+                val navDepthSeen = remember { intArrayOf(1) }
+                val navIsBack = remember(currentDestination) {
+                    val depth = viewModel.navDepth
+                    (depth < navDepthSeen[0]).also { navDepthSeen[0] = depth }
+                }
+                AnimatedContent(
+                    targetState = currentDestination,
+                    transitionSpec = { pushTransition(navIsBack, motion.reduceMotion) },
+                    label = "navPush",
+                    modifier = Modifier.fillMaxSize()
+                ) { navDest ->
+                navHolder.SaveableStateProvider(navDest.navKey()) {
+                when (val dest = navDest) {
                     is ScreenDestination.TabContent -> {
                         val tabStateHolder = rememberSaveableStateHolder()
                         AnimatedContent(
@@ -1616,6 +1662,8 @@ fun MainScreen(
                         )
                     }
                 }
+                }
+                }
             }
             }
         }
@@ -1627,7 +1675,8 @@ fun MainScreen(
             LocalDownloadUi provides downloadUi,
             LocalTrackContextMenu provides trackMenuController,
             LocalAppBackdrop provides appBackdrop,
-            LocalLiquidGlassEnabled provides glassActive
+            LocalLiquidGlassEnabled provides glassActive,
+            LocalPlayerMorph provides playerMorph
         ) {
 
         // Shared-element host for the mini player ⇄ full player morph.
@@ -1725,16 +1774,19 @@ fun MainScreen(
         }
         }
 
-        // Full player. Tap-open keeps the existing slide/shared-element motion;
-        // a finger pull drives the player's translation directly from the drag.
+        // Full player. With the glass mini player on screen a tap grows the player out of
+        // its capsule and flies the cover up (and back on close); otherwise it slides.
+        // A finger pull drives the player's translation directly from the drag.
+        val morphReady = glassActive && !motion.reduceMotion && playerMorph.canMorph
+        val morphSheet = rememberArtworkGradient(playbackState.currentTrack?.artworkUrl, LocalBackgroundScheme.current.accent).top
         AnimatedVisibility(
             visible = (isPlayerExpanded || playerDragVisible) && playbackState.currentTrack != null,
-            enter = if (playerDragSession) {
+            enter = if (playerDragSession || morphReady) {
                 EnterTransition.None
             } else {
                 slideInVertically(initialOffsetY = { fullHeight -> fullHeight })
             },
-            exit = if (playerCustomExit) {
+            exit = if (playerCustomExit || morphReady) {
                 ExitTransition.None
             } else {
                 slideOutVertically(targetOffsetY = { fullHeight -> fullHeight })
@@ -1742,6 +1794,12 @@ fun MainScreen(
         ) {
             val visibilityScope = this
             val track = playbackState.currentTrack
+            val morph by transition.animateFloat(
+                transitionSpec = { Springs.smooth() },
+                label = "playerMorph"
+            ) { state -> if (state == EnterExitState.Visible) 1f else 0f }
+            val morphing = morphReady && !playerDragSession
+            SideEffect { playerMorph.progress = if (morphing) ({ morph }) else ({ 1f }) }
             // Ambient is opaque and can stay on for hours: nothing hidden under it should recompose.
             if (track != null && !ambientVisible) {
                 PlayerScreenV2(
@@ -1818,20 +1876,28 @@ fun MainScreen(
                     autoplayEnabled = isAutoplayEnabled,
                     onToggleAutoplay = { viewModel.toggleAutoplay() },
                     sourceActions = trackSourceActions,
-                    sharedTransitionScope = if (playerDragSession || playerSuppressShared) {
+                    sharedTransitionScope = if (playerDragSession || playerSuppressShared || morphing) {
                         null
                     } else {
                         sharedScope
                     },
                     animatedVisibilityScope = visibilityScope,
-                    modifier = Modifier.graphicsLayer {
-                        translationY = if (playerDragSession) {
-                            (1f - playerDragProgress) * size.height
-                        } else {
-                            0f
+                    modifier = Modifier
+                        .then(
+                            if (morphing) Modifier.playerMorphClip(playerMorph, morphSheet) { morph }
+                            else Modifier
+                        )
+                        .graphicsLayer {
+                            translationY = if (playerDragSession) {
+                                (1f - playerDragProgress) * size.height
+                            } else {
+                                0f
+                            }
                         }
-                    }
                 )
+            }
+            if (morphing && track != null && !ambientVisible) {
+                MorphingPlayerArtwork(track.artworkUrl, playerMorph) { morph }
             }
         }
             } // morph Box

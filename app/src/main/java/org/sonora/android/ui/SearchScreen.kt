@@ -1409,7 +1409,7 @@ private fun YouTubePlaylistRow(
             Box(
                 modifier = Modifier
                     .size(60.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(SonoraSurfaceHighlight),
                 contentAlignment = Alignment.Center
             ) {

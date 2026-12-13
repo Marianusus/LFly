@@ -20,4 +20,5 @@
         <item quantity="one">%1$d brano</item>
         <item quantity="other">%1$d brani</item>
     </plurals>
+    <string name="yt_detail_latest_release">Ultima uscita</string>
 </resources>

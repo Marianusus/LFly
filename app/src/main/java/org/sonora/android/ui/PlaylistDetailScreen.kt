@@ -1,5 +1,9 @@
 package org.sonora.android.ui
 
+import androidx.compose.material3.LocalContentColor
+import org.sonora.android.ui.components.SongMenuItems
+import org.sonora.android.ui.components.LFlyMenuItem
+import org.sonora.android.ui.components.LFlyDropdownMenu
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -38,8 +42,6 @@ import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -238,7 +240,7 @@ fun PlaylistDetailScreen(
                                 tint = scheme.onBackground,
                             )
                         }
-                        DropdownMenu(
+                        LFlyDropdownMenu(
                             expanded = topMenuExpanded,
                             onDismissRequest = { topMenuExpanded = false },
                             shape = RoundedCornerShape(16.dp),
@@ -246,10 +248,10 @@ fun PlaylistDetailScreen(
                             border = BorderStroke(1.dp, scheme.glassBorder),
                         ) {
                             if (onSendToChat != null && playlist.tracks.isNotEmpty()) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.playlist_send_chat), color = scheme.onBackground) },
+                                LFlyMenuItem(
+                                    text = { Text(stringResource(R.string.playlist_send_chat)) },
                                     leadingIcon = {
-                                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = scheme.onBackgroundSecondary)
+                                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = LocalContentColor.current)
                                     },
                                     onClick = {
                                         topMenuExpanded = false
@@ -258,10 +260,10 @@ fun PlaylistDetailScreen(
                                 )
                             }
                             if (onAddCollectionToQueue != null) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.collection_add_to_queue), color = scheme.onBackground) },
+                                LFlyMenuItem(
+                                    text = { Text(stringResource(R.string.collection_add_to_queue)) },
                                     leadingIcon = {
-                                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = scheme.onBackgroundSecondary)
+                                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = LocalContentColor.current)
                                     },
                                     onClick = {
                                         topMenuExpanded = false
@@ -270,10 +272,10 @@ fun PlaylistDetailScreen(
                                 )
                             }
                             if (!readOnly && onMoveTrack != null && playlist.tracks.size > 1) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.playlist_reorder_title), color = scheme.onBackground) },
+                                LFlyMenuItem(
+                                    text = { Text(stringResource(R.string.playlist_reorder_title)) },
                                     leadingIcon = {
-                                        Icon(Icons.Default.SwapVert, contentDescription = null, tint = scheme.onBackgroundSecondary)
+                                        Icon(Icons.Default.SwapVert, contentDescription = null, tint = LocalContentColor.current)
                                     },
                                     onClick = {
                                         topMenuExpanded = false
@@ -282,10 +284,10 @@ fun PlaylistDetailScreen(
                                 )
                             }
                             if (!readOnly && (onUpdatePlaylist != null || onRenamePlaylist != null)) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.playlist_edit_action), color = scheme.onBackground) },
+                                LFlyMenuItem(
+                                    text = { Text(stringResource(R.string.playlist_edit_action)) },
                                     leadingIcon = {
-                                        Icon(Icons.Default.Edit, contentDescription = null, tint = scheme.onBackgroundSecondary)
+                                        Icon(Icons.Default.Edit, contentDescription = null, tint = LocalContentColor.current)
                                     },
                                     onClick = {
                                         topMenuExpanded = false
@@ -297,10 +299,10 @@ fun PlaylistDetailScreen(
                                 )
                             }
                             if (!readOnly && !isMix) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.playlist_merge_menu), color = scheme.onBackground) },
+                                LFlyMenuItem(
+                                    text = { Text(stringResource(R.string.playlist_merge_menu)) },
                                     leadingIcon = {
-                                        Icon(Icons.Default.CallMerge, contentDescription = null, tint = scheme.onBackgroundSecondary)
+                                        Icon(Icons.Default.CallMerge, contentDescription = null, tint = LocalContentColor.current)
                                     },
                                     onClick = {
                                         topMenuExpanded = false
@@ -309,7 +311,7 @@ fun PlaylistDetailScreen(
                                 )
                             }
                             if (!readOnly && onDeletePlaylist != null) {
-                                DropdownMenuItem(
+                                LFlyMenuItem(
                                     text = { Text(stringResource(R.string.playlist_delete_action), color = SonoraStatusOffline) },
                                     leadingIcon = {
                                         Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = SonoraStatusOffline)
@@ -473,99 +475,18 @@ fun PlaylistDetailScreen(
                                     Modifier
                                 },
                                 menuContent = { dismiss ->
-                                    if (!readOnly) {
-                                        DropdownMenuItem(
-                                            text = { Text(removeLabel, color = SonoraStatusOffline) },
-                                            leadingIcon = {
-                                                Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = SonoraStatusOffline)
-                                            },
-                                            onClick = {
-                                                dismiss()
-                                                onRemoveTrack(track.id)
-                                            },
-                                        )
-                                    }
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                stringResource(
-                                                    if (isFavorite(track.id)) R.string.track_item_favorite_remove_content_description
-                                                    else R.string.track_item_favorite_add_content_description
-                                                ),
-                                                color = scheme.onBackground,
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                if (isFavorite(track.id)) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                                contentDescription = null,
-                                                tint = if (isFavorite(track.id)) scheme.accent else scheme.onBackgroundSecondary,
-                                            )
-                                        },
-                                        onClick = {
-                                            dismiss()
-                                            onFavoriteToggle(track)
-                                        },
-                                    )
-                                    DownloadMenuEntry(
+                                    SongMenuItems(
                                         track = track,
-                                        onDismiss = dismiss,
-                                        accent = scheme.accent,
-                                        primary = scheme.onBackground,
-                                        secondary = scheme.onBackgroundSecondary,
+                                        dismiss = dismiss,
+                                        onPlayNext = onPlayNextTrack,
+                                        onAddToQueue = onAddToQueue,
+                                        onAddToPlaylist = onAddToPlaylist,
+                                        sourceActions = sourceActions,
+                                        isFavorite = isFavorite(track.id),
+                                        onFavoriteToggle = onFavoriteToggle,
+                                        removeLabel = if (!readOnly) removeLabel else null,
+                                        onRemove = { onRemoveTrack(track.id) },
                                     )
-                                    if (onPlayNextTrack != null) {
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.playlist_play_next_action), color = scheme.onBackground) },
-                                            leadingIcon = {
-                                                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = scheme.onBackgroundSecondary)
-                                            },
-                                            onClick = {
-                                                dismiss()
-                                                onPlayNextTrack(track)
-                                            },
-                                        )
-                                    }
-                                    if (onAddToQueue != null) {
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.playlist_add_to_queue_action), color = scheme.onBackground) },
-                                            leadingIcon = {
-                                                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = scheme.onBackgroundSecondary)
-                                            },
-                                            onClick = {
-                                                dismiss()
-                                                onAddToQueue(track)
-                                            },
-                                        )
-                                    }
-                                    if (onAddToPlaylist != null) {
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.playlist_add_to_playlist_action), color = scheme.onBackground) },
-                                            leadingIcon = {
-                                                Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, tint = scheme.onBackgroundSecondary)
-                                            },
-                                            onClick = {
-                                                dismiss()
-                                                onAddToPlaylist(track)
-                                            },
-                                        )
-                                    }
-                                    if (sourceActions != null &&
-                                        (track.id.startsWith("yt_") || track.id.startsWith("spotify_")) &&
-                                        !track.provider.equals("Local", ignoreCase = true)
-                                    ) {
-                                        SourceSwitchMenuItems(
-                                            sourceOverride = sourceActions.overrideFor(track.id),
-                                            onPlayViaSource = { src ->
-                                                dismiss()
-                                                sourceActions.onSelect(track, src)
-                                            },
-                                            onUseGlobalSource = {
-                                                dismiss()
-                                                sourceActions.onClear(track)
-                                            },
-                                        )
-                                    }
                                 },
                             )
                         }

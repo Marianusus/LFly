@@ -232,7 +232,7 @@ fun ShareTrackDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(16.dp))
                                 .background(Brush.horizontalGradient(listOf(Color(0xFFA66BFF).copy(alpha = 0.25f), Color(0xFFFF6B9A).copy(alpha = 0.25f))))
                                 .clickable {
                                     onDismiss()
@@ -295,7 +295,7 @@ private fun SharePlatformRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(SonoraSurfaceHighlight.copy(alpha = 0.5f))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
