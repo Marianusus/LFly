@@ -149,7 +149,7 @@ open class InvidiousStreamResolver(
                 val searchUrl = "$clean/api/v1/search?q=$encoded&type=video"
 
                 val req = Request.Builder().url(searchUrl).get().build()
-                client.newCall(req).execute().use { response ->
+                client.newCall(req).awaitResponse().use { response ->
                     if (!response.isSuccessful) {
                         return@withTimeoutOrNull Result.failure(
                             IOException("HTTP ${response.code} from $clean/api/v1/search")
@@ -180,6 +180,7 @@ open class InvidiousStreamResolver(
                 }
             } ?: Result.failure(IOException("Blackout timeout: $instance search exceeded ${BLACKOUT_TIMEOUT_MS}ms"))
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -248,11 +249,12 @@ open class InvidiousStreamResolver(
                 fetchStreamsDirect(normalizeUrl(instance), videoId, preferredQuality)
             } ?: Result.failure(IOException("Blackout timeout: $instance stream fetch exceeded ${BLACKOUT_TIMEOUT_MS}ms"))
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
         }
     }
 
-    private fun fetchStreamsDirect(
+    private suspend fun fetchStreamsDirect(
         cleanInstance: String,
         videoId: String,
         preferredQuality: AudioQuality
@@ -271,7 +273,7 @@ open class InvidiousStreamResolver(
         val req = Request.Builder().url(videoUrl).get().build()
 
         try {
-            client.newCall(req).execute().use { response ->
+            client.newCall(req).awaitResponse().use { response ->
                 if (response.isSuccessful) {
                     val body = response.body?.string().orEmpty()
                     val dto = gson.fromJson(body, InvidiousVideoDetailDto::class.java)
@@ -301,6 +303,7 @@ open class InvidiousStreamResolver(
                 }
             }
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Log.w(TAG, "Fetching video metadata failed on $cleanInstance: ${e.message}, using proxy itag=$selectedItag")
         }
 
@@ -387,7 +390,8 @@ open class InvidiousStreamResolver(
                 if (contentLength in 1..1024L) return false
                 response.isSuccessful || code == 206
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             false
         }
     }
@@ -415,7 +419,7 @@ open class InvidiousStreamResolver(
                 val searchUrl = "$clean/api/v1/search?q=$encoded&type=video"
                 val req = Request.Builder().url(searchUrl).get().build()
 
-                val result = client.newCall(req).execute().use { response ->
+                val result = client.newCall(req).awaitResponse().use { response ->
                     if (!response.isSuccessful) return@use null
                     val body = response.body?.string().orEmpty()
                     val items = gson.fromJson(body, Array<InvidiousItemDto>::class.java)?.toList().orEmpty()
@@ -441,6 +445,7 @@ open class InvidiousStreamResolver(
                     return@withContext Result.success(result)
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Log.w(TAG, "Search failed on $instance: ${e.message}")
             }
         }
@@ -452,7 +457,8 @@ open class InvidiousStreamResolver(
     private fun extractHost(url: String): String {
         return try {
             java.net.URI(url).host ?: url
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             url
         }
     }

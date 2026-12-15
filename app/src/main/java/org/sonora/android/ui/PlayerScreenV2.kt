@@ -1,5 +1,6 @@
 package org.sonora.android.ui
 
+import androidx.compose.ui.unit.Constraints
 import org.sonora.android.ui.theme.rememberHeartPulse
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.semantics.contentDescription
@@ -249,6 +250,71 @@ fun PlayerScreenV2(
     animatedVisibilityScope: androidx.compose.animation.AnimatedVisibilityScope? = null,
     modifier: Modifier = Modifier
 ) {
+    if (org.sonora.android.ui.theme.LocalInterfaceChoices.current.playerStyle == org.sonora.android.ui.theme.PlayerStyle.GEMINI) {
+        org.sonora.android.ui.variants.gemini.PlayerScreenV2Gemini(
+            playbackState = playbackState,
+            mixPoint = mixPoint,
+            isFavorite = isFavorite,
+            isDisliked = isDisliked,
+            lyrics = lyrics,
+            isLoadingLyrics = isLoadingLyrics,
+            isLyricsOpen = isLyricsOpen,
+            onPlayPause = onPlayPause,
+            onPlayNext = onPlayNext,
+            onPlayPrevious = onPlayPrevious,
+            onSeekTo = onSeekTo,
+            onToggleShuffle = onToggleShuffle,
+            onToggleRepeat = onToggleRepeat,
+            onToggleFavorite = onToggleFavorite,
+            onToggleDislike = onToggleDislike,
+            downloadProgress = downloadProgress,
+            onToggleDownload = onToggleDownload,
+            onAddToPlaylist = onAddToPlaylist,
+            onAddToQueue = onAddToQueue,
+            onPlayNextTrack = onPlayNextTrack,
+            onShareTrack = onShareTrack,
+            sourceActions = sourceActions,
+            onToggleLyrics = onToggleLyrics,
+            onOpenEqualizer = onOpenEqualizer,
+            onOpenAmbient = onOpenAmbient,
+            onOpenParty = onOpenParty,
+            onOpenAlbum = onOpenAlbum,
+            onRequestTrackMetadata = onRequestTrackMetadata,
+            isPartyActive = isPartyActive,
+            playbackOptions = playbackOptions,
+            onArtistClick = onArtistClick,
+            trackMetadata = trackMetadata,
+            metadataLoading = metadataLoading,
+            translateLyrics = translateLyrics,
+            targetLang = targetLang,
+            lyricsTranslationStatus = lyricsTranslationStatus,
+            highlightMode = highlightMode,
+            onToggleTranslate = onToggleTranslate,
+            onTargetLangChange = onTargetLangChange,
+            onHighlightModeChange = onHighlightModeChange,
+            musixmatchEnabled = musixmatchEnabled,
+            onToggleMusixmatch = onToggleMusixmatch,
+            lrclibEnabled = lrclibEnabled,
+            onToggleLrclib = onToggleLrclib,
+            activeLyricsSource = activeLyricsSource,
+            lyricsSourceOrder = lyricsSourceOrder,
+            lyricsProviderStates = lyricsProviderStates,
+            onSelectLyricsSource = onSelectLyricsSource,
+            lyricsOffsetMs = lyricsOffsetMs,
+            onAdjustLyricsOffset = onAdjustLyricsOffset,
+            onResetLyricsOffset = onResetLyricsOffset,
+            onQueueTrackClick = onQueueTrackClick,
+            onQueueRemove = onQueueRemove,
+            onQueueClear = onQueueClear,
+            onQueueMove = onQueueMove,
+            autoplayEnabled = autoplayEnabled,
+            onToggleAutoplay = onToggleAutoplay,
+            sharedTransitionScope = sharedTransitionScope,
+            animatedVisibilityScope = animatedVisibilityScope,
+            modifier = modifier
+        )
+        return
+    }
     val currentTrack = playbackState.currentTrack ?: return
     // Every transport and toggle in the player answers with its own haptic.
     val feel = rememberLFlyHaptics()
@@ -323,6 +389,22 @@ fun PlayerScreenV2(
     }
 
     val coverFraction = 0.56f
+    val immersive = org.sonora.android.ui.theme.LocalInterfaceChoices.current.playerStyle ==
+        org.sonora.android.ui.theme.PlayerStyle.IMMERSIVE
+    // Immersive: the sleeve is a card that settles back a little while the song is paused.
+    val pausedScale by animateFloatAsState(
+        targetValue = if (!immersive || playbackState.isPlaying) 1f else 0.84f,
+        animationSpec = if (motion.reduceMotion) tween(0) else spring(dampingRatio = 0.72f, stiffness = 300f),
+        label = "immersiveCoverPause"
+    )
+    val breathing = if (immersive && !motion.reduceMotion) {
+        rememberInfiniteTransition(label = "immersiveBackdrop").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(14_000, easing = LinearEasing), androidx.compose.animation.core.RepeatMode.Reverse),
+            label = "immersiveBackdropDrift"
+        )
+    } else null
 
     BoxWithConstraints(
         modifier = modifier
@@ -380,7 +462,20 @@ fun PlayerScreenV2(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .blur(64.dp)
+                                .then(
+                                    if (immersive) {
+                                        Modifier.graphicsLayer {
+                                            // A slow drift: the blurred cover breathes behind the card.
+                                            val t = breathing?.value ?: 0.5f
+                                            val scale = 1.12f + 0.10f * t
+                                            scaleX = scale
+                                            scaleY = scale
+                                            translationX = (t - 0.5f) * 36.dp.toPx()
+                                            rotationZ = (t - 0.5f) * 4f
+                                        }
+                                    } else Modifier
+                                )
+                                .blur(if (immersive) 40.dp else 64.dp)
                         )
                     }
                 }
@@ -393,6 +488,7 @@ fun PlayerScreenV2(
                 canGoPrevious = playbackState.hasPrevious,
                 canGoNext = playbackState.hasNext,
                 gradient = gradient,
+                bottomFade = !immersive,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(coverHeight)
@@ -406,6 +502,27 @@ fun PlayerScreenV2(
                         translationX = thumbStartPx * p
                         translationY = thumbTopPx * p
                     }
+                    .then(
+                        if (immersive) {
+                            Modifier
+                                .immersiveCardInset(
+                                    top = statusBarTop + 60.dp,
+                                    side = 28.dp,
+                                    bottom = 10.dp,
+                                    collapse = { queueSlide }
+                                )
+                                .graphicsLayer {
+                                    // The thumbnail in the queue header stays full size while paused.
+                                    val scale = 1f - (1f - pausedScale) * (1f - queueSlide)
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                                .shadow(28.dp, RoundedCornerShape(14.dp), ambientColor = Color.Black, spotColor = Color.Black)
+                                .clip(RoundedCornerShape(14.dp))
+                        } else Modifier
+                    )
+                    // Immersive: the card sits above the scrim that darkens the backdrop.
+                    .zIndex(if (immersive) 1f else 0f)
                     .align(Alignment.TopCenter),
                 onPrevious = onPlayPrevious,
                 onNext = onPlayNext
@@ -417,14 +534,23 @@ fun PlayerScreenV2(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            (coverFraction - 0.18f).coerceAtLeast(0f) to Color.Transparent,
-                            coverFraction to Color.Black.copy(alpha = 0.36f),
-                            0.66f to Color.Black.copy(alpha = 0.64f),
-                            0.86f to Color.Black.copy(alpha = 0.84f),
-                            1f to Color.Black.copy(alpha = 0.94f)
-                        )
+                        if (immersive) {
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.30f),
+                                coverFraction to Color.Black.copy(alpha = 0.46f),
+                                0.80f to Color.Black.copy(alpha = 0.72f),
+                                1f to Color.Black.copy(alpha = 0.88f)
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                (coverFraction - 0.18f).coerceAtLeast(0f) to Color.Transparent,
+                                coverFraction to Color.Black.copy(alpha = 0.36f),
+                                0.66f to Color.Black.copy(alpha = 0.64f),
+                                0.86f to Color.Black.copy(alpha = 0.84f),
+                                1f to Color.Black.copy(alpha = 0.94f)
+                            )
+                        }
                     )
             )
 
@@ -685,6 +811,7 @@ private fun HeroCover(
     canGoNext: Boolean,
     gradient: ArtworkGradient,
     modifier: Modifier = Modifier,
+    bottomFade: Boolean = true,
     onPrevious: () -> Unit,
     onNext: () -> Unit
 ) {
@@ -700,7 +827,7 @@ private fun HeroCover(
 
     Box(
         modifier = modifier
-            .artworkBottomFade()
+            .then(if (bottomFade) Modifier.artworkBottomFade() else Modifier)
             .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(canGoPrevious, canGoNext) {
                 detectHorizontalDragGestures(
@@ -1710,4 +1837,31 @@ private fun formatPlayerTime(millis: Long): String {
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60
     return String.format("%d:%02d", minutes, seconds)
+}
+
+/**
+ * Immersive player: shrinks the full-width cover slot to a centred square card, [top] below the
+ * slot's top edge and [side] in from its sides. [collapse] (0..1, the queue opening) eases the
+ * inset back to nothing so the card lands exactly on the queue's thumbnail.
+ */
+private fun Modifier.immersiveCardInset(
+    top: Dp,
+    side: Dp,
+    bottom: Dp,
+    collapse: () -> Float
+): Modifier = layout { measurable, constraints ->
+    val width = constraints.maxWidth
+    val height = constraints.maxHeight
+    val keep = 1f - collapse().coerceIn(0f, 1f)
+    val topPx = top.toPx() * keep
+    val squareSide = minOf(width - side.toPx() * 2f, height - top.toPx() - bottom.toPx()).coerceAtLeast(1f)
+    val cardW = (width - (width - squareSide) * keep).toInt().coerceAtLeast(1)
+    val cardH = (height - (height - squareSide) * keep).toInt().coerceAtLeast(1)
+    val placeable = measurable.measure(Constraints.fixed(cardW, cardH))
+    layout(width, height) {
+        // Centred in the room left between the header and the title.
+        val room = (height - top.toPx() - bottom.toPx() - squareSide).coerceAtLeast(0f)
+        val y = (topPx + room / 2f * keep).toInt().coerceAtMost(height - cardH)
+        placeable.place(((width - cardW) / 2f * keep).toInt(), y)
+    }
 }

@@ -91,6 +91,32 @@ fun AlbumDetailScreen(
     sourceActions: TrackSourceActions? = null,
     modifier: Modifier = Modifier,
 ) {
+    if (org.sonora.android.ui.theme.LocalInterfaceChoices.current.pageStyle == org.sonora.android.ui.theme.PageStyle.GEMINI) {
+        org.sonora.android.ui.variants.gemini.AlbumDetailScreenGemini(
+            album = album,
+            tracks = tracks,
+            isLoading = isLoading,
+            errorMessage = errorMessage,
+            currentTrackId = currentTrackId,
+            isPlaying = isPlaying,
+            isFavorite = isFavorite,
+            onBackClick = onBackClick,
+            onTrackClick = onTrackClick,
+            onPlayAlbum = onPlayAlbum,
+            onShuffleAlbum = onShuffleAlbum,
+            onFavoriteToggle = onFavoriteToggle,
+            onRetry = onRetry,
+            onAddToQueue = onAddToQueue,
+            onPlayNextTrack = onPlayNextTrack,
+            onAddToPlaylist = onAddToPlaylist,
+            onAddCollectionToQueue = onAddCollectionToQueue,
+            downloadProgress = downloadProgress,
+            onToggleCollectionDownload = onToggleCollectionDownload,
+            sourceActions = sourceActions,
+            modifier = modifier
+        )
+        return
+    }
     SonoraBackground(
         modifier = modifier.fillMaxSize(),
         coverUrl = album?.coverUrl,
@@ -109,6 +135,7 @@ fun AlbumDetailScreen(
                 title = album?.title ?: stringResource(R.string.album_top_bar_title),
                 collapsed = album == null || collapsed,
                 onBack = onBackClick,
+                overlay = album != null && org.sonora.android.ui.theme.LocalInterfaceChoices.current.pageStyle == org.sonora.android.ui.theme.PageStyle.FULL_COVER,
             ) {
                 if (onAddCollectionToQueue != null) Box {
                     IconButton(

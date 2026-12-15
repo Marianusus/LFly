@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gemini_more_caps">MAI MULT</string>
+    <string name="gemini_less_caps">MAI PUȚIN</string>
+    <string name="gemini_shuffle_label">Aleatoriu</string>
+    <string name="gemini_up_next_title">Urmează</string>
+    <string name="gemini_autoplay_title">Redare automată</string>
+    <string name="gemini_autoplay_off_body">Activează ∞ pentru a continua cu piese similare la finalul cozii.</string>
+    <string name="gemini_footer_count_duration">%1$s, %2$s</string>
+    <string name="gemini_player_grabber_desc">Închide playerul</string>
+    <string name="gemini_player_volume_down_desc">Micșorează volumul</string>
+    <string name="gemini_player_volume_up_desc">Mărește volumul</string>
+    <string name="gemini_player_volume_slider_desc">Volum</string>
+    <string name="gemini_player_seek_slider_desc">Poziție redare</string>
+    <string name="gemini_player_favorite_add_desc">Adaugă la favorite</string>
+    <string name="gemini_player_favorite_remove_desc">Elimină de la favorite</string>
+    <string name="gemini_player_lyrics_tab_desc">Afișează versurile</string>
+    <string name="gemini_player_queue_tab_desc">Afișează coada</string>
+    <string name="gemini_player_airplay_desc">Ieșire audio</string>
+    <string name="gemini_player_party_desc">Ascultă împreună</string>
+    <string name="gemini_queue_reorder_desc">Trage pentru a reordona</string>
+    <string name="gemini_playlist_save_mix_desc">Salvează mixul în bibliotecă</string>
+    <string name="gemini_playlist_remove_mix_desc">Elimină mixul din bibliotecă</string>
+    <string name="gemini_playlist_mix_turn_on">Activează Mix</string>
+    <string name="gemini_repeat_off_desc">Repetare oprită</string>
+    <string name="gemini_repeat_all_desc">Repetă tot</string>
+    <string name="gemini_repeat_one_desc">Repetă piesa</string>
+</resources>

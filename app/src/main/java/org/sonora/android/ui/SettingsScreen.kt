@@ -1,5 +1,6 @@
 package org.sonora.android.ui
 
+import androidx.compose.material.icons.filled.Dashboard
 import org.sonora.android.playback.CrossfadeMath
 import org.sonora.android.playback.automix.MixStyle
 import androidx.compose.runtime.mutableFloatStateOf
@@ -182,6 +183,7 @@ private enum class SettingsPage(@StringRes val titleRes: Int) {
     DOWNLOADS(R.string.settings_page_downloads),
     LYRICS(R.string.settings_page_lyrics),
     APPEARANCE(R.string.settings_tab_appearance),
+    INTERFACE(R.string.ui_settings_page),
     LANGUAGE(R.string.settings_page_language),
     WATCH(R.string.settings_page_watch),
     DATA(R.string.settings_page_data),
@@ -254,6 +256,8 @@ private fun SettingsRootList(reduceMotion: Boolean, onOpen: (SettingsPage) -> Un
         }
         SettingsGroup(modifier = Modifier.settingsStagger(2, reduceMotion)) {
             row(SettingsPage.APPEARANCE, Icons.Default.Palette, SettingsTile.Blue)
+            SettingsRowDivider(hasLeading = true)
+            row(SettingsPage.INTERFACE, Icons.Default.Dashboard, SettingsTile.Teal)
             SettingsRowDivider(hasLeading = true)
             row(SettingsPage.LANGUAGE, Icons.Default.Language, SettingsTile.Indigo)
             SettingsRowDivider(hasLeading = true)
@@ -531,6 +535,7 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    SettingsPage.INTERFACE -> item { InterfaceChoicesSection() }
                     SettingsPage.LANGUAGE -> {
                         item {
                             SettingsGroup {
@@ -2021,6 +2026,57 @@ private fun AppearanceSection(
                 icon = Icons.Default.Bedtime,
                 tile = SettingsTile.Purple
             )
+        }
+    }
+}
+
+
+/** Settings › Appearance: the alternative layouts for pages, the player and the tab switch. */
+@Composable
+private fun InterfaceChoicesSection() {
+    val choices = org.sonora.android.ui.theme.LocalInterfaceChoices.current
+    SettingsGroups {
+        SettingsGroup(
+            header = stringResource(R.string.ui_section_pages),
+            footer = stringResource(R.string.ui_section_pages_footer)
+        ) {
+            org.sonora.android.ui.theme.PageStyle.entries.forEachIndexed { index, style ->
+                if (index > 0) SettingsRowDivider(hasLeading = false)
+                SettingsChoiceRow(
+                    title = stringResource(style.titleRes),
+                    subtitle = stringResource(style.subtitleRes),
+                    selected = choices.pageStyle == style,
+                    onClick = { choices.updatePageStyle(style) }
+                )
+            }
+        }
+        SettingsGroup(
+            header = stringResource(R.string.ui_section_player),
+            footer = stringResource(R.string.ui_section_player_footer)
+        ) {
+            org.sonora.android.ui.theme.PlayerStyle.entries.forEachIndexed { index, style ->
+                if (index > 0) SettingsRowDivider(hasLeading = false)
+                SettingsChoiceRow(
+                    title = stringResource(style.titleRes),
+                    subtitle = stringResource(style.subtitleRes),
+                    selected = choices.playerStyle == style,
+                    onClick = { choices.updatePlayerStyle(style) }
+                )
+            }
+        }
+        SettingsGroup(
+            header = stringResource(R.string.ui_section_tabs),
+            footer = stringResource(R.string.ui_section_tabs_footer)
+        ) {
+            org.sonora.android.ui.theme.TabMotion.entries.forEachIndexed { index, motion ->
+                if (index > 0) SettingsRowDivider(hasLeading = false)
+                SettingsChoiceRow(
+                    title = stringResource(motion.titleRes),
+                    subtitle = stringResource(motion.subtitleRes),
+                    selected = choices.tabMotion == motion,
+                    onClick = { choices.updateTabMotion(motion) }
+                )
+            }
         }
     }
 }

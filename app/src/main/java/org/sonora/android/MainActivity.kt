@@ -92,7 +92,12 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = SonoraTheme.colors.background
                 ) {
-                    MainScreen(viewModel = viewModel)
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        org.sonora.android.ui.theme.LocalInterfaceChoices provides
+                            org.sonora.android.ui.theme.rememberInterfaceChoices()
+                    ) {
+                        MainScreen(viewModel = viewModel)
+                    }
                 }
                 // Another LFly asking to control this phone (LFly Connect).
                 org.sonora.android.ui.components.ConnectRequestDialog()

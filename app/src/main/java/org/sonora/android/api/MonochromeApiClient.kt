@@ -116,6 +116,7 @@ open class MonochromeApiClient(
                     Log.d(TAG, msg)
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 val latency = System.currentTimeMillis() - start
                 lastError = e.message
                 healthCallback?.invoke(instance, false, latency, e.message)
@@ -180,6 +181,7 @@ open class MonochromeApiClient(
                                 )
                             )
                         } catch (e: Exception) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
                             Log.w(TAG, "Error parsing monochrome track item: ${e.message}")
                         }
                     }
@@ -190,6 +192,7 @@ open class MonochromeApiClient(
                 }
             )
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
         }
     }

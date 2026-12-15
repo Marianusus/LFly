@@ -127,7 +127,7 @@ open class PipedInvidiousClient(
                 val searchUrl = "$instance/api/v1/search?q=$encodedQuery&type=video"
                 val request = Request.Builder().url(searchUrl).get().build()
 
-                client.newCall(request).execute().use { response ->
+                client.newCall(request).awaitResponse().use { response ->
                     val latency = System.currentTimeMillis() - start
                     if (!response.isSuccessful) {
                         healthCallback?.invoke(instance, false, latency, "HTTP ${response.code}")
@@ -155,6 +155,7 @@ open class PipedInvidiousClient(
                     }
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 val latency = System.currentTimeMillis() - start
                 healthCallback?.invoke(instance, false, latency, e.message)
                 errors.add("$instance error: ${e.message}")
@@ -173,13 +174,13 @@ open class PipedInvidiousClient(
         return Result.failure(IOException("Could not resolve Invidious video: $videoId"))
     }
 
-    private fun fetchInvidiousStreams(instance: String, videoId: String): Result<StreamSource> {
+    private suspend fun fetchInvidiousStreams(instance: String, videoId: String): Result<StreamSource> {
         val start = System.currentTimeMillis()
         return try {
             val videoUrl = "$instance/api/v1/videos/$videoId"
             val request = Request.Builder().url(videoUrl).get().build()
 
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).awaitResponse().use { response ->
                 val latency = System.currentTimeMillis() - start
                 if (!response.isSuccessful) {
                     healthCallback?.invoke(instance, false, latency, "HTTP ${response.code}")
@@ -229,6 +230,7 @@ open class PipedInvidiousClient(
                 )
             }
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             val latency = System.currentTimeMillis() - start
             healthCallback?.invoke(instance, false, latency, e.message)
             Result.failure(e)
@@ -248,7 +250,7 @@ open class PipedInvidiousClient(
                 val searchUrl = "$instance/search?q=$encodedQuery&filter=music_songs"
                 val request = Request.Builder().url(searchUrl).get().build()
 
-                client.newCall(request).execute().use { response ->
+                client.newCall(request).awaitResponse().use { response ->
                     val latency = System.currentTimeMillis() - start
                     if (!response.isSuccessful) {
                         healthCallback?.invoke(instance, false, latency, "HTTP ${response.code}")
@@ -282,6 +284,7 @@ open class PipedInvidiousClient(
                     }
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 val latency = System.currentTimeMillis() - start
                 healthCallback?.invoke(instance, false, latency, e.message)
                 errors.add("$instance error: ${e.message}")
@@ -300,13 +303,13 @@ open class PipedInvidiousClient(
         return Result.failure(IOException("Could not resolve Piped video: $videoId"))
     }
 
-    private fun fetchPipedStreams(instance: String, videoId: String): Result<StreamSource> {
+    private suspend fun fetchPipedStreams(instance: String, videoId: String): Result<StreamSource> {
         val start = System.currentTimeMillis()
         return try {
             val streamEndpoint = "$instance/streams/$videoId"
             val request = Request.Builder().url(streamEndpoint).get().build()
 
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).awaitResponse().use { response ->
                 val latency = System.currentTimeMillis() - start
                 if (!response.isSuccessful) {
                     healthCallback?.invoke(instance, false, latency, "HTTP ${response.code}")
@@ -357,6 +360,7 @@ open class PipedInvidiousClient(
                 )
             }
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             val latency = System.currentTimeMillis() - start
             healthCallback?.invoke(instance, false, latency, e.message)
             Result.failure(e)
@@ -382,7 +386,8 @@ open class PipedInvidiousClient(
     private fun extractHost(url: String): String {
         return try {
             java.net.URI(url).host ?: url
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             url
         }
     }

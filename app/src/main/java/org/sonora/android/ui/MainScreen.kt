@@ -1,5 +1,7 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.PushEasing
+import org.sonora.android.ui.theme.TabMotion
 import org.sonora.android.ui.theme.pushTransition
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.ui.unit.IntOffset
@@ -185,19 +187,41 @@ import org.sonora.android.ui.theme.Spacing
 private fun tabMorphTransition(
     target: NavigationTab,
     initial: NavigationTab,
-    motion: MotionPreferences
+    motion: MotionPreferences,
+    style: TabMotion = TabMotion.FADE
 ): ContentTransform {
-    // Tabs are siblings, not a stack: iOS swaps them in place. A quick fade-through with the
-    // incoming tab settling from 98.5% keeps the swap from looking like a cut without implying
-    // a direction the way a slide would.
     if (motion.reduceMotion) {
         return ContentTransform(fadeIn(tween(120)), fadeOut(tween(90)), sizeTransform = SizeTransform(clip = false))
     }
     val ease = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)
-    val enter = fadeIn(animationSpec = tween(220, delayMillis = 50, easing = ease)) +
-        scaleIn(animationSpec = tween(260, delayMillis = 50, easing = ease), initialScale = 0.985f)
-    val exit = fadeOut(animationSpec = tween(110, easing = LinearEasing))
-    return ContentTransform(enter, exit, sizeTransform = SizeTransform(clip = false))
+    return when (style) {
+        // Tabs are siblings, not a stack: iOS swaps them in place. A quick fade-through with the
+        // incoming tab settling from 98.5% keeps the swap from looking like a cut.
+        TabMotion.FADE -> ContentTransform(
+            fadeIn(tween(220, delayMillis = 50, easing = ease)) +
+                scaleIn(tween(260, delayMillis = 50, easing = ease), initialScale = 0.985f),
+            fadeOut(tween(110, easing = LinearEasing)),
+            sizeTransform = SizeTransform(clip = false)
+        )
+        // Sideways in the order of the bar: the tab to the right comes in from the right.
+        TabMotion.SLIDE -> {
+            val dir = if (target.ordinal >= initial.ordinal) 1 else -1
+            val slide = tween<IntOffset>(380, easing = PushEasing)
+            ContentTransform(
+                slideInHorizontally(slide) { w -> dir * w / 4 } + fadeIn(tween(220, delayMillis = 40)),
+                slideOutHorizontally(slide) { w -> -dir * w / 4 } + fadeOut(tween(160)),
+                sizeTransform = SizeTransform(clip = false)
+            )
+        }
+        // The new tab rises a little from below on a soft spring.
+        TabMotion.SPRING -> ContentTransform(
+            slideInVertically(spring(dampingRatio = 0.72f, stiffness = 320f)) { h -> h / 14 } +
+                fadeIn(tween(200, delayMillis = 30)) +
+                scaleIn(spring(dampingRatio = 0.72f, stiffness = 320f), initialScale = 0.96f),
+            fadeOut(tween(120)) + scaleOut(tween(160), targetScale = 0.98f),
+            sizeTransform = SizeTransform(clip = false)
+        )
+    }
 }
 
 /** A key per page, so each pushed page keeps its own saved state (scroll position) in the stack. */
@@ -217,6 +241,7 @@ fun MainScreen(
     val searchFocusRequests by viewModel.searchFocusRequests.collectAsState()
     val activityContext = LocalContext.current
     val motion = LocalMotionPreferences.current
+    val interfaceChoices = org.sonora.android.ui.theme.LocalInterfaceChoices.current
     val playbackState by viewModel.playbackState.collectAsState()
     val trackMetadata by viewModel.trackMetadata.collectAsState()
     val favorites by viewModel.favorites.collectAsState()
@@ -837,7 +862,7 @@ fun MainScreen(
                         val tabStateHolder = rememberSaveableStateHolder()
                         AnimatedContent(
                             targetState = currentTab,
-                            transitionSpec = { tabMorphTransition(targetState, initialState, motion) },
+                            transitionSpec = { tabMorphTransition(targetState, initialState, motion, interfaceChoices.tabMotion) },
                             label = "tabMorph",
                             modifier = Modifier.fillMaxSize()
                         ) { tab ->

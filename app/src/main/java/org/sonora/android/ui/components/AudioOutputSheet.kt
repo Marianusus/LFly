@@ -86,8 +86,9 @@ import org.sonora.android.R
 import org.sonora.android.cast.CastDiscovery
 import org.sonora.android.playback.AudioRouting
 import org.sonora.android.playback.PlaybackManager
-import org.sonora.android.playback.audioVolumeFraction
-import org.sonora.android.playback.audioVolumeIndex
+import org.sonora.android.playback.musicMaxVolume
+import org.sonora.android.playback.readMusicVolume
+import org.sonora.android.playback.writeMusicVolume
 import org.sonora.android.ui.theme.SonoraEmerald
 import org.sonora.android.ui.theme.SonoraOpaqueSurfaceCard
 import org.sonora.android.ui.theme.SonoraSurfaceHighlight
@@ -468,13 +469,13 @@ private fun CastPickerPage(
 private fun VolumeRow(routeKey: Any) {
     val context = LocalContext.current
     val manager = remember(context) { AudioRouting.manager(context) }
-    var level by remember { mutableFloatStateOf(readVolume(manager)) }
+    var level by remember { mutableFloatStateOf(readMusicVolume(manager)) }
     var dragging by remember { mutableStateOf(false) }
-    var maxVolume by remember { mutableIntStateOf(streamMaxVolume(manager)) }
+    var maxVolume by remember { mutableIntStateOf(musicMaxVolume(manager)) }
 
     fun refresh() {
-        maxVolume = streamMaxVolume(manager)
-        if (!dragging) level = readVolume(manager)
+        maxVolume = musicMaxVolume(manager)
+        if (!dragging) level = readMusicVolume(manager)
     }
 
     LaunchedEffect(routeKey) {
@@ -528,7 +529,7 @@ private fun VolumeRow(routeKey: Any) {
             onValueChange = { value ->
                 dragging = true
                 level = value
-                writeVolume(manager, value, maxVolume)
+                writeMusicVolume(manager, value, maxVolume)
             },
             onValueChangeFinished = { dragging = false },
             valueRange = 0f..1f,
@@ -548,24 +549,6 @@ private fun VolumeRow(routeKey: Any) {
             color = SonoraTextSecondary,
             modifier = Modifier.width(38.dp),
         )
-    }
-}
-
-private fun streamMaxVolume(manager: AudioManager): Int =
-    runCatching { manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }
-        .getOrDefault(1)
-        .coerceAtLeast(1)
-
-private fun readVolume(manager: AudioManager): Float {
-    val value = runCatching { manager.getStreamVolume(AudioManager.STREAM_MUSIC) }
-        .getOrDefault(0)
-    return audioVolumeFraction(value, streamMaxVolume(manager))
-}
-
-private fun writeVolume(manager: AudioManager, fraction: Float, max: Int) {
-    val value = audioVolumeIndex(fraction, max)
-    runCatching {
-        manager.setStreamVolume(AudioManager.STREAM_MUSIC, value, 0)
     }
 }
 

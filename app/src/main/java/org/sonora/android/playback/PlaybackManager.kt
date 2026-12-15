@@ -97,6 +97,14 @@ class PlaybackManager private constructor(private val context: Context) {
 
     companion object {
         private const val TAG = "PlaybackManager"
+        /** A repeat request for the song that started less than this ago does not reload it. */
+        private const val SAME_SONG_RESTART_GUARD_MS = 3_000L
+        /** Playlist Mix analysis: how often it checks whether the song now loading has started. */
+        private const val PLAYLIST_ANALYSIS_WAIT_MS = 1_000L
+        /** Playlist Mix analysis: the pause between two network songs while music plays. */
+        private const val PLAYLIST_ANALYSIS_GAP_MS = 4_000L
+        /** Playlist Mix analysis: how long it stays off after a stream server refused a read. */
+        private const val PLAYLIST_ANALYSIS_BACKOFF_MS = 10 * 60_000L
         /** How long a Monochrome stream may sit buffering mid-play before YouTube Music takes over. */
         private const val STALL_FALLBACK_MS = 6_000L
         private const val MAX_RETRY_COUNT = 2
@@ -700,9 +708,25 @@ class PlaybackManager private constructor(private val context: Context) {
                         }.filter { automix.analysis(track.id, it) == null && !automix.isUnavailable(track.id, it) }
                     }
                     if (needed.isEmpty()) return@forEachIndexed
+                    // The bulk run must never compete with what the user is listening to: it waits while
+                    // a song is loading and stops for a while once a stream server has refused a read
+                    // (hammering googlevideo after a 403 gets the playing song refused too).
+                    while (_playbackState.value.isLoading || player?.playbackState == Player.STATE_BUFFERING) {
+                        delay(PLAYLIST_ANALYSIS_WAIT_MS)
+                    }
+                    if (automix.recentlyRefused(PLAYLIST_ANALYSIS_BACKOFF_MS)) {
+                        Log.w(TAG, "Playlist analysis paused: a stream server refused a read recently")
+                        return@launch
+                    }
                     _playlistAnalysis.value = MixAnalysisProgress(playlistId, index, tracks.size)
-                    analyzeEnds(track, needed)
+                    val remote = analyzeEnds(track, needed)
                     _analysedTracks.tryEmit(track.id)
+                    if (automix.recentlyRefused(PLAYLIST_ANALYSIS_BACKOFF_MS)) {
+                        Log.w(TAG, "Playlist analysis paused after a refused read on '${track.title}'")
+                        return@launch
+                    }
+                    // One network song at a time, with room in between while music plays.
+                    if (remote && player?.isPlaying == true) delay(PLAYLIST_ANALYSIS_GAP_MS)
                 }
             } finally {
                 if (playlistAnalysisJob === coroutineContext[Job]) {
@@ -723,16 +747,18 @@ class PlaybackManager private constructor(private val context: Context) {
     }
 
     /** Analyses [parts] of [track], finding its stream only once; an unreadable song is remembered as such. */
-    private suspend fun analyzeEnds(track: Track, parts: List<AutomixAnalyzer.Part>) {
+    private suspend fun analyzeEnds(track: Track, parts: List<AutomixAnalyzer.Part>): Boolean {
         val readable = parts.filter { it != AutomixAnalyzer.Part.TAIL || track.durationMs >= AutomixPlanner.MIN_SONG_MS }
-        if (readable.isEmpty()) return
+        if (readable.isEmpty()) return false
         val source = mixSourceFor(track)
         if (source == null) {
             Log.w(TAG, "Playlist analysis: no full stream for '${track.title}'")
             readable.forEach { automix.markUnavailable(track.id, it) }
-            return
+            return true
         }
         for (part in readable) {
+            // Stop reading this song's other end at once if the server just refused the first.
+            if (automix.recentlyRefused(PLAYLIST_ANALYSIS_BACKOFF_MS)) break
             try {
                 automix.analyze(track.id, source, part, track.durationMs)
             } catch (e: CancellationException) {
@@ -741,17 +767,33 @@ class PlaybackManager private constructor(private val context: Context) {
                 Log.w(TAG, "Playlist analysis of '${track.title}' $part failed", e)
             }
         }
+        return source.startsWith("http")
     }
 
     /** A playable source for [track] outside the queue: a download, a local file, or a freshly resolved stream. */
     internal suspend fun mixSourceFor(track: Track): String? = withContext(Dispatchers.IO) {
         DownloadManager.localPathFor(track.id)?.let { return@withContext it }
-        track.streamUrl?.takeIf { it.isNotBlank() && !isPreviewUrl(it) }?.let { return@withContext it }
+        track.streamUrl?.takeIf { it.isNotBlank() && !isPreviewUrl(it) && !isExpiredSignedUrl(it) }?.let { return@withContext it }
         musicRepository.findLocalTrack(track.title, track.artist)?.streamUrl?.takeIf { it.isNotBlank() }
             ?.let { return@withContext it }
         val resolved = runCatching { streamResolver.resolveStream(track) }.getOrNull() ?: return@withContext null
         resolved.url.takeIf { it.isNotBlank() && !resolved.isPreview && !isPreviewUrl(it) }
     }
+
+    /**
+     * True for a signed stream link (googlevideo `expire=`) that has run out or will within a minute:
+     * reading it only earns a 403, which also makes the server warier of the song playing now.
+     */
+    private fun isExpiredSignedUrl(url: String): Boolean {
+        val expire = runCatching { android.net.Uri.parse(url).getQueryParameter("expire")?.toLongOrNull() }.getOrNull()
+            ?: return false
+        return expire * 1_000L < System.currentTimeMillis() + 60_000L
+    }
+
+    /** The song the latest stream resolution is for, and that resolution's job. */
+    @Volatile
+    private var resolvingTrackId: String? = null
+    private var resolutionJob: Job? = null
 
     private val transitionPreview by lazy { TransitionPreview(context, managerScope) }
 
@@ -1613,6 +1655,10 @@ class PlaybackManager private constructor(private val context: Context) {
         val isIdle = p.playbackState == Player.STATE_IDLE
 
         when {
+            !hasError && noMediaItems && resolutionJob?.isActive == true && resolvingTrackId == current.id -> {
+                // The first start is still finding the stream: a second one would race it.
+                Log.i(TAG, "'${current.title}' is still being resolved: not starting it twice")
+            }
             hasError || noMediaItems -> {
                 Log.i(TAG, "Recovering playback for '${current.title}' (error=$hasError, noItems=$noMediaItems)")
                 retryCount = 0
@@ -2196,7 +2242,8 @@ class PlaybackManager private constructor(private val context: Context) {
         val isSuperseded = {
             requestId != playRequestCounter.get() || _playbackState.value.currentTrack?.id != track.id
         }
-        managerScope.launch {
+        resolvingTrackId = track.id
+        resolutionJob = managerScope.launch {
             try {
                 _playbackState.update { it.copy(isLoading = !hasResolvedStream(track), error = null) }
 
@@ -2456,13 +2503,29 @@ class PlaybackManager private constructor(private val context: Context) {
                     // notification and demotes the foreground service, forcing a re-promotion
                     // from the background on the very next frame (denied / ANR on Android 12+).
                     // setMediaItem() keeps the notification alive across the track switch.
-                    p.setMediaItem(mediaItem)
-                    p.prepare()
-                    // Recovery of the same track resumes where it was instead of restarting at 0
-                    // (e.g. a seek that hit an expired signed URL triggers this path).
-                    if (startPositionMs > 0L) {
-                        p.seekTo(startPositionMs)
-                        _playbackState.update { it.copy(positionMs = startPositionMs) }
+                    // A second request for the song that has just started (a double tap, a play
+                    // command arriving mid-start) must not reload it: setMediaItem + prepare on the
+                    // same item throws the player from PLAYING back to BUFFERING at 0.
+                    val current = p.currentMediaItem
+                    val alreadyStarting = !forceRefresh && startPositionMs == 0L &&
+                        current?.mediaId == playableTrack.id &&
+                        current.localConfiguration?.uri == mediaUri &&
+                        p.playerError == null &&
+                        (p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_BUFFERING) &&
+                        p.currentPosition < SAME_SONG_RESTART_GUARD_MS
+                    if (alreadyStarting) {
+                        Log.i(TAG, "'${playableTrack.title}' is already starting: not reloading it")
+                    } else {
+                        // Recovery of the same track resumes where it was instead of restarting at 0
+                        // (e.g. a seek that hit an expired signed URL triggers this path). Loading
+                        // at the position skips a prepare at 0 followed by a seek.
+                        if (startPositionMs > 0L) {
+                            p.setMediaItem(mediaItem, startPositionMs)
+                            _playbackState.update { it.copy(positionMs = startPositionMs) }
+                        } else {
+                            p.setMediaItem(mediaItem)
+                        }
+                        p.prepare()
                     }
                     if (requestId == startPausedRequest) {
                         // Back from the watch, paused: ready here, waiting for play.

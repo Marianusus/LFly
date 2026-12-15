@@ -50,6 +50,9 @@ class StreamResolverTest {
             pipedInvidiousClient = fakePiped,
             deezerClient = fakeDeezer
         )
+        // No real YouTube Music search in unit tests: catalogue songs find no match unless a
+        // test supplies one.
+        resolver.youTubeSearchOverride = { _, _ -> emptyList() }
     }
 
     @Test
@@ -610,6 +613,51 @@ class StreamResolverTest {
         assertNotNull(resolved)
         assertTrue("VISIONOS must resolve before JioSaavn", resolved!!.provider.contains("YouTube Music"))
         assertEquals("JioSaavn must not be called once VISIONOS resolves", 0, fakeJioSaavn.resolveCount)
+    }
+
+    @Test
+    fun testChartTrackWithoutYouTubeIdResolvesViaYouTubeMatchBeforeFallbacks() = runBlocking {
+        // A Europe-charts song: no yt_ id, no duration, not in Monochrome's catalogue.
+        val track = Track(
+            id = "eu_ro_88a80cda",
+            title = "Aroganta",
+            artist = "Mariano",
+            album = "",
+            durationMs = 0L,
+            coverUrl = null,
+            streamUrl = null,
+            provider = "EuropeCharts"
+        )
+        fakeMonochrome.resultToReturn = Result.failure(IOException("no match"))
+        val match = Track(
+            id = "yt_VxzRsTwzBYo",
+            title = "Aroganta",
+            artist = "Mariano",
+            album = "YouTube",
+            durationMs = 190_000L,
+            coverUrl = null,
+            streamUrl = null,
+            provider = "YouTube"
+        )
+        resolver.youTubeSearchOverride = { _, _ -> listOf(match) }
+        resolver.youTubeMusicResolverOverride = {
+            StreamSource(
+                url = "https://example.com/aroganta.m4a",
+                format = "audio/mp4",
+                quality = AudioQuality.HIGH,
+                provider = "YouTube Music",
+                bitrate = 131,
+                isPreview = false
+            )
+        }
+
+        val resolved = resolver.resolveStream(track)
+
+        assertNotNull(resolved)
+        assertEquals("https://example.com/aroganta.m4a", resolved?.url)
+        assertEquals("JioSaavn must not be reached", 0, fakeJioSaavn.resolveCount)
+        assertEquals("Cobalt must not be reached", 0, fakeCobalt.resolveCount)
+        assertEquals("Piped must not be reached", 0, fakePiped.resolveCount)
     }
 
     @Test

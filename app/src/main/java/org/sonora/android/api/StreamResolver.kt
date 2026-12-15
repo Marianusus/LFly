@@ -101,8 +101,13 @@ internal fun youtubeCandidateMatches(
     // are unknown, else treat as no-match. See ARTIST_METADATA_UX_PLAN.md §B.
     val durationKnown = wantDurationMs > 0 && candidateDurationMs > 0
     val durationOk = !durationKnown || abs(candidateDurationMs - wantDurationMs) <= 8000
-    // Without both lengths only the very same title is taken (no wrong song for a namesake).
-    val exactWhenUnknown = durationKnown || cTitle == wantNorm
+    // Without both lengths only the very same title is taken (no wrong song for a namesake): the
+    // same whole title, or the same core once brackets ("feat. X") and artist parts are off, which
+    // chart songs with no length need ("Song (feat. X)" on YouTube Music for "Song"). The artist
+    // must still agree, and a version word the wanted title lacks still rejects it.
+    val artists = listOf(wantArtist, candidateArtist)
+    val exactWhenUnknown = durationKnown || cTitle == wantNorm ||
+        coreTitle(wantTitle, artists).let { it.isNotBlank() && it == coreTitle(candidateTitle, artists) }
     // A remix, live take or cover the wanted title does not name is another recording, even when
     // its title contains the song's ("Saint Tropez (Costi Tech Mix)" for "Saint Tropez").
     val extraVersion = versionWords(cTitle).any { it !in versionWords(wantNorm) }
@@ -118,6 +123,17 @@ private val BRACKETED = Regex("[(\\[{][^)\\]}]*[)\\]}]")
  * parts that are only an artist's name ("Florin Salam - Saint Tropez"). The first part left is
  * a form too, so "Song - From the movie" still knows "Song".
  */
+/** A title without its bracketed extras and artist-only parts, normalized; blank when nothing is left. */
+internal fun coreTitle(title: String, artists: List<String>): String {
+    val names = artists.map { normalizeMatchText(it) }.filter { it.isNotBlank() }
+    val parts = title.replace(BRACKETED, " ").split(TITLE_SEPARATOR)
+        .map { normalizeMatchText(it) }
+        .filter { it.isNotBlank() }
+    val titled = parts.filterNot { part -> names.any { name -> part == name || part.contains(name) } }
+        .ifEmpty { parts }
+    return titled.joinToString(" ")
+}
+
 internal fun titleForms(title: String, artists: List<String>): Set<String> {
     val whole = normalizeMatchText(title)
     val names = artists.map { normalizeMatchText(it) }.filter { it.isNotBlank() }
@@ -384,10 +400,34 @@ open class StreamResolver(
             Log.i(TAG, "Spotify-import runtime resolution failed for '${track.title}', falling back to tiered resolution.")
         }
 
+        // Chart and catalogue songs with no YouTube id (Europe charts, Deezer): the same race as an
+        // imported Spotify song, Monochrome against a reliable YouTube Music match. Without it they
+        // went straight to the fallback tiers, which can take half a minute of silence to fail.
+        val isLocal = track.provider.equals("Local", ignoreCase = true)
+        val isSpotify = track.id.startsWith("spotify_") || track.provider.equals("Spotify", ignoreCase = true)
+        val isYouTube = track.id.startsWith("yt_") || track.provider.equals("YouTube", ignoreCase = true)
+        var monochromeTried = false
+        if (!isLocal && !isSpotify && !isYouTube) {
+            val cleanTitle = sanitizeTitle(track.title, track.artist)
+            val cleanArtist = sanitizeArtist(track.artist)
+            val primary = resolvePrimary(
+                effectiveSource,
+                monochrome = { resolveMonochromeChain(cleanTitle, cleanArtist, track.durationMs) },
+                youTube = { resolveYouTubeByMatch(track) }
+            )
+            if (primary != null) {
+                Log.i(TAG, "✓ FULL STREAM CONFIRMED for track '${track.title}' (${track.artist}): Provider=${primary.provider}")
+                streamCache[cacheKey] = CachedStream(primary, System.currentTimeMillis())
+                return@withContext primary
+            }
+            monochromeTried = true
+        }
+
         val resolved = resolveTieredStream(
             title = track.title,
             artist = track.artist,
-            durationMs = track.durationMs
+            durationMs = track.durationMs,
+            skipMonochrome = monochromeTried
         )
 
         if (resolved != null && !resolved.isPreview && !isDeezerPreviewUrl(resolved.url) && isStreamPlayable(resolved.url)) {
@@ -686,21 +726,7 @@ open class StreamResolver(
         val tryMonochrome: suspend () -> StreamSource? = {
             resolveMonochromeChain(cleanTitle, cleanArtist, track.durationMs)
         }
-        val tryYouTube: suspend () -> StreamSource? = {
-            // C. YouTube Music VISIONOS, only with a reliable YT match (title/artist + duration ±8s).
-            val ytMatch = resolveReliableYouTubeMatch(track)
-            val visionOs = if (ytMatch != null) resolveViaYouTubeMusic(ytMatch) else null
-            if (ytMatch == null || visionOs == null) {
-                null
-            } else {
-                // Propagate a better YT cover (image URL only) so the caller can refresh the playlist entry.
-                val ytCover = ytMatch.coverUrl?.takeIf { it.isNotBlank() && it.startsWith("http", ignoreCase = true) }
-                val currentCover = track.coverUrl?.takeIf { it.isNotBlank() }
-                val shouldUpdateCover = ytCover != null &&
-                    (currentCover == null || currentCover != ytCover || isLikelyPlaceholderCover(currentCover))
-                if (shouldUpdateCover) visionOs.copy(resolvedCoverUrl = ytCover) else visionOs
-            }
-        }
+        val tryYouTube: suspend () -> StreamSource? = { resolveYouTubeByMatch(track) }
 
         resolvePrimary(source, monochrome = tryMonochrome, youTube = tryYouTube)?.let { return it }
 
@@ -709,6 +735,21 @@ open class StreamResolver(
 
         // E. Invidious last fallback (by title/artist)
         return resolveInvidiousDirect("", cleanTitle, cleanArtist, track.durationMs)
+    }
+
+    /**
+     * YouTube Music VISIONOS for a song known only by title and artist: only with a reliable YT
+     * match (title/artist + duration ±8s), never a different song.
+     */
+    private suspend fun resolveYouTubeByMatch(track: Track): StreamSource? {
+        val ytMatch = resolveReliableYouTubeMatch(track) ?: return null
+        val visionOs = resolveViaYouTubeMusic(ytMatch) ?: return null
+        // Propagate a better YT cover (image URL only) so the caller can refresh the playlist entry.
+        val ytCover = ytMatch.coverUrl?.takeIf { it.isNotBlank() && it.startsWith("http", ignoreCase = true) }
+        val currentCover = track.coverUrl?.takeIf { it.isNotBlank() }
+        val shouldUpdateCover = ytCover != null &&
+            (currentCover == null || currentCover != ytCover || isLikelyPlaceholderCover(currentCover))
+        return if (shouldUpdateCover) visionOs.copy(resolvedCoverUrl = ytCover) else visionOs
     }
 
     private fun isLikelyPlaceholderCover(url: String?): Boolean {

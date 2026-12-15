@@ -683,10 +683,13 @@ private fun SyncedLyricsList(
                         )
                         return@Column
                     }
+                    // Immersive player style: bigger sung lines, Apple Music's lyrics size.
+                    val bigLyrics = org.sonora.android.ui.theme.LocalInterfaceChoices.current.playerStyle ==
+                        org.sonora.android.ui.theme.PlayerStyle.IMMERSIVE
                     val lineStyle = MaterialTheme.typography.headlineSmall.copy(
                         fontWeight = FontWeight.Bold,
-                        fontSize = 28.sp,
-                        lineHeight = 40.sp
+                        fontSize = if (bigLyrics) 34.sp else 28.sp,
+                        lineHeight = if (bigLyrics) 46.sp else 40.sp
                     )
                     val timed = remember(line, nextLineStartMs) { LyricsTiming.wordTimingsForLine(line, nextLineStartMs) }
                     val words = remember(timed, highlightMode) { spicyWords(line, timed, highlightMode) }

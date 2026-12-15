@@ -96,6 +96,26 @@ internal class AutomixAnalyzer(private val context: Context, private val scope: 
     fun isDone(trackId: String, part: Part): Boolean = analysis(trackId, part) != null
 
     /** True when this song end could not be read lately: it is skipped until [MISS_RETRY_MS] has passed. */
+    /** When a stream server last refused one of our reads (403/429), in elapsed-realtime ms; 0 when never. */
+    @Volatile
+    var lastRefusalAt: Long = 0L
+        private set
+
+    /** True for a short while after a server refused a read: bulk analysis waits instead of asking again. */
+    fun recentlyRefused(withinMs: Long): Boolean =
+        lastRefusalAt != 0L && SystemClock.elapsedRealtime() - lastRefusalAt < withinMs
+
+    private fun isServerRefusal(error: Throwable): Boolean {
+        var cause: Throwable? = error
+        while (cause != null) {
+            if (cause is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException &&
+                (cause.responseCode == 403 || cause.responseCode == 429)
+            ) return true
+            cause = cause.cause
+        }
+        return false
+    }
+
     fun isUnavailable(trackId: String, part: Part): Boolean {
         val failedAt = synchronized(misses) { misses[key(trackId, part)] } ?: return false
         return System.currentTimeMillis() - failedAt < MISS_RETRY_MS
@@ -164,6 +184,7 @@ internal class AutomixAnalyzer(private val context: Context, private val scope: 
         val started = SystemClock.elapsedRealtime()
         val start = if (part == Part.TAIL) (durationMs / 1_000.0 - WINDOW_SECONDS).coerceAtLeast(0.0) else 0.0
         val length = if (part == Part.FULL) (durationMs / 1_000.0 + 2.0).coerceIn(WINDOW_SECONDS, FULL_MAX_SECONDS) else WINDOW_SECONDS
+        var refused = false
         val window = runCatching {
             AudioWindowDecoder.decode(
                 source = source,
@@ -171,7 +192,18 @@ internal class AutomixAnalyzer(private val context: Context, private val scope: 
                 durationSeconds = length,
                 remote = AudioCacheManager.getCacheDataSourceFactory(context)
             )
-        }.onFailure { Log.w(TAG, "Decoding failed for $trackId $part", it) }.getOrNull()
+        }.onFailure {
+            Log.w(TAG, "Decoding failed for $trackId $part", it)
+            if (isServerRefusal(it)) {
+                refused = true
+                lastRefusalAt = SystemClock.elapsedRealtime()
+            }
+        }.getOrNull()
+        if (window == null && refused) {
+            // The server said no (403/429), not the song: keep it readable for later and let callers back off.
+            Log.w(TAG, "$trackId $part: the server refused the read, backing off")
+            return null
+        }
         if (window == null) {
             Log.w(TAG, "$trackId $part: nothing decoded in ${SystemClock.elapsedRealtime() - started} ms")
             // Remembered in memory, so playback does not retry every tick, and on disk for a while.

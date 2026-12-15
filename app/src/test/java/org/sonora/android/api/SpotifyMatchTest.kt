@@ -104,6 +104,35 @@ class SpotifyMatchTest {
     }
 
     @Test
+    fun unknownLengthAcceptsTheSameCoreTitle() {
+        // A chart song with no length: YouTube Music adds the featured artist in brackets.
+        val matched = youtubeCandidateMatches(
+            wantTitle = "Ce Sunt Banii Pentru Mine",
+            wantArtist = normalizeMatchText("Denisa"),
+            wantDurationMs = 0L,
+            candidateId = "yt_abcdefghijk",
+            candidateTitle = "Ce Sunt Banii Pentru Mine (feat. Florin Salam)",
+            candidateArtist = "Denisa",
+            candidateDurationMs = 0L
+        )
+        assertTrue(matched)
+    }
+
+    @Test
+    fun unknownLengthStillRejectsAnotherVersion() {
+        val matched = youtubeCandidateMatches(
+            wantTitle = "Ce Sunt Banii Pentru Mine",
+            wantArtist = normalizeMatchText("Denisa"),
+            wantDurationMs = 0L,
+            candidateId = "yt_abcdefghijk",
+            candidateTitle = "Ce Sunt Banii Pentru Mine (Live)",
+            candidateArtist = "Denisa",
+            candidateDurationMs = 0L
+        )
+        assertFalse(matched)
+    }
+
+    @Test
     fun reliableMatchAccepted() {
         val matched = youtubeCandidateMatches(
             wantTitle = normalizeMatchText("O Sticla Doua Trei"),

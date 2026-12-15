@@ -164,7 +164,7 @@ open class CobaltAudioResolver(
                     .post(requestBody)
                     .build()
 
-                client.newCall(request).execute().use { response ->
+                client.newCall(request).awaitResponse().use { response ->
                     if (!response.isSuccessful) {
                         return@withTimeoutOrNull Result.failure(
                             IOException("HTTP ${response.code}: ${response.message} from $cleanBase")
@@ -203,6 +203,7 @@ open class CobaltAudioResolver(
                 }
             } ?: Result.failure(IOException("Blackout timeout: $instanceUrl exceeded ${BLACKOUT_TIMEOUT_MS}ms"))
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -218,7 +219,7 @@ open class CobaltAudioResolver(
                     if (searchHost.contains("piped")) {
                         val url = "$searchHost/search?q=$encoded&filter=all"
                         val req = Request.Builder().url(url).get().build()
-                        client.newCall(req).execute().use { resp ->
+                        client.newCall(req).awaitResponse().use { resp ->
                             if (!resp.isSuccessful) return@use null
                             val body = resp.body?.string().orEmpty()
                             val root = JsonParser.parseString(body).asJsonObject
@@ -229,7 +230,7 @@ open class CobaltAudioResolver(
                     } else {
                         val url = "$searchHost/api/v1/search?q=$encoded&type=video"
                         val req = Request.Builder().url(url).get().build()
-                        client.newCall(req).execute().use { resp ->
+                        client.newCall(req).awaitResponse().use { resp ->
                             if (!resp.isSuccessful) return@use null
                             val body = resp.body?.string().orEmpty()
                             val root = JsonParser.parseString(body).asJsonArray
@@ -241,7 +242,8 @@ open class CobaltAudioResolver(
                 if (!candidate.isNullOrBlank()) {
                     return@withContext Result.success(candidate)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 // Try next search instance
             }
         }
@@ -265,7 +267,8 @@ open class CobaltAudioResolver(
     private fun extractHost(url: String): String {
         return try {
             java.net.URI(url).host ?: url
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             url
         }
     }

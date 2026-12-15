@@ -178,6 +178,7 @@ open class JioSaavnFallbackClient(
 
             Result.failure(IOException("No JioSaavn stream candidate found for '$title - $artist'"))
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -256,6 +257,7 @@ open class JioSaavnFallbackClient(
                 )
             } ?: Result.failure(IOException("Blackout timeout: mirror $mirrorUrl exceeded ${BLACKOUT_TIMEOUT_MS}ms"))
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -384,6 +386,7 @@ open class JioSaavnFallbackClient(
 
             songs
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Log.w(TAG, "Error parsing REST Saavn JSON: ${e.message}")
             emptyList()
         }
@@ -445,6 +448,7 @@ open class JioSaavnFallbackClient(
                 )
             } ?: Result.failure(IOException("Blackout timeout: official JioSaavn API exceeded ${BLACKOUT_TIMEOUT_MS}ms"))
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -573,7 +577,8 @@ open class JioSaavnFallbackClient(
             val decodedBytes = decodeBase64Safe(encryptedUrl)
             val decryptedBytes = cipher.doFinal(decodedBytes)
             String(decryptedBytes, Charsets.UTF_8)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             null
         }
     }

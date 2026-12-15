@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gemini_more_caps">MORE</string>
+    <string name="gemini_less_caps">LESS</string>
+    <string name="gemini_shuffle_label">Shuffle</string>
+    <string name="gemini_up_next_title">Playing Next</string>
+    <string name="gemini_autoplay_title">Autoplay</string>
+    <string name="gemini_autoplay_off_body">Turn on ∞ to keep playing similar music when the queue ends.</string>
+    <string name="gemini_footer_count_duration">%1$s, %2$s</string>
+    <string name="gemini_player_grabber_desc">Close player</string>
+    <string name="gemini_player_volume_down_desc">Decrease volume</string>
+    <string name="gemini_player_volume_up_desc">Increase volume</string>
+    <string name="gemini_player_volume_slider_desc">Volume</string>
+    <string name="gemini_player_seek_slider_desc">Playback position</string>
+    <string name="gemini_player_favorite_add_desc">Add to Favorites</string>
+    <string name="gemini_player_favorite_remove_desc">Remove from Favorites</string>
+    <string name="gemini_player_lyrics_tab_desc">Show lyrics</string>
+    <string name="gemini_player_queue_tab_desc">Show queue</string>
+    <string name="gemini_player_airplay_desc">Audio output</string>
+    <string name="gemini_player_party_desc">Listen together</string>
+    <string name="gemini_queue_reorder_desc">Drag to reorder</string>
+    <string name="gemini_playlist_save_mix_desc">Save mix to library</string>
+    <string name="gemini_playlist_remove_mix_desc">Remove mix from library</string>
+    <string name="gemini_playlist_mix_turn_on">Turn on Mix</string>
+    <string name="gemini_repeat_off_desc">Repeat off</string>
+    <string name="gemini_repeat_all_desc">Repeat all</string>
+    <string name="gemini_repeat_one_desc">Repeat one</string>
+</resources>

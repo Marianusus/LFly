@@ -165,6 +165,48 @@ fun YouTubeDetailScreen(
     sourceActions: TrackSourceActions? = null,
     modifier: Modifier = Modifier
 ) {
+    if (org.sonora.android.ui.theme.LocalInterfaceChoices.current.pageStyle == org.sonora.android.ui.theme.PageStyle.GEMINI) {
+        org.sonora.android.ui.variants.gemini.YouTubeDetailScreenGemini(
+            headerTitle = headerTitle,
+            headerSubtitle = headerSubtitle,
+            coverUrl = coverUrl,
+            tracks = tracks,
+            albums = albums,
+            singlesOrEps = singlesOrEps,
+            videos = videos,
+            immersiveHero = immersiveHero,
+            onAlbumClick = onAlbumClick,
+            isLoading = isLoading,
+            errorMessage = errorMessage,
+            currentTrackId = currentTrackId,
+            isPlaying = isPlaying,
+            isFavorite = isFavorite,
+            onBackClick = onBackClick,
+            onTrackClick = onTrackClick,
+            onVideoClick = onVideoClick,
+            onFavoriteToggle = onFavoriteToggle,
+            onPlayAll = onPlayAll,
+            onShuffle = onShuffle,
+            onRetry = onRetry,
+            isFollowing = isFollowing,
+            onToggleFollow = onToggleFollow,
+            onShowAllTracks = onShowAllTracks,
+            onAddToQueue = onAddToQueue,
+            onPlayNextTrack = onPlayNextTrack,
+            onAddToPlaylist = onAddToPlaylist,
+            collectionArtist = collectionArtist,
+            showTrackArtwork = showTrackArtwork,
+            showTrackNumbers = showTrackNumbers,
+            downloadProgress = downloadProgress,
+            onToggleCollectionDownload = onToggleCollectionDownload,
+            onAddCollectionToQueue = onAddCollectionToQueue,
+            onSaveToLibrary = onSaveToLibrary,
+            isSavingToLibrary = isSavingToLibrary,
+            sourceActions = sourceActions,
+            modifier = modifier
+        )
+        return
+    }
     SonoraBackground(
         modifier = modifier.fillMaxSize(),
         coverUrl = coverUrl
@@ -315,6 +357,7 @@ private fun YouTubeCollectionContent(
             title = title,
             collapsed = collapsed,
             onBack = onBackClick,
+            overlay = org.sonora.android.ui.theme.LocalInterfaceChoices.current.pageStyle == org.sonora.android.ui.theme.PageStyle.FULL_COVER,
         ) {
             if (onSaveToLibrary != null) {
                 IconButton(
