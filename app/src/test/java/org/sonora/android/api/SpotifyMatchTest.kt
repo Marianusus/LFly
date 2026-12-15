@@ -133,6 +133,21 @@ class SpotifyMatchTest {
     }
 
     @Test
+    fun unknownLengthKeepsTheWantedVersion() {
+        // A chart remix with no length must not get the plain recording.
+        val matched = youtubeCandidateMatches(
+            wantTitle = "Ce Sunt Banii Pentru Mine (Remix)",
+            wantArtist = normalizeMatchText("Denisa"),
+            wantDurationMs = 0L,
+            candidateId = "yt_abcdefghijk",
+            candidateTitle = "Ce Sunt Banii Pentru Mine",
+            candidateArtist = "Denisa",
+            candidateDurationMs = 0L
+        )
+        assertFalse(matched)
+    }
+
+    @Test
     fun reliableMatchAccepted() {
         val matched = youtubeCandidateMatches(
             wantTitle = normalizeMatchText("O Sticla Doua Trei"),

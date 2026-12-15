@@ -1357,7 +1357,9 @@ class SonoraViewModel @JvmOverloads constructor(
     private fun toggleDownloadAll(tracks: List<Track>) {
         val downloadable = tracks.filterNot { it.provider.equals("Local", ignoreCase = true) }
         if (downloadable.isEmpty()) return
-        if (downloadable.all { DownloadManager.isDownloaded(it.id) }) {
+        // Decide as the header shows it (the published states), never on a wider test: a song the
+        // header calls missing must make this tap download, not delete the whole collection.
+        if (downloadable.all { DownloadManager.progressFor(it.id).isDownloaded }) {
             downloadable.forEach { DownloadManager.remove(it.id) }
         } else {
             DownloadManager.downloadAll(

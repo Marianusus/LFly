@@ -222,11 +222,9 @@ suspend fun okhttp3.Call.awaitResponse(): okhttp3.Response =
             }
 
             override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
-                if (continuation.isActive) {
-                    continuation.resumeWith(Result.success(response))
-                } else {
-                    response.close()
-                }
+                // A cancellation racing the answer must still close it, or its connection leaks:
+                // resume's handler runs whenever the value cannot be delivered.
+                continuation.resume(response) { _, value, _ -> value.close() }
             }
         })
     }

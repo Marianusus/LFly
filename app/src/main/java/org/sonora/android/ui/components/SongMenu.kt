@@ -6,7 +6,6 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Refresh
@@ -67,23 +66,22 @@ fun ColumnScope.SongMenuItems(
                 onClick = { dismiss(); onAddToQueue(track) }
             )
         }
-        if (!isLocal) {
+        // A downloaded song gets no tile: a tile reading "Saved" would delete the offline copy on
+        // a tap meant to check it. Its removal is a named, destructive row further down instead.
+        if (!isLocal && download != DownloadStatus.DOWNLOADED) {
             LFlyMenuQuickAction(
                 icon = when (download) {
-                    DownloadStatus.DOWNLOADED -> Icons.Default.DownloadDone
                     DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> Icons.Rounded.Close
                     DownloadStatus.FAILED -> Icons.Default.Refresh
-                    DownloadStatus.NONE -> Icons.Default.Download
+                    else -> Icons.Default.Download
                 },
                 label = stringResource(
                     when (download) {
-                        DownloadStatus.DOWNLOADED -> R.string.song_menu_downloaded
                         DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED -> R.string.song_menu_downloading
                         DownloadStatus.FAILED -> R.string.song_menu_retry
-                        DownloadStatus.NONE -> R.string.song_menu_download
+                        else -> R.string.song_menu_download
                     }
                 ),
-                tint = if (download == DownloadStatus.DOWNLOADED) Color(0xFF34C759) else null,
                 onClick = { dismiss(); downloads.onToggle(track) }
             )
         }
@@ -107,6 +105,16 @@ fun ColumnScope.SongMenuItems(
             sourceOverride = sourceActions.overrideFor(track.id),
             onPlayViaSource = { src -> dismiss(); sourceActions.onSelect(track, src) },
             onUseGlobalSource = { dismiss(); sourceActions.onClear(track) },
+        )
+    }
+
+    if (!isLocal && download == DownloadStatus.DOWNLOADED) {
+        LFlyMenuSeparator()
+        LFlyMenuItem(
+            text = { Text(stringResource(R.string.download_remove)) },
+            leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null) },
+            onClick = { dismiss(); downloads.onToggle(track) },
+            destructive = true,
         )
     }
 

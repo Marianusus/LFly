@@ -49,6 +49,12 @@ internal class AutomixAnalyzer(private val context: Context, private val scope: 
     private companion object {
         const val TAG = "AutomixAnalyzer"
 
+        /** After any refused read, playback's own requests wait this long before reading again. */
+        const val REQUEST_REFUSAL_PAUSE_MS = 30_000L
+
+        /** A refused song end is not asked for again for this long (its link may be fresh by then). */
+        const val KEY_REFUSAL_PAUSE_MS = 2 * 60_000L
+
         /**
          * About two model chunks of audio: long enough to hold a whole outro or intro and the section
          * next to it, which the energy profile needs to tell them apart. 1.3 M samples at the model rate.
@@ -105,6 +111,14 @@ internal class AutomixAnalyzer(private val context: Context, private val scope: 
     fun recentlyRefused(withinMs: Long): Boolean =
         lastRefusalAt != 0L && SystemClock.elapsedRealtime() - lastRefusalAt < withinMs
 
+    /** When each song end was last refused, in memory only: a refusal is about the link, not the song. */
+    private val refusals = ConcurrentHashMap<String, Long>()
+
+    private fun refusedRecently(key: String): Boolean {
+        val at = refusals[key] ?: return false
+        return SystemClock.elapsedRealtime() - at < KEY_REFUSAL_PAUSE_MS
+    }
+
     private fun isServerRefusal(error: Throwable): Boolean {
         var cause: Throwable? = error
         while (cause != null) {
@@ -145,6 +159,8 @@ internal class AutomixAnalyzer(private val context: Context, private val scope: 
     /** Starts analysing unless it is done or under way. [durationMs] is needed for the tail. */
     fun request(trackId: String, source: String, part: Part, durationMs: Long) {
         if (analysis(trackId, part) != null || pending.containsKey(key(trackId, part))) return
+        // Playback asks every tick near a song's end: after a refusal it must not ask again at once.
+        if (recentlyRefused(REQUEST_REFUSAL_PAUSE_MS) || refusedRecently(key(trackId, part))) return
         scope.launch(Dispatchers.Default) { analyze(trackId, source, part, durationMs) }
     }
 
@@ -197,6 +213,7 @@ internal class AutomixAnalyzer(private val context: Context, private val scope: 
             if (isServerRefusal(it)) {
                 refused = true
                 lastRefusalAt = SystemClock.elapsedRealtime()
+                refusals[key] = lastRefusalAt
             }
         }.getOrNull()
         if (window == null && refused) {

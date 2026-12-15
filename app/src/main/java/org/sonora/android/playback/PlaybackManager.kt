@@ -714,17 +714,19 @@ class PlaybackManager private constructor(private val context: Context) {
                     while (_playbackState.value.isLoading || player?.playbackState == Player.STATE_BUFFERING) {
                         delay(PLAYLIST_ANALYSIS_WAIT_MS)
                     }
-                    if (automix.recentlyRefused(PLAYLIST_ANALYSIS_BACKOFF_MS)) {
-                        Log.w(TAG, "Playlist analysis paused: a stream server refused a read recently")
-                        return@launch
-                    }
                     _playlistAnalysis.value = MixAnalysisProgress(playlistId, index, tracks.size)
-                    val remote = analyzeEnds(track, needed)
-                    _analysedTracks.tryEmit(track.id)
-                    if (automix.recentlyRefused(PLAYLIST_ANALYSIS_BACKOFF_MS)) {
-                        Log.w(TAG, "Playlist analysis paused after a refused read on '${track.title}'")
-                        return@launch
+                    var remote: Boolean
+                    var attempt = 0
+                    while (true) {
+                        waitOutRefusal()
+                        val refusalBefore = automix.lastRefusalAt
+                        // analysis() may read the disk cache: off the main thread, as above.
+                        val left = withContext(Dispatchers.IO) { needed.filter { automix.analysis(track.id, it) == null } }
+                        remote = analyzeEnds(track, left)
+                        // A song refused mid-read is read again once the pause is over, not skipped.
+                        if (automix.lastRefusalAt == refusalBefore || attempt++ >= 1) break
                     }
+                    _analysedTracks.tryEmit(track.id)
                     // One network song at a time, with room in between while music plays.
                     if (remote && player?.isPlaying == true) delay(PLAYLIST_ANALYSIS_GAP_MS)
                 }
@@ -736,6 +738,17 @@ class PlaybackManager private constructor(private val context: Context) {
             }
         }
         playlistAnalysisJob = job
+    }
+
+    /**
+     * After a stream server refused a read, waits out the rest of the backoff before the bulk
+     * analysis reads again; the run then carries on from the song it had reached.
+     */
+    private suspend fun waitOutRefusal() {
+        if (!automix.recentlyRefused(PLAYLIST_ANALYSIS_BACKOFF_MS)) return
+        val left = PLAYLIST_ANALYSIS_BACKOFF_MS - (SystemClock.elapsedRealtime() - automix.lastRefusalAt)
+        Log.w(TAG, "Playlist analysis paused for ${left / 1_000} s: a stream server refused a read")
+        delay(left.coerceAtLeast(0L))
     }
 
     /** Stops the playlist analysis; what it finished stays saved. */

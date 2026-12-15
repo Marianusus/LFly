@@ -303,7 +303,12 @@ object DownloadManager {
         withLyrics: Boolean = false
     ) {
         if (track.provider.equals("Local", ignoreCase = true)) return
-        if (isDownloaded(track.id)) return
+        if (isDownloaded(track.id)) {
+            // A file found only on disk (no manifest entry) still counts: show it as downloaded,
+            // so the collection header and "download all" see what the player can play offline.
+            if (!progressFor(track.id).isDownloaded) setState(track.id, DownloadProgress(DownloadStatus.DOWNLOADED, 1f))
+            return
+        }
         if (jobs[track.id]?.isActive == true) return
 
         setState(track.id, DownloadProgress(DownloadStatus.QUEUED))
@@ -352,11 +357,15 @@ object DownloadManager {
         _lyricsStates.update { it - trackId }
         synchronized(lock) {
             val entry = entries.remove(trackId)
-            diskByHash.remove(trackId.hashCode().toUInt().toString(16))
+            val orphanName = diskByHash.remove(trackId.hashCode().toUInt().toString(16))
             if (entry != null) {
                 File(musicDir(context), entry.fileName).delete()
                 entry.coverFileName?.let { File(musicDir(context), it).delete() }
                 saveManifest()
+            } else if (orphanName != null) {
+                // A file found only by its name's hash: removing the download removes it too, or it
+                // would come back as downloaded on the next scan.
+                File(musicDir(context), orphanName).delete()
             }
         }
         _states.update { it - trackId }

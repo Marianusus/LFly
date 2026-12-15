@@ -106,8 +106,11 @@ internal fun youtubeCandidateMatches(
     // chart songs with no length need ("Song (feat. X)" on YouTube Music for "Song"). The artist
     // must still agree, and a version word the wanted title lacks still rejects it.
     val artists = listOf(wantArtist, candidateArtist)
-    val exactWhenUnknown = durationKnown || cTitle == wantNorm ||
-        coreTitle(wantTitle, artists).let { it.isNotBlank() && it == coreTitle(candidateTitle, artists) }
+    // The core drops the brackets on both sides, so the version words the wanted title names
+    // ("Song (Remix)") must also be in the candidate's, or the plain recording would pass.
+    val namesWantedVersion = versionWords(wantNorm).all { it in versionWords(cTitle) }
+    val exactWhenUnknown = durationKnown || cTitle == wantNorm || (namesWantedVersion &&
+        coreTitle(wantTitle, artists).let { it.isNotBlank() && it == coreTitle(candidateTitle, artists) })
     // A remix, live take or cover the wanted title does not name is another recording, even when
     // its title contains the song's ("Saint Tropez (Costi Tech Mix)" for "Saint Tropez").
     val extraVersion = versionWords(cTitle).any { it !in versionWords(wantNorm) }
