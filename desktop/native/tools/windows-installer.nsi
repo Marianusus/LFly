@@ -1,6 +1,6 @@
 ; LFly's Windows installer: LFly-VERSION-windows-x64-setup.exe. Built on the Windows runner after
 ; `cargo build --release` and `cargo build --release -p lfly-web`, from desktop/native:
-;   makensis /DVERSION=0.2.0 tools\windows-installer.nsi
+;   makensis /DVERSION=0.3.0 tools\windows-installer.nsi
 ; It installs for the current user only (no administrator prompt) into %LOCALAPPDATA%\Programs\LFly,
 ; with lfly-web.exe next to lfly.exe where the app looks for it, a Start menu and a desktop
 ; shortcut, and an uninstaller listed in Windows' Apps. Installing a newer one over it updates it.
