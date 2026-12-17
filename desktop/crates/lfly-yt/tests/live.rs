@@ -155,7 +155,15 @@ async fn live_lyrics_real_songs() {
             }
         }
         let text = l.plain_lyrics.clone().unwrap_or_default().to_lowercase();
-        if !l.has_synced() || !text.contains(expected) || (worded && word_lines == 0) {
+        // Lines from an earlier source win by default; with word by word first, words must come.
+        let words_found = !worded || word_lines > 0 || {
+            yt.set_lyrics_prefs(lfly_yt::lyrics::LyricsPrefs { words_first: true, ..Default::default() });
+            let l = yt.lyrics(&track).await.unwrap();
+            yt.set_lyrics_prefs(Default::default());
+            println!("    words first: {:?}", l.as_ref().map(|l| &l.source));
+            l.is_some_and(|l| l.lines.iter().any(|x| x.word_timings.is_some()))
+        };
+        if !l.has_synced() || !text.contains(expected) || !words_found {
             failures.push(search);
         }
     }

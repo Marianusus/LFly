@@ -270,12 +270,24 @@ pub(crate) fn sniff(head: &[u8]) -> Option<&'static str> {
 
 /// The song's audio, if the server really serves it: its type (from its first bytes) and its
 /// length.
-async fn probe(http: &reqwest::Client, url: &str) -> Option<(String, Option<u64>)> {
-    let resp = http.get(url).header("Range", "bytes=0-15").timeout(REQUEST_TIMEOUT).send().await.ok()?;
+/// Why a stream could not be used.
+enum Refused {
+    /// The instance wants a session (401/403, Monochrome's Turnstile check since December 2026):
+    /// no song will play from it, so it counts as down.
+    Locked(u16),
+    Other,
+}
+
+async fn probe(http: &reqwest::Client, url: &str) -> Result<(String, Option<u64>), Refused> {
+    let resp = http.get(url).header("Range", "bytes=0-15").timeout(REQUEST_TIMEOUT).send().await.map_err(|_| Refused::Other)?;
     let status = resp.status().as_u16();
+    if status == 401 || status == 403 {
+        log::info!("Monochrome stream locked: HTTP {status}");
+        return Err(Refused::Locked(status));
+    }
     if status != 206 && status != 200 {
         log::info!("Monochrome stream refused: HTTP {status}");
-        return None;
+        return Err(Refused::Other);
     }
     let declared = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
     let total = resp
@@ -285,12 +297,12 @@ async fn probe(http: &reqwest::Client, url: &str) -> Option<(String, Option<u64>
         .and_then(|r| r.rsplit('/').next())
         .and_then(|n| n.trim().parse().ok())
         .or_else(|| (status == 200).then(|| resp.content_length()).flatten());
-    let head = resp.bytes().await.ok()?;
+    let head = resp.bytes().await.map_err(|_| Refused::Other)?;
     let Some(mime) = sniff(&head[..head.len().min(16)]) else {
         log::info!("Monochrome stream is not audio ({declared})");
-        return None;
+        return Err(Refused::Other);
     };
-    Some((mime.to_string(), total))
+    Ok((mime.to_string(), total))
 }
 
 /// The song on Monochrome by title, artist and length.
@@ -299,6 +311,7 @@ pub(crate) async fn resolve(yt: &YtMusic, title: &str, artist: &str, duration_ms
     let health = yt.health_registry();
     let queries = queries(title, artist);
     let mut answered = false;
+    let mut locked = false;
     for base in MONOCHROME_INSTANCES.iter().copied().filter(|b| health.is_available(b)) {
         let start = now_ms();
         let mut best: Option<(Candidate, i32)> = None;
@@ -336,7 +349,16 @@ pub(crate) async fn resolve(yt: &YtMusic, title: &str, artist: &str, duration_ms
             log::info!("Monochrome {base}: no match for '{title}' by '{artist}'");
             continue;
         };
-        let Some((mime, len)) = probe(http, &format!("{base}/track/{}", c.id)).await else { continue };
+        let (mime, len) = match probe(http, &format!("{base}/track/{}", c.id)).await {
+            Ok(found) => found,
+            Err(Refused::Locked(status)) => {
+                // Searching works but nothing streams: mark it down so the health check skips it.
+                health.record_failure(base, &format!("stream needs a session (HTTP {status})"));
+                locked = true;
+                continue;
+            }
+            Err(Refused::Other) => continue,
+        };
         // The length in the URL as googlevideo carries it (`clen`, which the server ignores): the
         // audio cache, keyed by song, then sees a part kept from another source's file.
         let url = match len {
@@ -366,7 +388,9 @@ pub(crate) async fn resolve(yt: &YtMusic, title: &str, artist: &str, duration_ms
             user_agent: None,
         });
     }
-    if answered { Outcome::Missing } else { Outcome::Unreachable }
+    // Locked instances are as good as down: Unreachable makes playback leave Monochrome alone
+    // for a while instead of searching it before every song.
+    if answered && !locked { Outcome::Missing } else { Outcome::Unreachable }
 }
 
 /// The two sources asked together (the phone's `race` in Auto): whichever answers first, except

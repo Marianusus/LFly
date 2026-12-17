@@ -118,9 +118,9 @@ pub(crate) fn json3_caption_lines(root: &Value) -> Vec<Line> {
                 .iter()
                 .filter_map(|s| s.get("utf8").and_then(Value::as_str))
                 .collect();
-            let text = text.replace('\n', " ");
-            let text = text.trim_matches(|c: char| c == ' ' || c == '\n' || c == '♪').trim().to_string();
-            (!text.is_empty()).then(|| Line::new(start, dur.filter(|d| *d > 0).map(|d| start + d), text))
+            let text = SPACES.replace_all(&text, " ");
+            let text = text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '♪' | '♫')).trim().to_string();
+            text.chars().any(char::is_alphanumeric).then(|| Line::new(start, dur.filter(|d| *d > 0).map(|d| start + d), text))
         })
         .collect();
     lines.sort_by_key(|l| l.start);
@@ -129,15 +129,19 @@ pub(crate) fn json3_caption_lines(root: &Value) -> Vec<Line> {
 
 pub(crate) async fn captions(yt: &YtMusic, q: &Query) -> Result<Vec<Hit>, String> {
     let Some(video) = q.video_id.as_deref() else { return Ok(Vec::new()) };
-    let mut lines = match yt.transcript_json(video).await {
-        Ok(root) => transcript_lines(&root),
-        Err(_) => Vec::new(),
-    };
-    if lines.is_empty() {
-        if let Ok(json3) = yt.caption_json3(video).await {
-            lines = json3_caption_lines(&json3);
+    // `/player` + timedtext json3 goes first: `get_transcript` returns HTTP 400 FAILED_PRECONDITION
+    // anonymously without a PO token / authenticated session.
+    let lines = match yt.caption_json3(video).await {
+        Ok(Some(json3)) => json3_caption_lines(&json3),
+        Ok(None) => Vec::new(),
+        Err(err) => {
+            log::debug!("caption_json3 failed for {video}: {err}");
+            match yt.transcript_json(video).await {
+                Ok(root) => transcript_lines(&root),
+                Err(_) => return Err(err.to_string()),
+            }
         }
-    }
+    };
     Ok(query_hit("Sottotitoli di YouTube", q, (!lines.is_empty()).then_some(Sheet::Synced(lines))))
 }
 
@@ -388,6 +392,66 @@ mod tests {
             {"transcriptCueGroupRenderer": {"cues": [{"transcriptCueRenderer": {"cue": {"simpleText": "of the phoenix"}, "startOffsetMs": "9000"}}]}}]}}}}}}]});
         let lines = transcript_lines(&root);
         assert_eq!(lines.iter().map(|l| (l.start, l.text.as_str())).collect::<Vec<_>>(), [(9000, "of the phoenix"), (12000, "Like the legend")]);
+    }
+
+    #[test]
+    fn json3_caption_cues() {
+        let root = json!({"wireMagic": "pb3", "events": [
+            {"tStartMs": 0, "dDurationMs": 250_000, "id": 1},
+            {"tStartMs": 1360, "dDurationMs": 1680, "segs": [{"utf8": "[♪♪♪]"}]},
+            {"tStartMs": 22_640, "dDurationMs": 4320, "segs": [{"utf8": "♪ You know the rules\n  and so do I ♪"}]},
+            {"tStartMs": 14_030, "aAppend": 1, "segs": [{"utf8": "\n"}]},
+            {"tStartMs": 18_640, "dDurationMs": 3240, "segs": [{"utf8": "♪ We're no strangers to love ♪"}]},
+            {"tStartMs": 27_040, "segs": [{"utf8": "오반"}, {"utf8": " 강남", "tOffsetMs": 480}, {"utf8": " 스타일", "tOffsetMs": 920}]}
+        ]});
+        let lines = json3_caption_lines(&root);
+        let got: Vec<(i64, Option<i64>, &str)> = lines.iter().map(|l| (l.start, l.end, l.text.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                (18_640, Some(21_880), "We're no strangers to love"),
+                (22_640, Some(26_960), "You know the rules and so do I"),
+                (27_040, None, "오반 강남 스타일"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "network"]
+    async fn live_youtube_captions() {
+        let yt = YtMusic::new().unwrap();
+        let rick = crate::Track {
+            id: "yt_dQw4w9WgXcQ".into(),
+            title: "Never Gonna Give You Up".into(),
+            artist: "Rick Astley".into(),
+            duration_ms: 213_000,
+            ..crate::Track::default()
+        };
+        let lyrics = yt.lyrics_from_source(&rick, "YOUTUBE_TRANSCRIPT").await.unwrap().expect("captions for dQw4w9WgXcQ");
+        assert!(lyrics.lines.len() >= 20, "expected >= 20 timed lines, got {}", lyrics.lines.len());
+        assert!(lyrics.lines.iter().any(|l| l.text.contains("strangers to love") && l.time_ms > 0));
+        assert!(lyrics.synced_lyrics.is_some());
+
+        // Multi-language video: must pick the default English track, not the first alphabetical (Arabic).
+        let queen = crate::Track {
+            id: "yt_fJ9rUzIMcZQ".into(),
+            title: "Bohemian Rhapsody".into(),
+            artist: "Queen".into(),
+            duration_ms: 355_000,
+            ..crate::Track::default()
+        };
+        let q_lyrics = yt.lyrics_from_source(&queen, "YOUTUBE_TRANSCRIPT").await.unwrap().expect("captions for fJ9rUzIMcZQ");
+        assert!(q_lyrics.lines.iter().any(|l| l.text.to_lowercase().contains("real life")));
+
+        // Video with no caption tracks: returns Ok(None) cleanly without opening the circuit.
+        let none = crate::Track {
+            id: "yt_QN1odfjtMoo".into(),
+            title: "ZITTI E BUONI".into(),
+            artist: "Måneskin".into(),
+            duration_ms: 198_000,
+            ..crate::Track::default()
+        };
+        assert!(yt.lyrics_from_source(&none, "YOUTUBE_TRANSCRIPT").await.unwrap().is_none());
     }
 
     #[test]

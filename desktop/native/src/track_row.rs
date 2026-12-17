@@ -109,7 +109,7 @@ pub fn track_row(
                 .items_center()
                 .justify_center()
                 .text_size(px(13.))
-                .text_color(if d.playing { accent } else { s.text3 })
+                .text_color(if d.playing { s.accent_text() } else { s.text3 })
                 .child(div().group_hover(group.clone(), |n| n.invisible()).child(if d.live { eq_mark().into_any_element() } else { div().child(SharedString::from(d.number.to_string())).into_any_element() }))
                 .child(
                     div()
@@ -154,7 +154,7 @@ pub fn track_row(
                                 .text_size(px(14.))
                                 .line_height(px(18.2))
                                 .font_weight(if d.playing { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                .text_color(if d.playing { accent } else { s.text })
+                                .text_color(if d.playing { s.accent_text() } else { s.text })
                                 .truncate()
                                 .child(d.title),
                         )

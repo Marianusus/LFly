@@ -141,7 +141,12 @@ Notes on these checks:
    - Automix on Monochrome sources ran once (the ReverbFade above);
    - it matched the video "Coldplay - The Scientist in the Live Lounge" to what sounds like the
      studio recording (−12.1 LUFS, 73 BPM; YouTube's audio of the same id: −17.8 LUFS, 124 BPM).
-7. **YouTube captions** as a lyrics source get HTTP 400 for the phone's request, so it finds nothing for now.
+   - 2026-12-16: its streams answer 401 SESSION_REQUIRED (a browser check), so it is paused for 10
+     minutes after one; FLAC seeks without a SEEKTABLE are fixed (`lfly-audio/src/flac_seek.rs`).
+7. **YouTube streams served only at the start** (2026-12-17): in some sessions googlevideo answers
+   403 past some byte. The resolver now probes the stream's last bytes, then tries the other
+   clients, Invidious and Piped, and plays the part served only when nobody has the whole song.
+   A song nobody else has still stops part way in such a session.
 8. **The beat model makes the binary large:** 54 → 102 MB.
 9. **Fable's old worktrees** in `.claude/worktrees/agent-*` have nothing left to take.
    - The Automix one was copied into `crates/lfly-mix` and finished here.

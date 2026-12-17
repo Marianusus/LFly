@@ -34,8 +34,9 @@ pub(crate) const LYRICS_PLUS_MIRRORS: &[&str] = &[
     "https://lyrics-plus-backend.vercel.app",
 ];
 
-/// Time limit of one LyricsPlus mirror (the others are asked at the same time).
-const MIRROR_TIMEOUT: Duration = Duration::from_secs(5);
+/// Time limit of one LyricsPlus mirror (the others are asked at the same time). One answers well
+/// within 200 ms or hangs for 15 s and more, and the sources after this one wait for it.
+const MIRROR_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Per-client provider state: tokens, request spacing, cooldowns.
 #[derive(Debug, Default)]

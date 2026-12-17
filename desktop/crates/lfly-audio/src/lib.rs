@@ -24,6 +24,7 @@ pub mod decks;
 mod engine;
 pub mod stretch;
 pub mod eq;
+mod flac_seek;
 pub mod http;
 pub mod output;
 

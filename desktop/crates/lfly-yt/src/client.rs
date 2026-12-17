@@ -40,6 +40,11 @@ pub const VISIONOS_UA: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const VISIONOS_VERSION: &str = "1.02";
 const VISIONOS_CLIENT_ID: &str = "101";
+// Keyless ANDROID client on www.youtube.com (fallback for timedtext captions).
+const ANDROID_PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+const ANDROID_VERSION: &str = "20.10.38";
+const ANDROID_CLIENT_ID: &str = "3";
+const ANDROID_UA: &str = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip";
 const CPN_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /// Time budget of each fallback tier (Invidious, Piped).
@@ -94,6 +99,29 @@ impl Default for YtMusicConfig {
         }
     }
 }
+
+/// How much of a googlevideo url YouTube serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Served {
+    Whole,
+    /// Its start only: the song would stop part way.
+    Start,
+    No,
+}
+
+/// What YouTube's own clients gave for a song.
+enum Innertube {
+    Whole(StreamSource),
+    /// Served only at the start: for when nobody has better.
+    Partial(StreamSource),
+    /// The song is there, its urls are refused from the start.
+    Refused,
+    Nothing,
+}
+
+/// The first Range the player asks for (the audio cache's chunk): a stream refused there plays
+/// nothing, even when its first bytes are served.
+const FIRST_CHUNK: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 enum PlayerClient {
@@ -161,6 +189,67 @@ fn video_id_of(id: &str) -> Option<String> {
     let raw = id.trim();
     let raw = raw.strip_prefix("yt_").unwrap_or(raw);
     parse::is_valid_video_id(raw).then(|| raw.to_string())
+}
+
+/// Picks the best caption track `baseUrl` from a `/player` response: prefers the default audio
+/// track's `defaultCaptionTrackIndex` when manual (non-ASR), then the first manual track, then
+/// the default ASR track, then any track.
+pub(crate) fn pick_caption_url(root: &Value) -> Option<String> {
+    let renderer = root.pointer("/captions/playerCaptionsTracklistRenderer")?.as_object()?;
+    let tracks = renderer.get("captionTracks")?.as_array()?;
+    let audio_idx = renderer.get("defaultAudioTrackIndex").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let default_idx = renderer
+        .get("audioTracks")
+        .and_then(Value::as_array)
+        .and_then(|a| a.get(audio_idx))
+        .and_then(|a| a.get("defaultCaptionTrackIndex"))
+        .and_then(Value::as_u64)
+        .map(|i| i as usize);
+    fn is_manual(t: &Value) -> bool {
+        t.get("kind").and_then(Value::as_str) != Some("asr")
+    }
+    fn url_of(t: &Value) -> Option<&str> {
+        t.get("baseUrl").and_then(Value::as_str).filter(|u| !u.is_empty())
+    }
+    let picked = default_idx
+        .and_then(|i| tracks.get(i))
+        .filter(|t| is_manual(t))
+        .and_then(url_of)
+        .or_else(|| tracks.iter().find(|t| is_manual(t) && url_of(t).is_some()).and_then(url_of))
+        .or_else(|| default_idx.and_then(|i| tracks.get(i)).and_then(url_of))
+        .or_else(|| tracks.iter().find_map(url_of))?;
+    if picked.starts_with('/') {
+        Some(format!("https://www.youtube.com{picked}"))
+    } else {
+        Some(picked.to_string())
+    }
+}
+
+/// Sets `fmt=json3` on a YouTube timedtext URL, replacing any existing `fmt=` parameter (e.g.
+/// `fmt=srv3` from ANDROID `/player`) without altering signed query parameters.
+pub(crate) fn timedtext_json3_url(base_url: &str) -> String {
+    let Some((prefix, query)) = base_url.split_once('?') else {
+        return format!("{base_url}?fmt=json3");
+    };
+    let mut replaced = false;
+    let params: Vec<&str> = query
+        .split('&')
+        .map(|p| {
+            if p.starts_with("fmt=") {
+                replaced = true;
+                "fmt=json3"
+            } else {
+                p
+            }
+        })
+        .collect();
+    if replaced {
+        format!("{prefix}?{}", params.join("&"))
+    } else if query.is_empty() {
+        format!("{prefix}?fmt=json3")
+    } else {
+        format!("{base_url}&fmt=json3")
+    }
 }
 
 impl YtMusic {
@@ -406,56 +495,42 @@ impl YtMusic {
         Ok(resp.json().await?)
     }
 
-    /// Fallback captions: reads `captionTracks` from `/player` and fetches the timedtext `json3`.
-    pub(crate) async fn caption_json3(&self, video_id: &str) -> Result<Value> {
+    async fn fetch_timedtext_json3(&self, base_url: &str, user_agent: &str) -> Result<Value> {
+        let url = timedtext_json3_url(base_url);
+        let resp = self.inner.http.get(&url).header("User-Agent", user_agent).send().await?;
+        Self::read_json(resp, "timedtext").await
+    }
+
+    /// Reads `captionTracks` from `/player` (VISIONOS first, keyless ANDROID fallback) and fetches
+    /// the timedtext `fmt=json3` payload. Returns `Ok(None)` when the video simply has no captions.
+    pub(crate) async fn caption_json3(&self, video_id: &str) -> Result<Option<Value>> {
         let vid = video_id_of(video_id).ok_or_else(|| Error::InvalidInput(format!("bad video id {video_id}")))?;
-        let body = json!({
-            "videoId": vid,
-            "context": {
-                "client": {
-                    "clientName": "WEB",
-                    "clientVersion": "2.20241120.01.00",
-                    "hl": "en",
-                    "gl": "US"
+        let mut last_err: Option<Error> = None;
+
+        if let Some(root) = self.vision_player(&vid).await {
+            if let Some(base_url) = pick_caption_url(&root) {
+                match self.fetch_timedtext_json3(&base_url, VISIONOS_UA).await {
+                    Ok(json3) => return Ok(Some(json3)),
+                    Err(e) => {
+                        log::debug!("VISIONOS timedtext failed for {vid}: {e}");
+                        last_err = Some(e);
+                    }
                 }
+            } else if stream::playability_status(&root).as_deref() == Some("OK") {
+                return Ok(None);
             }
-        });
-        let resp = self
-            .inner
-            .http
-            .post(VISIONOS_PLAYER_URL)
-            .header("User-Agent", DESKTOP_UA)
-            .header("Origin", "https://www.youtube.com")
-            .json(&body)
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            return Err(Error::Status { status: resp.status().as_u16(), endpoint: "player/captions".into() });
         }
-        let root: Value = resp.json().await?;
-        let tracks = root
-            .pointer("/captions/playerCaptionsTracklistRenderer/captionTracks")
-            .and_then(Value::as_array)
-            .ok_or(Error::Parse("captionTracks"))?;
-        // Prefer manual (non-asr) tracks when available.
-        let picked = tracks
-            .iter()
-            .find(|t| t.get("kind").and_then(Value::as_str) != Some("asr") && t.get("baseUrl").and_then(Value::as_str).is_some())
-            .or_else(|| tracks.iter().find(|t| t.get("baseUrl").and_then(Value::as_str).is_some()))
-            .and_then(|t| t.get("baseUrl").and_then(Value::as_str))
-            .ok_or(Error::Parse("caption baseUrl"))?;
-        let url = if picked.contains("fmt=") {
-            picked.to_string()
-        } else if picked.contains('?') {
-            format!("{picked}&fmt=json3")
-        } else {
-            format!("{picked}?fmt=json3")
-        };
-        let cap_resp = self.inner.http.get(&url).header("User-Agent", DESKTOP_UA).send().await?;
-        if !cap_resp.status().is_success() {
-            return Err(Error::Status { status: cap_resp.status().as_u16(), endpoint: "timedtext".into() });
+
+        if let Some(root) = self.android_player(&vid).await {
+            if let Some(base_url) = pick_caption_url(&root) {
+                return self.fetch_timedtext_json3(&base_url, ANDROID_UA).await.map(Some);
+            }
+            if matches!(stream::playability_status(&root).as_deref(), Some("OK") | Some("ERROR")) {
+                return Ok(None);
+            }
         }
-        Ok(cap_resp.json().await?)
+
+        Err(last_err.unwrap_or(Error::Parse("captionTracks")))
     }
 
     // --- search --------------------------------------------------------------------------------
@@ -895,14 +970,22 @@ impl YtMusic {
         };
 
         let health = &self.inner.health;
+        let mut partial = None;
         if health.is_available(BASE_URL) {
             let start = now_ms();
             match self.resolve_innertube(&video_id).await {
-                Some(s) => {
+                Innertube::Whole(s) => {
                     health.record_success(BASE_URL, now_ms().saturating_sub(start));
                     return Ok(s);
                 }
-                None => health.record_failure(BASE_URL, &format!("no playable /player stream for {video_id}")),
+                // YouTube answers, so its circuit stays closed (another song may play): the
+                // proxies are asked for this one.
+                Innertube::Partial(s) => {
+                    health.record_success(BASE_URL, now_ms().saturating_sub(start));
+                    partial = Some(s);
+                }
+                Innertube::Refused => health.record_success(BASE_URL, now_ms().saturating_sub(start)),
+                Innertube::Nothing => health.record_failure(BASE_URL, &format!("no playable /player stream for {video_id}")),
             }
         } else {
             log::warn!("YouTube Music circuit open, going straight to fallbacks");
@@ -925,18 +1008,26 @@ impl YtMusic {
                 else => break,
             }
         }
+        if let Some(s) = partial {
+            log::warn!("no whole stream for {video_id}: playing the part YouTube serves");
+            return Ok(s);
+        }
         Err(Error::NoStream(format!("{video_id} ('{}')", track.title)))
     }
 
-    /// The `/player` chain alone, without fallbacks.
-    async fn resolve_innertube(&self, video_id: &str) -> Option<StreamSource> {
+    /// The `/player` chain alone, without fallbacks. A stream served only at its start comes back
+    /// when no client has better.
+    async fn resolve_innertube(&self, video_id: &str) -> Innertube {
         let pref = self.preference();
+        let (mut partial, mut refused) = (None, false);
         if let Some(root) = self.vision_player(video_id).await {
             if let Some(mut s) = stream::select_best_audio_format(&root, pref) {
-                if self.probe_googlevideo(&s.url, VISIONOS_UA).await {
-                    s.provider = "YouTube Music (VISIONOS)".into();
-                    s.user_agent = Some(VISIONOS_UA.into());
-                    return Some(s);
+                s.provider = "YouTube Music (VISIONOS)".into();
+                s.user_agent = Some(VISIONOS_UA.into());
+                match self.probe_googlevideo(&s, VISIONOS_UA).await {
+                    Served::Whole => return Innertube::Whole(s),
+                    Served::Start => partial = Some(s),
+                    Served::No => refused = true,
                 }
                 log::warn!("VISIONOS stream url refused for {video_id}, trying the other clients");
             }
@@ -948,13 +1039,19 @@ impl YtMusic {
                 PlayerClient::AndroidMusic => ("ANDROID_MUSIC", ANDROID_MUSIC_UA),
                 PlayerClient::Ios => ("IOS", IOS_UA),
             };
-            if self.probe_googlevideo(&s.url, ua).await {
-                s.provider = format!("YouTube Music ({name})");
-                s.user_agent = Some(ua.into());
-                return Some(s);
+            s.provider = format!("YouTube Music ({name})");
+            s.user_agent = Some(ua.into());
+            match self.probe_googlevideo(&s, ua).await {
+                Served::Whole => return Innertube::Whole(s),
+                Served::Start => partial = partial.or(Some(s)),
+                Served::No => refused = true,
             }
         }
-        None
+        match partial {
+            Some(s) => Innertube::Partial(s),
+            None if refused => Innertube::Refused,
+            None => Innertube::Nothing,
+        }
     }
 
     async fn vision_visitor(&self, renew: bool) -> Option<String> {
@@ -1024,6 +1121,40 @@ impl YtMusic {
         Some(root)
     }
 
+    /// Keyless ANDROID `/player` on www.youtube.com (fallback for captions).
+    async fn android_player(&self, video_id: &str) -> Option<Value> {
+        let body = json!({
+            "context": {
+                "client": {
+                    "clientName": "ANDROID",
+                    "clientVersion": ANDROID_VERSION,
+                    "androidSdkVersion": 34,
+                    "osName": "Android",
+                    "osVersion": "14",
+                    "hl": "en",
+                    "gl": "US"
+                }
+            },
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        });
+        let resp = self
+            .inner
+            .http
+            .post(ANDROID_PLAYER_URL)
+            .header("Content-Type", "application/json")
+            .header("User-Agent", ANDROID_UA)
+            .header("X-Youtube-Client-Name", ANDROID_CLIENT_ID)
+            .header("X-Youtube-Client-Version", ANDROID_VERSION)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| log::debug!("ANDROID /player request failed for {video_id}: {e}"))
+            .ok()?;
+        Self::read_json(resp, "ANDROID player").await.map_err(|e| log::debug!("ANDROID /player: {e}")).ok()
+    }
+
     /// ANDROID_MUSIC or IOS `/player` on music.youtube.com.
     async fn player(&self, video_id: &str, client: PlayerClient) -> Option<Value> {
         let (client_obj, ua) = match client {
@@ -1054,13 +1185,31 @@ impl YtMusic {
         Self::read_json(resp, "player").await.map_err(|e| log::debug!("{client:?} /player: {e}")).ok()
     }
 
-    /// Range-probes a googlevideo url: 200/206 with an audio content type.
-    async fn probe_googlevideo(&self, url: &str, user_agent: &str) -> bool {
+    /// Range-probes a googlevideo url at its end: YouTube may serve a url's first bytes and
+    /// refuse (403) everything past some point, which would stop the song part way.
+    async fn probe_googlevideo(&self, s: &StreamSource, user_agent: &str) -> Served {
+        let len = s.content_length.filter(|n| *n > 2);
+        if let Some(len) = len {
+            if self.probe_range(&s.url, user_agent, len - 2, len - 1).await {
+                return Served::Whole;
+            }
+        }
+        let first = len.map_or(1, |len| FIRST_CHUNK.min(len) - 1);
+        match (self.probe_range(&s.url, user_agent, 0, first).await, len) {
+            (true, Some(_)) => Served::Start,
+            // No length to probe the end with: taken as whole, as before.
+            (true, None) => Served::Whole,
+            (false, _) => Served::No,
+        }
+    }
+
+    /// One Range request: 200/206 with an audio content type.
+    async fn probe_range(&self, url: &str, user_agent: &str, from: u64, to: u64) -> bool {
         let resp = self
             .inner
             .http
             .get(url)
-            .header("Range", "bytes=0-1")
+            .header("Range", format!("bytes={from}-{to}"))
             .header("User-Agent", user_agent)
             .header("Origin", "https://www.youtube.com")
             .header("Referer", "https://www.youtube.com/")
@@ -1243,5 +1392,103 @@ mod tests {
     fn video_ids_are_checked() {
         assert_eq!(video_id_of("yt_5NV6Rdv1a3I").as_deref(), Some("5NV6Rdv1a3I"));
         assert_eq!(video_id_of("spotify_1234"), None);
+    }
+
+    #[test]
+    fn picks_default_manual_caption_track() {
+        let root = json!({
+            "captions": {
+                "playerCaptionsTracklistRenderer": {
+                    "defaultAudioTrackIndex": 0,
+                    "audioTracks": [{"defaultCaptionTrackIndex": 1}],
+                    "captionTracks": [
+                        {"languageCode": "ar", "baseUrl": "https://www.youtube.com/api/timedtext?v=x&lang=ar"},
+                        {"languageCode": "en", "baseUrl": "https://www.youtube.com/api/timedtext?v=x&lang=en"},
+                        {"languageCode": "en", "kind": "asr", "baseUrl": "https://www.youtube.com/api/timedtext?v=x&lang=en&kind=asr"}
+                    ]
+                }
+            }
+        });
+        assert_eq!(pick_caption_url(&root).as_deref(), Some("https://www.youtube.com/api/timedtext?v=x&lang=en"));
+
+        // When defaultCaptionTrackIndex points to ASR, a manual track still wins.
+        let asr_default = json!({
+            "captions": {
+                "playerCaptionsTracklistRenderer": {
+                    "audioTracks": [{"defaultCaptionTrackIndex": 0}],
+                    "captionTracks": [
+                        {"languageCode": "en", "kind": "asr", "baseUrl": "https://www.youtube.com/api/timedtext?v=x&kind=asr"},
+                        {"languageCode": "it", "baseUrl": "https://www.youtube.com/api/timedtext?v=x&lang=it"}
+                    ]
+                }
+            }
+        });
+        assert_eq!(pick_caption_url(&asr_default).as_deref(), Some("https://www.youtube.com/api/timedtext?v=x&lang=it"));
+
+        // Falls back to ASR when no manual track exists.
+        let asr_only = json!({
+            "captions": {
+                "playerCaptionsTracklistRenderer": {
+                    "captionTracks": [{"languageCode": "ko", "kind": "asr", "baseUrl": "/api/timedtext?v=x&lang=ko"}]
+                }
+            }
+        });
+        assert_eq!(pick_caption_url(&asr_only).as_deref(), Some("https://www.youtube.com/api/timedtext?v=x&lang=ko"));
+        assert_eq!(pick_caption_url(&json!({})), None);
+    }
+
+    #[test]
+    fn timedtext_url_sets_or_replaces_fmt_json3() {
+        assert_eq!(
+            timedtext_json3_url("https://www.youtube.com/api/timedtext?v=abc&sparams=ip,v&lang=en"),
+            "https://www.youtube.com/api/timedtext?v=abc&sparams=ip,v&lang=en&fmt=json3"
+        );
+        assert_eq!(
+            timedtext_json3_url("https://www.youtube.com/api/timedtext?v=abc&sparams=ip,v&lang=en&fmt=srv3"),
+            "https://www.youtube.com/api/timedtext?v=abc&sparams=ip,v&lang=en&fmt=json3"
+        );
+        assert_eq!(
+            timedtext_json3_url("https://www.youtube.com/api/timedtext?v=abc&xfmt=1"),
+            "https://www.youtube.com/api/timedtext?v=abc&xfmt=1&fmt=json3"
+        );
+        assert_eq!(
+            timedtext_json3_url("https://www.youtube.com/api/timedtext"),
+            "https://www.youtube.com/api/timedtext?fmt=json3"
+        );
+    }
+
+    /// A tiny HTTP server: 206 audio for the ranges `serves` accepts (by last byte), else 403.
+    fn range_server(serves: fn(u64) -> bool) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/videoplayback", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let mut conn = conn;
+                let mut to = 0;
+                for line in BufReader::new(conn.try_clone().unwrap()).lines().map_while(|l| l.ok()).take_while(|l| !l.is_empty()) {
+                    if let Some(r) = line.to_lowercase().strip_prefix("range: bytes=") {
+                        to = r.trim().split('-').nth(1).unwrap().parse().unwrap();
+                    }
+                }
+                let status = if serves(to) { "206 Partial Content" } else { "403 Forbidden" };
+                let _ = write!(conn, "HTTP/1.1 {status}\r\nContent-Type: audio/mp4\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_url_refused_past_its_start_is_not_whole() {
+        let yt = YtMusic::new().unwrap();
+        let stream = |serves: fn(u64) -> bool, content_length| StreamSource { url: range_server(serves), content_length, ..Default::default() };
+        let len = Some(4_000_000);
+        assert_eq!(yt.probe_googlevideo(&stream(|_| true, len), "ua").await, Served::Whole);
+        assert_eq!(yt.probe_googlevideo(&stream(|to| to < 1_048_576, len), "ua").await, Served::Start);
+        // Its first bytes are served, the first chunk the player asks for is not.
+        assert_eq!(yt.probe_googlevideo(&stream(|to| to < 500_000, len), "ua").await, Served::No);
+        assert_eq!(yt.probe_googlevideo(&stream(|_| false, len), "ua").await, Served::No);
+        // Without a length the start is all there is to ask for.
+        assert_eq!(yt.probe_googlevideo(&stream(|to| to <= 1, None), "ua").await, Served::Whole);
     }
 }

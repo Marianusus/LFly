@@ -157,6 +157,21 @@ fn readable_ink(ink: Rgb, backgrounds: &[Rgb], alpha: f32) -> Hsla {
     ink.hsla(a.min(1.))
 }
 
+impl Scheme {
+    /// The accent for small text (the playing song's title): towards the text's own colour until it
+    /// reads at 4.5:1. In the dark modes the cover's light and the row's tint lift the background
+    /// over the gradient, hence the margin.
+    pub fn accent_text(&self) -> Hsla {
+        let ink = if self.light { DARK_TEXT } else { WHITE };
+        let backgrounds = self.gradient.map(|g| if self.light { g } else { mix(g, WHITE, 0.15) });
+        let mut t = 0.;
+        while t < 1. && !backgrounds.iter().all(|&bg| contrast(mix(self.accent, ink, t), bg) >= 4.5) {
+            t += 0.05;
+        }
+        mix(self.accent, ink, t.min(1.)).hsla(1.)
+    }
+}
+
 /// Everything the window needs for one mode (palette.ts `Scheme`).
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
@@ -314,6 +329,23 @@ mod tests {
             assert_eq!([hex(x.accent), hex(x.accent2), hex(x.on_accent)], [acc, acc2, on], "{mode:?} accents");
             assert_eq!([hex(x.surface), hex(x.surface2), hex(x.surface3)], [s1, s2, s3], "{mode:?} surfaces");
         }
+    }
+
+    #[test]
+    fn the_playing_title_reads_on_the_cover_s_colours() {
+        // Covers measured on 2026-12-17 (brown, red, blue, purple): the bare accent gave 2.0 to 3.4:1.
+        for cover in [0x94785a, 0xa3564c, 0x3f7590, 0x7a4658, 0x808080, 0xffffff, 0x000000] {
+            for mode in [Mode::DynamicCover, Mode::DynamicDark, Mode::DynamicLight] {
+                let s = build_scheme(mode, Some(Rgb::hex(cover)), Some(Rgb::hex(cover)));
+                let c: gpui_kit::Rgba = s.accent_text().into();
+                let c = Rgb(c.r * 255., c.g * 255., c.b * 255.);
+                let bg = if s.light { s.gradient[0] } else { mix(s.gradient[0], WHITE, 0.15) };
+                assert!(contrast(c, bg) >= 4.45, "{cover:06x} {mode:?}: {}", contrast(c, bg));
+            }
+        }
+        // On black LFly's green reads already: left as it is.
+        let s = build_scheme(Mode::AmoledBlack, None, None);
+        assert_eq!(s.accent_text(), s.accent.hsla(1.));
     }
 
     #[test]
