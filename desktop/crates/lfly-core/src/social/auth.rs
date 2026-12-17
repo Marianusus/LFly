@@ -37,7 +37,7 @@ impl SavedAccount {
 }
 
 fn path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("lfly").join("social.json"))
+    crate::config_dir().map(|d| d.join("lfly").join("social.json"))
 }
 
 /// The refresh token (the only long-lived secret) lives in the system keyring; the rest of the

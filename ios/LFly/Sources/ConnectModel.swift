@@ -18,6 +18,7 @@ final class ConnectModel {
 
     private var connect: Connect?
     private let library: Library
+    private var remoteStateAt: Date = .now
 
     init(library: Library) {
         self.library = library
@@ -52,17 +53,34 @@ final class ConnectModel {
 
     func command(_ action: String, _ value: Int64 = 0) { connect?.command(action: action, value: value) }
 
-    /// Position on the followed device now, in seconds.
-    var remotePosition: Double { Double(connect?.positionNow() ?? 0) / 1000 }
+    func remoteSeek(ms: Int64) {
+        let clamped = max(0, ms)
+        connect?.command(action: "seek", value: clamped)
+        if var r = remote {
+            r = RemoteState(playing: r.playing, positionMs: clamped, durationMs: r.durationMs, track: r.track, volume: r.volume)
+            remote = r
+            remoteStateAt = .now
+        }
+    }
+
+    /// Position on the followed device now, in seconds, smoothly interpolated when playing.
+    var remotePosition: Double {
+        let corePos = Double(connect?.positionNow() ?? 0) / 1000
+        guard let r = remote else { return corePos }
+        if !r.playing {
+            return max(0, Double(r.positionMs) / 1000)
+        }
+        let elapsed = max(0, Date.now.timeIntervalSince(remoteStateAt))
+        let smoothed = Double(r.positionMs) / 1000 + elapsed
+        let limit = r.durationMs > 0 ? Double(r.durationMs) / 1000 : max(smoothed, corePos)
+        return min(max(smoothed, corePos), limit)
+    }
 
     func syncNow() async -> UInt32 {
         let n = await connect?.syncNow() ?? 0
         if n > 0 { lastSync = .now }
         return n
     }
-
-    // Called by the listener, on the main actor.
-    fileprivate func apply(_ change: @MainActor (ConnectModel) -> Void) { change(self) }
 }
 
 /// The core's callbacks arrive on its threads; each one hops to the main actor.
@@ -91,7 +109,10 @@ extension ConnectModel {
         following = p
         if p != nil { pairing = nil } else { remote = nil }
     }
-    fileprivate func remoteChanged(_ s: RemoteState) { remote = s }
+    fileprivate func remoteChanged(_ s: RemoteState) {
+        remote = s
+        remoteStateAt = .now
+    }
     fileprivate func libraryChanged() {
         library.reload()
         lastSync = .now

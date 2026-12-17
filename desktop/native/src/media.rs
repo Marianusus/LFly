@@ -11,7 +11,7 @@ use lfly_core::media::{self, Media, MediaCommand, NowShowing};
 use crate::player_model::{PlayerEvent, PlayerModel};
 
 pub struct SystemMedia {
-    media: Option<Arc<Media>>,
+    update_tx: Option<tokio::sync::mpsc::UnboundedSender<NowShowing>>,
     discord: Option<Discord>,
     /// What was last told, without the position (it moves on its own), and where the song was
     /// then: a seek is told again, the widgets carry the position forward by themselves.
@@ -49,6 +49,22 @@ impl SystemMedia {
         let media = (!quiet || std::env::var_os("LFLY_MEDIA_TEST").is_some()).then(|| Arc::new(Media::start(hwnd, move |c| {
             let _ = tx.send(c);
         })));
+        let update_tx = media.map(|m| {
+            let (utx, mut urx) = tokio::sync::mpsc::unbounded_channel::<NowShowing>();
+            // Single sequential worker: prevents overlapping set_metadata / set_playback writes
+            // and stale metadata races (notably on macOS MPNowPlayingInfoCenter).
+            cx.background_executor()
+                .spawn(async move {
+                    while let Some(mut latest) = urx.recv().await {
+                        while let Ok(newer) = urx.try_recv() {
+                            latest = newer;
+                        }
+                        m.update(&latest);
+                    }
+                })
+                .detach();
+            utx
+        });
         let discord_on = discord_saved();
         let discord = (!quiet).then(|| Discord::start(discord_on));
 
@@ -77,7 +93,7 @@ impl SystemMedia {
                     this.tell(&model, cx);
                 }
             });
-            Self { media, discord, told: None, told_at: None, discord_on, _sub: sub }
+            Self { update_tx, discord, told: None, told_at: None, discord_on, _sub: sub }
         });
         cx.set_global(MediaGlobal(e));
     }
@@ -112,9 +128,8 @@ impl SystemMedia {
         if let Some(d) = &self.discord {
             d.show(media::listening(&now, media::unix_ms()));
         }
-        if let Some(m) = self.media.clone() {
-            // D-Bus round trips: off the UI thread.
-            cx.background_executor().spawn(async move { m.update(&now) }).detach();
+        if let Some(tx) = &self.update_tx {
+            let _ = tx.send(now);
         }
     }
 

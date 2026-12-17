@@ -876,7 +876,7 @@ impl SocialModel {
             Toasts::say(tr("Nota vocale non leggibile"), cx);
             return;
         };
-        let Some(cache) = dirs::cache_dir().map(|d| d.join("lfly").join("voice")) else {
+        let Some(cache) = lfly_core::cache_dir().map(|d| d.join("lfly").join("voice")) else {
             return;
         };
         let _ = std::fs::create_dir_all(&cache);
@@ -885,6 +885,9 @@ impl SocialModel {
             return;
         }
 
+        if std::env::var_os("LFLY_MUTE").is_some() {
+            return;
+        }
         // Try ffplay, then mpv, then afplay (macOS) for compact AAC/M4A voice notes.
         let candidates: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
             &[("afplay", &[]), ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet", "-f", "mov"])]

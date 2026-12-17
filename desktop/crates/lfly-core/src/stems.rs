@@ -26,7 +26,7 @@ pub fn model_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("LFLY_STEMS_MODEL") {
         return Some(PathBuf::from(p));
     }
-    Some(dirs::data_dir()?.join("lfly").join("models").join(MODEL_FILE))
+    Some(crate::data_dir()?.join("lfly").join("models").join(MODEL_FILE))
 }
 
 /// The model is on the disk (complete).
@@ -68,7 +68,7 @@ pub async fn download_model(progress: impl Fn(u64, u64)) -> Result<PathBuf, Stri
 }
 
 fn dir() -> Option<PathBuf> {
-    Some(dirs::cache_dir()?.join("lfly").join("stems"))
+    Some(crate::cache_dir()?.join("lfly").join("stems"))
 }
 
 fn file_of(id: &str) -> Option<PathBuf> {

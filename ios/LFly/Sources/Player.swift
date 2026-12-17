@@ -3,8 +3,9 @@ import MediaPlayer
 import Observation
 import UIKit
 
-/// Playback: one AVPlayer, LFly's own queue, the lock screen and Control Center (Now Playing and
-/// remote commands), and the next song's stream resolved ahead so the change is instant.
+/// Playback: AVQueuePlayer (plus an outgoing player during crossfades), LFly's own queue,
+/// lock screen and Control Center (Now Playing and remote commands), N+1 pre-buffering,
+/// offline-first lyrics, and optional 5-band AudioEqualizer audio mix.
 @MainActor
 @Observable
 final class Player {
@@ -26,12 +27,41 @@ final class Player {
     private(set) var autoplay = UserDefaults.standard.object(forKey: "autoplayOn") as? Bool ?? true
     /// Where the song plays from ("YouTube Music (VISIONOS)", "Monochrome", "Scaricato").
     private(set) var provider: String?
+    private(set) var currentStreamInfo: String?
     private(set) var repeatMode: RepeatMode = .off
     /// Playback speed (pitch kept).
     private(set) var rate: Float = 1
     /// When the sleep timer stops the music; `endOfSong` stops after this one.
     private(set) var sleepAt: Date?
     private(set) var sleepAtEndOfSong = false
+
+    @ObservationIgnored weak var equalizer: AudioEqualizer?
+    @ObservationIgnored weak var library: Library?
+
+    var crossfadeSeconds: Int {
+        didSet {
+            let clamped = min(max(crossfadeSeconds, 0), 12)
+            if clamped != crossfadeSeconds {
+                crossfadeSeconds = clamped
+                return
+            }
+            UserDefaults.standard.set(crossfadeSeconds, forKey: "crossfadeSeconds")
+        }
+    }
+
+    var automixEnabled: Bool {
+        didSet { UserDefaults.standard.set(automixEnabled, forKey: "automixEnabled") }
+    }
+
+    var automixStyle: String {
+        didSet { UserDefaults.standard.set(automixStyle, forKey: "automixStyle") }
+    }
+
+    var audioQuality: String {
+        didSet { UserDefaults.standard.set(audioQuality, forKey: "audioQuality") }
+    }
+
+    private(set) var dislikedIds: Set<String>
 
     enum RepeatMode { case off, all, one }
 
@@ -42,10 +72,18 @@ final class Player {
 
     var current: Song? { queue.indices.contains(index) ? queue[index] : nil }
 
+    let launchMuted: Bool
+
     private let core: Core
-    private let library: Library
+    private let fallbackLibrary: Library
+    private var activeLibrary: Library { library ?? fallbackLibrary }
+
     /// A queue player: the song after this one waits in its queue, buffering.
-    private let avPlayer = AVQueuePlayer()
+    private var avPlayer = AVQueuePlayer()
+    private var fadingOutPlayer: AVPlayer?
+    private var crossfadeTask: Task<Void, Never>?
+    private var crossfadeStartedForSongId: String?
+
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var loadTask: Task<Void, Never>?
@@ -58,6 +96,9 @@ final class Player {
     private var itemObs: NSKeyValueObservation?
     /// The song whose refused URL was already resolved again once.
     private var retried: String?
+    /// Per-track source overrides ("YOUTUBE_MUSIC", "MONOCHROME", "AUTO").
+    private var trackOverrides: [String: String]
+
     /// Where songs play from first ("YOUTUBE_MUSIC", "AUTO", "MONOCHROME"). On iPhone YouTube
     /// Music by default: Auto waits 1.5 s more for Monochrome on every song.
     var playbackSource: String = UserDefaults.standard.string(forKey: "playbackSource") ?? "YOUTUBE_MUSIC" {
@@ -69,6 +110,11 @@ final class Player {
             prepareNext()
         }
     }
+    private var activeStreamDurationMs: Int64?
+    private var activeLocalMp4Duration: Double?
+    private var trueDurationLimit: Double?
+    private var endedItemId: ObjectIdentifier?
+    private var lastReportedNowPlayingDuration: Double = 0
     private var artwork: (id: String, image: MPMediaItemArtwork)?
     /// The queue in its own order, to go back to when shuffle goes off.
     private var unshuffled: [Song]?
@@ -77,33 +123,61 @@ final class Player {
 
     init(core: Core, library: Library) {
         self.core = core
+        self.fallbackLibrary = library
         self.library = library
-        // Start as soon as there is audio to play: waiting to "keep up" cost some 6 s per song,
-        // as googlevideo sends the first bytes slowly.
-        avPlayer.automaticallyWaitsToMinimizeStalling = false
-        // At a song's end the queue waits for ended(): repeat, sleep timer and autoplay decide.
-        avPlayer.actionAtItemEnd = .pause
+
+        let d = UserDefaults.standard
+        let mutedArg = d.bool(forKey: "mute") || ProcessInfo.processInfo.arguments.contains("-mute")
+        self.launchMuted = mutedArg
+        self.crossfadeSeconds = min(max(d.integer(forKey: "crossfadeSeconds"), 0), 12)
+        self.automixEnabled = d.bool(forKey: "automixEnabled")
+        self.automixStyle = d.string(forKey: "automixStyle") ?? "AUTO"
+        self.audioQuality = d.string(forKey: "audioQuality") ?? "HIGH"
+        self.dislikedIds = Set(d.stringArray(forKey: "dislikedIds") ?? [])
+        self.trackOverrides = (d.dictionary(forKey: "trackSourceOverrides") as? [String: String]) ?? [:]
+
         core.setPlaybackSource(name: playbackSource)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
-        timeObserver = avPlayer.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
-            MainActor.assumeIsolated { self?.tick(time) }
+        if !mutedArg {
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio)
         }
+        configurePlayer(avPlayer)
         endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
-                guard let self, (note.object as? AVPlayerItem) === self.avPlayer.currentItem else { return }
-                self.ended()
+                guard let self, let item = note.object as? AVPlayerItem, item === self.avPlayer.currentItem else { return }
+                self.handleItemEnded(item: item)
             }
         }
-        // The spinner shows while AVPlayer waits for data, not just while the URL is found.
-        controlObs = avPlayer.observe(\.timeControlStatus) { [weak self] _, _ in
+        setupRemoteCommands()
+    }
+
+    private func configurePlayer(_ player: AVQueuePlayer) {
+        if launchMuted {
+            player.isMuted = true
+            player.volume = 0.0
+        }
+        player.automaticallyWaitsToMinimizeStalling = false
+        player.actionAtItemEnd = .pause
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
+            MainActor.assumeIsolated { self?.tick(time) }
+        }
+        controlObs = player.observe(\.timeControlStatus) { [weak self] _, _ in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.controlChanged() } }
         }
-        setupRemoteCommands()
+    }
+
+    private func detachObservers(from player: AVQueuePlayer) {
+        if let obs = timeObserver {
+            player.removeTimeObserver(obs)
+            timeObserver = nil
+        }
+        controlObs?.invalidate()
+        controlObs = nil
     }
 
     /// Plays [songs] from [start]: the queue becomes that list.
     func play(_ songs: [Song], from start: Int = 0) {
         guard songs.indices.contains(start) else { return }
+        cancelCrossfade()
         queue = songs
         index = start
         load()
@@ -122,6 +196,41 @@ final class Player {
         guard current != nil else { return play([song]) }
         queue.append(song)
         prepareNext()
+    }
+
+    /// Clears all upcoming tracks after the currently playing song.
+    func clearUpcoming() {
+        guard index + 1 < queue.count else { return }
+        queue.removeSubrange((index + 1)..<queue.count)
+        dropWarm()
+    }
+
+    func toggleDislike(_ song: Song) {
+        if dislikedIds.contains(song.id) {
+            dislikedIds.remove(song.id)
+        } else {
+            dislikedIds.insert(song.id)
+        }
+        UserDefaults.standard.set(Array(dislikedIds), forKey: "dislikedIds")
+    }
+
+    func trackSourceOverride(_ songId: String) -> String? {
+        trackOverrides[songId]
+    }
+
+    func setTrackSourceOverride(_ songId: String, source: String?) {
+        if let s = source?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+            trackOverrides[songId] = s
+        } else {
+            trackOverrides.removeValue(forKey: songId)
+        }
+        UserDefaults.standard.set(trackOverrides, forKey: "trackSourceOverrides")
+        ready.removeValue(forKey: songId)
+        core.forgetStream(songId: songId)
+        if warm?.id == songId { dropWarm(); prepareNext() }
+        if current?.id == songId {
+            load()
+        }
     }
 
     /// Shuffle keeps the song playing and mixes the rest; off puts the list back in order.
@@ -174,6 +283,7 @@ final class Player {
     /// Plays the queue's song at [i].
     func jump(to i: Int) {
         guard queue.indices.contains(i) else { return }
+        cancelCrossfade()
         index = i
         load()
     }
@@ -248,6 +358,16 @@ final class Player {
         updateNowPlaying()
     }
 
+    func refreshEqualizerMix() {
+        guard let item = avPlayer.currentItem else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let mix = await self.equalizer?.makeAudioMix(for: item.asset)
+            guard self.avPlayer.currentItem === item else { return }
+            item.audioMix = mix
+        }
+    }
+
     /// Stops the music after [minutes], or at the end of this song (nil); 0 turns it off.
     func sleep(minutes: Int?) {
         sleepTask?.cancel()
@@ -276,10 +396,19 @@ final class Player {
         updateNowPlaying()
     }
 
+    private func handleItemEnded(item: AVPlayerItem?) {
+        guard let item else { return }
+        let id = ObjectIdentifier(item)
+        guard endedItemId != id else { return }
+        endedItemId = id
+        ended()
+    }
+
     /// A song played to its end: the sleep timer, repeat one, then the next (or the first again).
     private func ended() {
         if sleepAtEndOfSong {
             sleepAtEndOfSong = false
+            avPlayer.pause()
             isPlaying = false
             updateNowPlaying()
             return
@@ -293,6 +422,7 @@ final class Player {
 
     func next() {
         if let route = partyTransport, route(.next, 0) { return }
+        cancelCrossfade()
         if index + 1 >= queue.count, autoplay, let cur = current {
             Task { [weak self] in
                 guard let self else { return }
@@ -330,6 +460,7 @@ final class Player {
             seek(to: 0)
             return
         }
+        cancelCrossfade()
         index -= 1
         load()
     }
@@ -340,23 +471,107 @@ final class Player {
     }
 
     private func localSeek(_ seconds: Double) {
-        avPlayer.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
-        position = seconds
+        let maxTarget = duration > 0 ? max(0, duration - 0.1) : max(0, seconds)
+        let clamped = min(max(0, seconds.isFinite ? seconds : 0), maxTarget)
+        avPlayer.seek(to: CMTime(seconds: clamped, preferredTimescale: 600))
+        position = clamped
         positionAt = .now
         updateNowPlaying()
     }
 
-    private func load() {
+    // MARK: Loading & Crossfade
+
+    private func cancelCrossfade() {
+        crossfadeTask?.cancel()
+        crossfadeTask = nil
+        fadingOutPlayer?.pause()
+        fadingOutPlayer = nil
+        avPlayer.isMuted = launchMuted
+        avPlayer.volume = launchMuted ? 0.0 : 1.0
+    }
+
+    private func startCrossfade(fadeSeconds: Double) {
+        guard queue.indices.contains(index + 1) else { return }
+        crossfadeTask?.cancel()
+        fadingOutPlayer?.pause()
+
+        let outgoing = avPlayer
+        dropWarm()
+        detachObservers(from: outgoing)
+        fadingOutPlayer = outgoing
+
+        let incoming = AVQueuePlayer()
+        incoming.isMuted = launchMuted
+        incoming.volume = 0.0
+        configurePlayer(incoming)
+        avPlayer = incoming
+
+        index += 1
+        load(initialVolume: 0.0)
+
+        crossfadeTask = Task { [weak self, weak outgoing, weak incoming] in
+            let steps = max(1, Int(fadeSeconds / 0.04))
+            for step in 1...steps {
+                try? await Task.sleep(for: .milliseconds(40))
+                guard !Task.isCancelled else { return }
+                let muted = self?.launchMuted ?? false
+                let t = Float(step) / Float(steps)
+                outgoing?.volume = muted ? 0.0 : max(0, 1 - t)
+                incoming?.volume = muted ? 0.0 : min(1, t)
+            }
+            outgoing?.pause()
+            if let self, self.fadingOutPlayer === outgoing {
+                self.fadingOutPlayer = nil
+            }
+            let muted = self?.launchMuted ?? false
+            incoming?.isMuted = muted
+            incoming?.volume = muted ? 0.0 : 1.0
+        }
+    }
+
+    private func load(initialVolume: Float = 1.0) {
         guard let song = current else { return }
         loadTask?.cancel()
         itemObs = nil
+        crossfadeStartedForSongId = nil
+        activeStreamDurationMs = nil
+        activeLocalMp4Duration = nil
+        trueDurationLimit = nil
+        endedItemId = nil
+        lastReportedNowPlayingDuration = 0
+        avPlayer.isMuted = launchMuted
+        avPlayer.volume = launchMuted ? 0.0 : initialVolume
+
         // The next song, already queued and buffering: it takes over at once.
         if let w = warm, w.id == song.id, w.item.status != .failed, avPlayer.items().contains(where: { $0 === w.item }) {
             warm = nil
             loadTask = nil
+            lyrics = nil
+            lyricsLoading = true
+            position = 0
+            positionAt = .now
+            error = nil
+
             if avPlayer.currentItem !== w.item { avPlayer.advanceToNextItem() }
-            provider = ready.removeValue(forKey: song.id)?.provider ?? provider
-            library.played(song)
+            if let s = ready.removeValue(forKey: song.id) {
+                provider = s.provider
+                currentStreamInfo = Self.formatStreamInfo(s)
+                activeStreamDurationMs = s.durationMs
+            }
+            let rawItemDur = w.item.duration.seconds
+            let (trueDur, clampEnd) = Self.resolveTrueDuration(
+                itemDuration: rawItemDur.isFinite ? rawItemDur : nil,
+                streamDurationMs: activeStreamDurationMs,
+                catalogueDurationMs: song.durationMs,
+                localMp4Duration: nil
+            )
+            duration = trueDur
+            if trueDur > 0 && (clampEnd || activeStreamDurationMs != nil) {
+                w.item.forwardPlaybackEndTime = CMTime(seconds: trueDur, preferredTimescale: 600)
+            }
+            trueDurationLimit = clampEnd && trueDur > 0 ? trueDur : nil
+
+            activeLibrary.played(Self.songWithResolvedDuration(song, durationSeconds: trueDur))
             w.item.audioTimePitchAlgorithm = .timeDomain
             watch(w.item, song: song)
             avPlayer.play()
@@ -367,9 +582,16 @@ final class Player {
             updateNowPlaying()
             prepareNext()
             extendIfNeeded()
-            Task { await fetchLyrics(song) }
+            Task { [weak self] in
+                guard let self else { return }
+                if let mix = await self.equalizer?.makeAudioMix(for: w.item.asset), self.avPlayer.currentItem === w.item {
+                    w.item.audioMix = mix
+                }
+            }
+            loadLyrics()
             return
         }
+
         // The old song goes now: while the new URL is found nothing plays and the spinner shows.
         avPlayer.removeAllItems()
         warm = nil
@@ -378,27 +600,66 @@ final class Player {
         lyrics = nil
         lyricsLoading = true
         position = 0
-        duration = Double(song.durationMs) / 1000
+        positionAt = .now
+        duration = Self.resolveTrueDuration(
+            itemDuration: nil,
+            streamDurationMs: nil,
+            catalogueDurationMs: song.durationMs,
+            localMp4Duration: nil
+        ).duration
+        currentStreamInfo = nil
         updateNowPlaying()
         loadTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let item: AVPlayerItem
                 // A downloaded song plays from its file, without a network.
-                if let local = self.library.localFile(for: song) {
+                if let local = self.activeLibrary.localFile(for: song) {
+                    let ext = local.pathExtension.lowercased()
+                    if ext == "m4a" || ext == "mp4" {
+                        Mp4DurationHelper.fixFragmentedHeaderIfNeeded(at: local)
+                        self.activeLocalMp4Duration = Mp4DurationHelper.trueDuration(of: local)
+                    } else {
+                        self.activeLocalMp4Duration = nil
+                    }
+                    self.activeStreamDurationMs = nil
                     item = AVPlayerItem(asset: AVURLAsset(url: local))
                     self.provider = "Scaricato"
+                    self.currentStreamInfo = "File locale • \(local.pathExtension.uppercased())"
                 } else {
                     let stream = try await self.stream(for: song)
                     self.provider = stream.provider
+                    self.currentStreamInfo = Self.formatStreamInfo(stream)
+                    self.activeStreamDurationMs = stream.durationMs
+                    self.activeLocalMp4Duration = nil
                     item = try Self.item(stream)
                 }
+                if let mix = await self.equalizer?.makeAudioMix(for: item.asset) {
+                    item.audioMix = mix
+                }
                 guard !Task.isCancelled, self.current?.id == song.id else { return }
-                try? AVAudioSession.sharedInstance().setActive(true)
-                self.library.played(song)
+                let rawItemDur = item.duration.seconds
+                let (trueDur, clampEnd) = Self.resolveTrueDuration(
+                    itemDuration: rawItemDur.isFinite ? rawItemDur : nil,
+                    streamDurationMs: self.activeStreamDurationMs,
+                    catalogueDurationMs: song.durationMs,
+                    localMp4Duration: self.activeLocalMp4Duration
+                )
+                self.duration = trueDur
+                if trueDur > 0 && (clampEnd || self.activeStreamDurationMs != nil || self.activeLocalMp4Duration != nil) {
+                    item.forwardPlaybackEndTime = CMTime(seconds: trueDur, preferredTimescale: 600)
+                }
+                self.trueDurationLimit = clampEnd && trueDur > 0 ? trueDur : nil
+                self.endedItemId = nil
+                if !self.launchMuted {
+                    try? AVAudioSession.sharedInstance().setActive(true)
+                }
+                self.activeLibrary.played(Self.songWithResolvedDuration(song, durationSeconds: trueDur))
                 item.audioTimePitchAlgorithm = .timeDomain
                 self.watch(item, song: song)
                 self.avPlayer.replaceCurrentItem(with: item)
+                self.avPlayer.isMuted = self.launchMuted
+                self.avPlayer.volume = self.launchMuted ? 0.0 : initialVolume
                 self.avPlayer.play()
                 if self.rate != 1 { self.avPlayer.rate = self.rate }
                 self.isPlaying = true
@@ -406,7 +667,7 @@ final class Player {
                 self.updateNowPlaying()
                 self.prepareNext()
                 self.extendIfNeeded()
-                await self.fetchLyrics(song)
+                await self.fetchLyrics(song, forceSource: nil)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isLoading = false
@@ -417,32 +678,113 @@ final class Player {
         }
     }
 
-    private func fetchLyrics(_ song: Song) async {
+    func loadLyrics(forceSource: String? = nil) {
+        guard let song = current else { return }
+        lyrics = nil
         lyricsLoading = true
-        let l = try? await core.lyrics(song: song, source: lyricsSource)
+        Task { await fetchLyrics(song, forceSource: forceSource) }
+    }
+
+    private func fetchLyrics(_ song: Song, forceSource: String?) async {
+        lyricsLoading = true
+        let requested = forceSource ?? lyricsSource
+        if requested == nil, let offline = activeLibrary.offlineLyrics(for: song.id) {
+            guard current?.id == song.id else { return }
+            lyrics = offline
+            lyricsLoading = false
+            return
+        }
+        let l = try? await core.lyrics(song: song, source: requested)
         guard current?.id == song.id else { return }
         lyrics = l
         lyricsLoading = false
+        if let l, activeLibrary.isDownloaded(song), activeLibrary.downloadLyricsWithSongs, activeLibrary.offlineLyrics(for: song.id) == nil {
+            activeLibrary.saveOfflineLyrics(l, for: song)
+        }
     }
 
     /// Lyrics from that source only (nil: all of them, the best wins), now and for the next songs.
     func setLyricsSource(_ id: String?) {
         lyricsSource = id
         UserDefaults.standard.set(id, forKey: "lyricsSource")
-        guard let song = current else { return }
-        lyrics = nil
-        Task { await fetchLyrics(song) }
+        guard current != nil else { return }
+        loadLyrics(forceSource: id)
+    }
+
+    nonisolated static func resolveTrueDuration(
+        itemDuration: Double?,
+        streamDurationMs: Int64?,
+        catalogueDurationMs: Int64,
+        localMp4Duration: Double?
+    ) -> (duration: Double, clampEnd: Bool) {
+        let ref: Double? = if let localMp4Duration, localMp4Duration.isFinite, localMp4Duration > 0 {
+            localMp4Duration
+        } else if let streamDurationMs, streamDurationMs > 0 {
+            Double(streamDurationMs) / 1000.0
+        } else if catalogueDurationMs > 0 {
+            Double(catalogueDurationMs) / 1000.0
+        } else {
+            nil
+        }
+
+        if let itemDuration, itemDuration.isFinite, itemDuration > 0 {
+            if let ref, itemDuration > ref * 1.55 {
+                return (ref, clampEnd: true)
+            }
+            return (itemDuration, clampEnd: false)
+        }
+        if let ref {
+            return (ref, clampEnd: true)
+        }
+        return (0, clampEnd: false)
+    }
+
+    private nonisolated static func songWithResolvedDuration(_ song: Song, durationSeconds: Double) -> Song {
+        guard song.durationMs <= 0, durationSeconds.isFinite, durationSeconds > 0 else { return song }
+        let ms = Int64((durationSeconds * 1000).rounded())
+        var updatedRaw = song.raw
+        if let data = song.raw.data(using: .utf8),
+           var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            obj["durationMs"] = ms
+            if let out = try? JSONSerialization.data(withJSONObject: obj),
+               let str = String(data: out, encoding: .utf8) {
+                updatedRaw = str
+            }
+        }
+        return Song(
+            id: song.id,
+            title: song.title,
+            artist: song.artist,
+            album: song.album,
+            durationMs: ms,
+            coverUrl: song.coverUrl,
+            isVideo: song.isVideo,
+            raw: updatedRaw
+        )
     }
 
     /// The position now, run on from the last read at the playing speed (frame-accurate karaoke).
     func livePosition(at date: Date = .now) -> Double {
         guard isPlaying, !isLoading else { return position }
-        return min(position + date.timeIntervalSince(positionAt) * Double(rate), max(duration, position))
+        let elapsed = max(0, date.timeIntervalSince(positionAt))
+        let upper = duration > 0 ? duration : max(duration, position)
+        return min(position + elapsed * Double(rate), upper)
     }
 
     private func stream(for song: Song) async throws -> AudioStream {
         if let s = ready.removeValue(forKey: song.id) { return s }
+        if let override = trackOverrides[song.id], override != playbackSource {
+            core.setPlaybackSource(name: override)
+            defer { core.setPlaybackSource(name: playbackSource) }
+            return try await core.stream(song: song)
+        }
         return try await core.stream(song: song)
+    }
+
+    private static func formatStreamInfo(_ s: AudioStream) -> String {
+        let kbps = s.bitrate > 0 ? "\(s.bitrate / 1000) kbps" : nil
+        let codec = Library.fileExtension(for: s.mime).uppercased()
+        return [s.provider, kbps, codec].compactMap { $0 }.joined(separator: " • ")
     }
 
     /// A player item for a stream, sending the user agent its source asks for.
@@ -459,12 +801,25 @@ final class Player {
     private func prepareNext() {
         guard queue.indices.contains(index + 1) else { return dropWarm() }
         let next = queue[index + 1]
-        guard warm?.id != next.id, library.localFile(for: next) == nil else { return }
+        guard warm?.id != next.id, activeLibrary.localFile(for: next) == nil else { return }
         dropWarm()
         Task { [weak self] in
-            guard let self, let s = try? await self.core.stream(song: next) else { return }
+            guard let self, let s = try? await self.stream(for: next) else { return }
             guard self.queue.indices.contains(self.index + 1), self.queue[self.index + 1].id == next.id,
                   self.warm?.id != next.id, let item = try? Self.item(s) else { return }
+            if let mix = await self.equalizer?.makeAudioMix(for: item.asset) {
+                item.audioMix = mix
+            }
+            let rawItemDur = item.duration.seconds
+            let (trueDur, clampEnd) = Self.resolveTrueDuration(
+                itemDuration: rawItemDur.isFinite ? rawItemDur : nil,
+                streamDurationMs: s.durationMs,
+                catalogueDurationMs: next.durationMs,
+                localMp4Duration: nil
+            )
+            if trueDur > 0 && (clampEnd || s.durationMs != nil) {
+                item.forwardPlaybackEndTime = CMTime(seconds: trueDur, preferredTimescale: 600)
+            }
             guard let cur = self.avPlayer.currentItem, self.avPlayer.canInsert(item, after: cur) else { return }
             self.ready[next.id] = s
             item.preferredForwardBufferDuration = 120
@@ -500,7 +855,7 @@ final class Player {
                     guard let self, self.avPlayer.currentItem === item, self.current?.id == song.id else { return }
                     self.core.forgetStream(songId: song.id)
                     self.ready.removeValue(forKey: song.id)
-                    if self.retried != song.id, self.library.localFile(for: song) == nil {
+                    if self.retried != song.id, self.activeLibrary.localFile(for: song) == nil {
                         self.retried = song.id
                         self.load()
                         return
@@ -516,9 +871,70 @@ final class Player {
 
     private func tick(_ time: CMTime) {
         guard !isLoading else { return }
-        position = time.seconds.isFinite ? time.seconds : 0
+        let rawPos = time.seconds.isFinite ? max(0, time.seconds) : 0
+
+        let rawItemDur = avPlayer.currentItem?.duration.seconds
+        let validItemDur = (rawItemDur.map { $0.isFinite && $0 > 0 } ?? false) ? rawItemDur : nil
+        let (resolvedDuration, clampEnd) = Self.resolveTrueDuration(
+            itemDuration: validItemDur,
+            streamDurationMs: activeStreamDurationMs,
+            catalogueDurationMs: current?.durationMs ?? 0,
+            localMp4Duration: activeLocalMp4Duration
+        )
+        if resolvedDuration > 0 {
+            duration = resolvedDuration
+        }
+        if clampEnd && duration > 0 {
+            trueDurationLimit = duration
+            if let item = avPlayer.currentItem {
+                let target = CMTime(seconds: duration, preferredTimescale: 600)
+                if !item.forwardPlaybackEndTime.isValid || abs(item.forwardPlaybackEndTime.seconds - duration) > 0.05 {
+                    item.forwardPlaybackEndTime = target
+                }
+            }
+        } else {
+            trueDurationLimit = nil
+            if let item = avPlayer.currentItem, item.forwardPlaybackEndTime.isValid {
+                item.forwardPlaybackEndTime = .invalid
+            }
+        }
+
+        position = duration > 0 ? min(rawPos, duration) : rawPos
         positionAt = .now
-        if let d = avPlayer.currentItem?.duration.seconds, d.isFinite, d > 0 { duration = d }
+
+        if let curItem = avPlayer.currentItem,
+           endedItemId == ObjectIdentifier(curItem),
+           duration > 2,
+           position < duration - 2.0 {
+            endedItemId = nil
+        }
+
+        if abs(duration - lastReportedNowPlayingDuration) > 0.5 {
+            updateNowPlaying()
+        }
+
+        if isPlaying,
+           let limit = trueDurationLimit,
+           limit > 1,
+           position >= limit - 0.08 {
+            handleItemEnded(item: avPlayer.currentItem)
+            return
+        }
+
+        if crossfadeSeconds > 0,
+           isPlaying,
+           repeatMode != .one,
+           !sleepAtEndOfSong,
+           partyTransport == nil,
+           let cur = current,
+           crossfadeStartedForSongId != cur.id,
+           queue.indices.contains(index + 1),
+           duration > Double(crossfadeSeconds) + 2,
+           duration - position <= Double(crossfadeSeconds),
+           duration - position > 0.2 {
+            crossfadeStartedForSongId = cur.id
+            startCrossfade(fadeSeconds: Double(crossfadeSeconds))
+        }
     }
 
     // MARK: Lock screen, Control Center, headphones
@@ -547,7 +963,12 @@ final class Player {
         }
         c.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            MainActor.assumeIsolated { self?.seek(to: e.positionTime) }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let maxTarget = self.duration > 0 ? max(0, self.duration - 0.1) : max(0, e.positionTime)
+                let clamped = min(max(0, e.positionTime.isFinite ? e.positionTime : 0), maxTarget)
+                self.seek(to: clamped)
+            }
             return .success
         }
     }
@@ -562,8 +983,9 @@ final class Player {
             MPMediaItemPropertyArtist: song.artist,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(rate) : 0.0,
         ]
+        lastReportedNowPlayingDuration = duration
         if let album = song.album { info[MPMediaItemPropertyAlbumTitle] = album }
         if let art = artwork, art.id == song.id { info[MPMediaItemPropertyArtwork] = art.image }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -582,5 +1004,214 @@ final class Player {
     /// main actor (Swift 6 traps when it runs elsewhere).
     nonisolated private static func artwork(_ image: UIImage) -> MPMediaItemArtwork {
         MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
+    }
+
+    /// Runs muted end-to-end duration & EOF verification against real YouTube streams and a downloaded `.m4a`.
+    func runDurationVerificationTest(core: Core, library: Library) async -> (passed: Bool, summary: String) {
+        guard launchMuted else {
+            return (false, "Skipped: launchMuted must be true")
+        }
+
+        let prevCrossfade = crossfadeSeconds
+        let prevRepeat = repeatMode
+        let prevRate = rate
+        let prevLibrary = self.library
+        let prevSource = playbackSource
+
+        defer {
+            avPlayer.pause()
+            isPlaying = false
+            crossfadeSeconds = prevCrossfade
+            repeatMode = prevRepeat
+            rate = prevRate
+            self.library = prevLibrary
+            if playbackSource != prevSource {
+                playbackSource = prevSource
+            }
+        }
+
+        crossfadeSeconds = 0
+        repeatMode = .off
+        rate = 1
+        self.library = library
+
+        func waitUntil(timeoutSeconds: Double, condition: () -> Bool) async -> Bool {
+            let steps = Int(timeoutSeconds / 0.1)
+            for _ in 0..<steps {
+                if condition() { return true }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            return condition()
+        }
+
+        var reports: [String] = []
+        var allPassed = true
+        var m4aCandidate: (song: Song, next: Song, stream: AudioStream)?
+
+        let queries = ["Coldplay Viva La Vida", "Daft Punk Get Lucky", "Billie Eilish Bad Guy"]
+        for query in queries {
+            do {
+                let res = try await core.search(query: query)
+                guard let song = res.songs.first(where: { $0.durationMs > 10_000 }) ?? res.songs.first else {
+                    allPassed = false
+                    reports.append("FAIL [\(query)]: no search results")
+                    continue
+                }
+                let nextSong: Song? = if let second = res.songs.first(where: { $0.id != song.id }) {
+                    second
+                } else {
+                    (try? await core.upNext(song: song))?.first(where: { $0.id != song.id })
+                }
+                guard let nextSong else {
+                    allPassed = false
+                    reports.append("FAIL [\(query)]: could not find a distinct nextSong")
+                    continue
+                }
+
+                let stream = try await core.stream(song: song)
+                if m4aCandidate == nil && Library.fileExtension(for: stream.mime) == "m4a" {
+                    m4aCandidate = (song, nextSong, stream)
+                }
+
+                let refDuration: Double = if let ms = stream.durationMs, ms > 0 {
+                    Double(ms) / 1000.0
+                } else {
+                    Double(song.durationMs) / 1000.0
+                }
+
+                play([song, nextSong], from: 0)
+                let started = await waitUntil(timeoutSeconds: 8.0) {
+                    self.current?.id == song.id && self.isPlaying && !self.isLoading && self.position > 0.5
+                }
+                guard started else {
+                    allPassed = false
+                    reports.append("FAIL [\(query)]: timed out waiting for playback start (loading=\(isLoading) pos=\(position) err=\(error ?? "nil"))")
+                    continue
+                }
+
+                let durDiff = abs(duration - refDuration)
+                let notDoubled = refDuration > 0 && duration < refDuration * 1.4
+                let durOk = refDuration > 0 && durDiff <= 3.0 && notDoubled
+
+                let p0 = livePosition()
+                try? await Task.sleep(for: .seconds(2.0))
+                let p1 = livePosition()
+                let delta = p1 - p0
+                let speedOk = (1.3...2.7).contains(delta)
+
+                seek(to: max(0, duration - 3.0))
+                let advanced = await waitUntil(timeoutSeconds: 7.0) {
+                    self.current?.id == nextSong.id
+                }
+
+                let trackOk = durOk && speedOk && advanced
+                if !trackOk { allPassed = false }
+                reports.append(
+                    String(
+                        format: "%@ [%@]: dur=%.2fs ref=%.2fs delta2s=%.2fs advanced=%@",
+                        trackOk ? "PASS" : "FAIL",
+                        query,
+                        duration,
+                        refDuration,
+                        delta,
+                        advanced ? "yes" : "no(\(current?.id ?? "nil"))"
+                    )
+                )
+            } catch {
+                allPassed = false
+                reports.append("FAIL [\(query)]: \(error.localizedDescription)")
+            }
+        }
+
+        // Verify downloaded .m4a header patching and local playback EOF.
+        do {
+            let pair: (song: Song, next: Song, stream: AudioStream)
+            if let existing = m4aCandidate {
+                pair = existing
+            } else {
+                playbackSource = "YOUTUBE_MUSIC"
+                let res = try await core.search(query: "Coldplay Viva La Vida")
+                guard let song = res.songs.first else {
+                    throw URLError(.cannotFindHost)
+                }
+                let next: Song? = if let second = res.songs.first(where: { $0.id != song.id }) {
+                    second
+                } else {
+                    (try? await core.upNext(song: song))?.first(where: { $0.id != song.id })
+                }
+                guard let next else {
+                    throw URLError(.cannotFindHost)
+                }
+                let stream = try await core.stream(song: song)
+                pair = (song, next, stream)
+            }
+
+            guard let url = URL(string: pair.stream.url) else {
+                throw URLError(.badURL)
+            }
+            let data = try await Library.fetch(url, userAgent: pair.stream.userAgent, cellular: true) { _ in }
+            let tempURL = FileManager.default.temporaryDirectory.appending(path: "lfly-dur-test-\(UUID().uuidString).m4a")
+            let tempSong = Song(
+                id: "lfly_dur_verify_\(UUID().uuidString)",
+                title: pair.song.title,
+                artist: pair.song.artist,
+                album: pair.song.album,
+                durationMs: pair.song.durationMs,
+                coverUrl: pair.song.coverUrl,
+                isVideo: false,
+                raw: pair.song.raw
+            )
+            let libURL = library.file(for: tempSong, ext: "m4a")
+            defer {
+                try? FileManager.default.removeItem(at: tempURL)
+                try? FileManager.default.removeItem(at: libURL)
+            }
+
+            try data.write(to: tempURL, options: .atomic)
+            Mp4DurationHelper.fixFragmentedHeaderIfNeeded(at: tempURL)
+            let sidxDur = Mp4DurationHelper.trueDuration(of: tempURL)
+            let assetDur = try await AVURLAsset(url: tempURL).load(.duration).seconds
+            let expectedDur: Double = if let sidxDur, sidxDur > 0 {
+                sidxDur
+            } else if let ms = pair.stream.durationMs, ms > 0 {
+                Double(ms) / 1000.0
+            } else {
+                Double(pair.song.durationMs) / 1000.0
+            }
+            let assetOk = assetDur.isFinite && expectedDur > 0 && abs(assetDur - expectedDur) <= 2.0
+
+            try FileManager.default.copyItem(at: tempURL, to: libURL)
+            play([tempSong, pair.next], from: 0)
+            let started = await waitUntil(timeoutSeconds: 8.0) {
+                self.current?.id == tempSong.id && self.isPlaying && !self.isLoading && self.position > 0.5
+            }
+            let localDurOk = started && abs(duration - expectedDur) <= 2.0
+            var advanced = false
+            if started {
+                seek(to: max(0, duration - 3.0))
+                advanced = await waitUntil(timeoutSeconds: 7.0) {
+                    self.current?.id == pair.next.id
+                }
+            }
+
+            let downloadOk = assetOk && started && localDurOk && advanced
+            if !downloadOk { allPassed = false }
+            reports.append(
+                String(
+                    format: "%@ [Download .m4a]: asset=%.2fs player=%.2fs expected=%.2fs started=%@ advanced=%@",
+                    downloadOk ? "PASS" : "FAIL",
+                    assetDur,
+                    duration,
+                    expectedDur,
+                    started ? "yes" : "no",
+                    advanced ? "yes" : "no"
+                )
+            )
+        } catch {
+            allPassed = false
+            reports.append("FAIL [Download .m4a]: \(error.localizedDescription)")
+        }
+
+        return (allPassed, reports.joined(separator: "\n"))
     }
 }

@@ -230,10 +230,13 @@ pub fn display_name(port: &str) -> String {
     if rest.trim().is_empty() || rest.contains(client) { client.trim().to_string() } else { format!("{} ({})", client.trim(), rest.trim()) }
 }
 
-/// Port names never taken for a console: ALSA's loopback, PipeWire's own, LFly's.
+/// Port names never taken for a console: ALSA's loopback, PipeWire's own, macOS's IAC Driver, LFly's.
 fn ignored(name: &str) -> bool {
     let n = name.to_lowercase();
-    n.contains("midi through") || n.contains("pipewire") || n.starts_with("lfly")
+    n.contains("midi through")
+        || n.contains("pipewire")
+        || n.starts_with("lfly")
+        || (cfg!(target_os = "macos") && n.contains("iac driver"))
 }
 
 /// The thread: keeps one console open, looking again every [`SCAN`] while none is (or the open

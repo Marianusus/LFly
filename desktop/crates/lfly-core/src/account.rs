@@ -14,7 +14,7 @@ pub struct Saved {
 }
 
 fn path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("lfly").join("account.json"))
+    crate::config_dir().map(|d| d.join("lfly").join("account.json"))
 }
 
 pub fn load() -> Saved {

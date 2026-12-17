@@ -34,6 +34,30 @@ mod libsync;
 #[allow(dead_code)]
 mod spotify_account;
 
+#[allow(dead_code)]
+mod playlist_mix {
+    pub const FILE: &str = "playlist_mixes.json";
+    pub fn path(dir: &std::path::Path) -> std::path::PathBuf {
+        dir.join(FILE)
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn config_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("LFLY_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(dirs::config_dir)
+}
+
+#[allow(dead_code)]
+pub(crate) fn data_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("LFLY_DATA_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(dirs::data_dir)
+}
+
 /// The web player's token, as the iPhone's web view read it from open.spotify.com.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct SpotifyToken {
@@ -204,6 +228,7 @@ pub struct AudioStream {
     pub user_agent: Option<String>,
     pub provider: String,
     pub bitrate: u32,
+    pub duration_ms: Option<i64>,
 }
 
 /// One timed word of a line.
@@ -233,16 +258,40 @@ pub struct LyricsSource {
     pub detail: String,
     /// It times each word.
     pub words: bool,
+    /// It needs the listener's PaxSenix key.
+    pub needs_key: bool,
 }
 
-/// The lyrics sources a listener can pick (those that need a key are left out).
+/// Every lyrics source offered by lfly-yt (including keyed ones).
 #[uniffi::export]
 pub fn lyrics_sources() -> Vec<LyricsSource> {
     lfly_yt::lyrics::SOURCES
         .iter()
-        .filter(|s| !s.needs_key)
-        .map(|s| LyricsSource { id: s.id.into(), label: s.label.into(), detail: s.detail.into(), words: s.words })
+        .map(|s| LyricsSource {
+            id: s.id.into(),
+            label: s.label.into(),
+            detail: s.detail.into(),
+            words: s.words,
+            needs_key: s.needs_key,
+        })
         .collect()
+}
+
+/// A regional chart for Europe in the Charts section.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct EuropeChart {
+    pub code: String,
+    pub name: String,
+    pub flag: String,
+    pub songs: Vec<Song>,
+}
+
+/// Charts for the selected country plus top European countries.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ChartsData {
+    pub songs: Vec<Song>,
+    pub artists: Vec<Item>,
+    pub europe: Vec<EuropeChart>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -315,6 +364,7 @@ fn item(m: &MediaItem) -> Option<Item> {
 #[derive(uniffi::Object)]
 pub struct Core {
     yt: YtMusic,
+    http: reqwest::Client,
     /// The account's LFly Connect secret, while signed in.
     secret: std::sync::Mutex<Option<String>>,
     /// Streams already resolved, by song id, with the time (unix s) they stop being good.
@@ -323,6 +373,20 @@ pub struct Core {
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Duration in milliseconds from `approx_duration_ms`, else from a `dur=<seconds>` URL query param.
+fn stream_duration_ms(approx_duration_ms: Option<u64>, url: &str) -> Option<i64> {
+    if let Some(ms) = approx_duration_ms.filter(|&d| d > 0).and_then(|d| i64::try_from(d).ok()) {
+        return Some(ms);
+    }
+    let query = url.split_once('?')?.1.split('#').next()?;
+    let secs = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("dur="))
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s > 0.0)?;
+    Some((secs * 1000.0).round() as i64)
 }
 
 /// Until when a stream URL can be reused: googlevideo says it (`expire=`, kept a 10 min
@@ -347,7 +411,18 @@ impl Core {
         let yt = YtMusic::new()?;
         // AVPlayer plays AAC (and Monochrome's AAC/FLAC), not Opus in WebM.
         yt.set_preference(AudioPreference::AacFirst);
-        Ok(Arc::new(Self { yt, secret: Default::default(), streams: Default::default() }))
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(12))
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .gzip(true)
+            .build()
+            .map_err(|e| CoreError::Failed { message: e.to_string() })?;
+        Ok(Arc::new(Self { yt, http, secret: Default::default(), streams: Default::default() }))
+    }
+
+    /// Sets the YouTube Music language (`hl`) and region (`gl`) for catalogue requests.
+    pub fn set_locale(&self, hl: String, gl: String) {
+        self.yt.set_locale(&hl, &gl);
     }
 
     pub async fn artist(&self, browse_id: String) -> Result<Artist> {
@@ -470,7 +545,15 @@ impl Core {
             return Ok(s);
         }
         let s = self.yt.resolve_stream(&track(&song)?).await?;
-        let s = AudioStream { url: s.url, mime: s.mime, user_agent: s.user_agent, provider: s.provider, bitrate: s.bitrate };
+        let duration_ms = stream_duration_ms(s.approx_duration_ms, &s.url);
+        let s = AudioStream {
+            url: s.url,
+            mime: s.mime,
+            user_agent: s.user_agent,
+            provider: s.provider,
+            bitrate: s.bitrate,
+            duration_ms,
+        };
         let until = stream_good_until(&s.url);
         let mut cache = self.streams.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() > 200 {
@@ -519,20 +602,108 @@ impl Core {
         cache.get(id).filter(|(_, until)| *until > unix_now()).map(|(s, _)| s.clone())
     }
 
+    /// Applies the listener's lyrics configuration: source order, disabled sources, whether
+    /// word-by-word answers take priority, and optional PaxSenix API key.
+    pub fn set_lyrics_config(
+        &self,
+        order: Vec<String>,
+        disabled: Vec<String>,
+        prefer_words: bool,
+        paxsenix_key: Option<String>,
+    ) {
+        self.yt.set_lyrics_prefs(lfly_yt::lyrics::LyricsPrefs {
+            order,
+            off: disabled,
+            words_first: prefer_words,
+            paxsenix_key: paxsenix_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty()),
+        });
+    }
+
+    /// Typeahead search suggestions for a partial query.
+    pub async fn search_suggestions(&self, query: String) -> Result<Vec<String>> {
+        Ok(self.yt.suggestions(&query).await?)
+    }
+
+    /// Likes or unlikes a song on YouTube Music when signed in (no-op if signed out or non-YT id).
+    pub async fn set_like(&self, song_id: String, liked: bool) -> Result<()> {
+        if self.yt.account().is_none() {
+            return Ok(());
+        }
+        let bare = song_id.trim().strip_prefix("yt_").unwrap_or(song_id.trim());
+        if !lfly_yt::parse::is_valid_video_id(bare) {
+            return Ok(());
+        }
+        self.yt.rate(&song_id, if liked { Some(true) } else { None }).await?;
+        Ok(())
+    }
+
+    /// YouTube Music charts (`FEmusic_charts`) for `country` (ISO-3166 alpha-2, e.g. "IT", "US"),
+    /// plus top European charts.
+    pub async fn charts(&self, country: String) -> Result<ChartsData> {
+        let gl = normalize_country(&country);
+        const EUROPE: &[(&str, &str, &str)] = &[
+            ("IT", "Italia", "🇮🇹"),
+            ("GB", "Regno Unito", "🇬🇧"),
+            ("FR", "Francia", "🇫🇷"),
+            ("DE", "Germania", "🇩🇪"),
+            ("ES", "Spagna", "🇪🇸"),
+            ("RO", "Romania", "🇷🇴"),
+        ];
+
+        let primary_fut = fetch_charts_root(&self.http, &gl);
+        let mut europe_futs = tokio::task::JoinSet::new();
+        for &(code, name, flag) in EUROPE {
+            if code == gl {
+                continue;
+            }
+            let http = self.http.clone();
+            europe_futs.spawn(async move {
+                let res = fetch_charts_root(&http, code).await;
+                (code, name, flag, res)
+            });
+        }
+
+        let primary_root = primary_fut.await?;
+        let (songs, artists) = parse_charts_root(&primary_root);
+
+        let mut europe_map: std::collections::HashMap<&'static str, Vec<Song>> = std::collections::HashMap::new();
+        if EUROPE.iter().any(|(c, _, _)| *c == gl) {
+            europe_map.insert(
+                EUROPE.iter().find(|(c, _, _)| *c == gl).unwrap().0,
+                songs.iter().take(15).cloned().collect(),
+            );
+        }
+        while let Some(joined) = europe_futs.join_next().await {
+            if let Ok((code, _, _, Ok(root))) = joined {
+                let (csongs, _) = parse_charts_root(&root);
+                if !csongs.is_empty() {
+                    europe_map.insert(code, csongs.into_iter().take(15).collect());
+                }
+            }
+        }
+        let europe = EUROPE
+            .iter()
+            .filter_map(|&(code, name, flag)| {
+                europe_map.remove(code).filter(|s| !s.is_empty()).map(|s| EuropeChart {
+                    code: code.to_string(),
+                    name: name.to_string(),
+                    flag: flag.to_string(),
+                    songs: s,
+                })
+            })
+            .collect();
+
+        Ok(ChartsData { songs, artists, europe })
+    }
+
     /// The song's lyrics; [source] (an id of [lyrics_sources]) asks that source only, none the
-    /// usual race between them all.
+    /// usual race between them all. Uses lock-free per-call dispatch so concurrent calls never race.
     pub async fn lyrics(&self, song: Song, source: Option<String>) -> Result<Option<SongLyrics>> {
-        let usual = self.yt.lyrics_prefs();
-        if let Some(only) = &source {
-            let mut p = usual.clone();
-            p.off = lfly_yt::lyrics::SOURCES.iter().map(|s| s.id.to_string()).filter(|id| id != only).collect();
-            p.order = vec![only.clone()];
-            self.yt.set_lyrics_prefs(p);
-        }
-        let found = self.yt.lyrics(&track(&song)?).await;
-        if source.is_some() {
-            self.yt.set_lyrics_prefs(usual);
-        }
+        let t = track(&song)?;
+        let found = match source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(only) => self.yt.lyrics_from_source(&t, only).await,
+            None => self.yt.lyrics(&t).await,
+        };
         let Some(l) = found? else { return Ok(None) };
         Ok(Some(SongLyrics {
             lines: l
@@ -553,5 +724,213 @@ impl Core {
             plain: l.plain_lyrics.clone(),
             source: l.source.clone(),
         }))
+    }
+}
+
+fn normalize_country(country: &str) -> String {
+    let clean: String = country.trim().chars().filter(|c| c.is_ascii_alphabetic()).take(2).collect();
+    if clean.len() == 2 {
+        clean.to_ascii_uppercase()
+    } else {
+        "IT".to_string()
+    }
+}
+
+async fn fetch_charts_root(http: &reqwest::Client, gl: &str) -> Result<serde_json::Value> {
+    let body = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20240722.01.00",
+                "hl": "en",
+                "gl": gl
+            }
+        },
+        "browseId": "FEmusic_charts"
+    });
+    let resp = http
+        .post("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")
+        .header("Content-Type", "application/json")
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| CoreError::Failed { message: e.to_string() })?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(CoreError::Failed { message: format!("FEmusic_charts HTTP {status}") });
+    }
+    resp.json::<serde_json::Value>()
+        .await
+        .map_err(|e| CoreError::Failed { message: e.to_string() })
+}
+
+fn parse_charts_root(root: &serde_json::Value) -> (Vec<Song>, Vec<Item>) {
+    let page = lfly_yt::parse::home_page(root);
+    let mut songs = Vec::new();
+    let mut seen_songs = std::collections::HashSet::new();
+    let mut artists = Vec::new();
+    let mut seen_artists = std::collections::HashSet::new();
+
+    for shelf in page.shelves {
+        for media in shelf.items {
+            match media {
+                MediaItem::Song(t) => {
+                    if seen_songs.insert(t.id.clone()) {
+                        songs.push(song(&t));
+                    }
+                }
+                MediaItem::Artist(_) => {
+                    if let Some(it) = item(&media) {
+                        if seen_artists.insert(it.id.clone()) {
+                            artists.push(it);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if songs.is_empty() {
+        for t in lfly_yt::parse::search_tracks(root) {
+            if seen_songs.insert(t.id.clone()) {
+                songs.push(song(&t));
+            }
+        }
+    }
+    if artists.is_empty() {
+        for a in lfly_yt::parse::search_artists(root, 20) {
+            if let Some(it) = item(&MediaItem::Artist(a)) {
+                if seen_artists.insert(it.id.clone()) {
+                    artists.push(it);
+                }
+            }
+        }
+    }
+
+    songs.truncate(30);
+    artists.truncate(20);
+    (songs, artists)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lyrics_sources_exposes_all_sources_with_needs_key() {
+        let sources = lyrics_sources();
+        assert_eq!(sources.len(), lfly_yt::lyrics::SOURCES.len());
+        assert!(sources.iter().any(|s| s.needs_key && s.id == "PAXSENIX_SPOTIFY"));
+        assert!(sources.iter().any(|s| s.needs_key && s.id == "PAXSENIX_MUSIXMATCH"));
+        assert!(sources.iter().any(|s| !s.needs_key && s.id == "LRCLIB"));
+    }
+
+    #[test]
+    fn set_lyrics_config_updates_yt_prefs() {
+        let core = Core::new().unwrap();
+        core.set_lyrics_config(
+            vec!["LRCLIB".into(), "GENIUS".into()],
+            vec!["KUGOU".into()],
+            true,
+            Some("  secret-key  ".into()),
+        );
+        let prefs = core.yt.lyrics_prefs();
+        assert_eq!(prefs.order, vec!["LRCLIB", "GENIUS"]);
+        assert_eq!(prefs.off, vec!["KUGOU"]);
+        assert!(prefs.words_first);
+        assert_eq!(prefs.paxsenix_key.as_deref(), Some("secret-key"));
+    }
+
+    #[test]
+    fn normalize_country_handles_valid_and_invalid() {
+        assert_eq!(normalize_country("it"), "IT");
+        assert_eq!(normalize_country(" gb "), "GB");
+        assert_eq!(normalize_country(""), "IT");
+        assert_eq!(normalize_country("1"), "IT");
+    }
+
+    #[test]
+    fn parse_charts_root_extracts_songs_and_artists() {
+        let mock = serde_json::json!({
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "musicCarouselShelfRenderer": {
+                                            "header": {
+                                                "musicCarouselShelfBasicHeaderRenderer": {
+                                                    "title": { "runs": [{ "text": "Top songs" }] }
+                                                }
+                                            },
+                                            "contents": [{
+                                                "musicResponsiveListItemRenderer": {
+                                                    "flexColumns": [
+                                                        {
+                                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                                                "text": {
+                                                                    "runs": [{
+                                                                        "text": "Test Track",
+                                                                        "navigationEndpoint": {
+                                                                            "watchEndpoint": { "videoId": "dQw4w9WgXcQ" }
+                                                                        }
+                                                                    }]
+                                                                }
+                                                            }
+                                                        },
+                                                        {
+                                                            "musicResponsiveListItemFlexColumnRenderer": {
+                                                                "text": { "runs": [{ "text": "Test Artist" }] }
+                                                            }
+                                                        }
+                                                    ]
+                                                }
+                                            }]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let (songs, artists) = parse_charts_root(&mock);
+        assert_eq!(songs.len(), 1);
+        assert_eq!(songs[0].id, "yt_dQw4w9WgXcQ");
+        assert_eq!(songs[0].title, "Test Track");
+        assert!(artists.is_empty());
+    }
+
+    #[test]
+    fn stream_duration_ms_uses_approx_or_dur_query_param() {
+        assert_eq!(
+            stream_duration_ms(Some(248_000), "https://rr1.googlevideo.com/videoplayback?dur=120.5"),
+            Some(248_000)
+        );
+        assert_eq!(
+            stream_duration_ms(None, "https://rr1.googlevideo.com/videoplayback?expire=1700000000&dur=248.661&itag=140"),
+            Some(248_661)
+        );
+        assert_eq!(
+            stream_duration_ms(Some(0), "https://example.com/audio?xdur=99&dur=12.5#t=1"),
+            Some(12_500)
+        );
+        assert_eq!(stream_duration_ms(None, "https://example.com/audio?dur=0"), None);
+        assert_eq!(stream_duration_ms(None, "https://example.com/audio.mp4"), None);
+    }
+
+    #[test]
+    fn core_set_locale_updates_yt_client() {
+        let core = Core::new().unwrap();
+        assert_eq!(core.yt.locale(), ("en".to_string(), "US".to_string()));
+        core.set_locale("it".into(), "IT".into());
+        assert_eq!(core.yt.locale(), ("it".to_string(), "IT".to_string()));
     }
 }

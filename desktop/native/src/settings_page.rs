@@ -164,7 +164,7 @@ fn dir_size(dir: &std::path::Path) -> u64 {
 
 /// This window's audio cache (its own, beside the Tauri app's).
 fn cache_dir() -> Option<std::path::PathBuf> {
-    Some(dirs::cache_dir()?.join("lfly").join("audio-native"))
+    Some(lfly_core::cache_dir()?.join("lfly").join("audio-native"))
 }
 
 impl SettingsPage {
@@ -765,14 +765,16 @@ impl SettingsPage {
         ];
         let lang = crate::i18n::lang();
         let options: Vec<(crate::i18n::Lang, &str)> = crate::i18n::Lang::ALL.iter().map(|l| (*l, l.name())).collect();
+        let core = self.core.clone();
         vec![
             group(tr("Lingua"), None, i)
                 .child(list(
                     vec![row()
                         .child(label(tr("Lingua dell'app"), Some(tr("Testi, messaggi e le frasi del DJ.").into()), i))
-                        .child(seg("lang", &lang, &options, i, |l, cx| {
+                        .child(seg("lang", &lang, &options, i, move |l, cx| {
                             crate::i18n::set_lang(l);
                             crate::i18n::save(l);
+                            crate::core::apply_yt_locale(&core.yt);
                             crate::app_menu::set_menus(cx);
                             // Every view draws again, cached or not, in the new language.
                             cx.refresh_windows();

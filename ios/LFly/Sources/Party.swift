@@ -208,6 +208,7 @@ final class PartyManager {
     private(set) var allowQueueAdd = true
     private(set) var syncReady = false
     private(set) var busy = false
+    var pendingOpenFromURL = false
     var error: String?
     var nudgeMs: Int64 = Int64(UserDefaults.standard.integer(forKey: "partyNudge")) {
         didSet { UserDefaults.standard.set(Int(nudgeMs), forKey: "partyNudge") }

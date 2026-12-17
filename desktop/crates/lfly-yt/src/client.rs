@@ -150,6 +150,8 @@ struct Inner {
     source: Mutex<crate::stream::PlaybackSource>,
     /// Until when (ms) Monochrome is left alone after nothing answered.
     monochrome_paused_until: std::sync::atomic::AtomicU64,
+    /// InnerTube language (`hl`) and region (`gl`) for WEB_REMIX requests.
+    locale: Mutex<(String, String)>,
 }
 
 /// YouTube Music client. Cheap to clone: clones share the HTTP pool, the
@@ -288,6 +290,7 @@ impl YtMusic {
                 lyrics: lyrics::State::default(),
                 source: Mutex::new(crate::stream::PlaybackSource::Auto),
                 monochrome_paused_until: std::sync::atomic::AtomicU64::new(0),
+                locale: Mutex::new(("en".into(), "US".into())),
             }),
         })
     }
@@ -330,6 +333,21 @@ impl YtMusic {
         *self.inner.preference.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Sets the InnerTube language (`hl`) and region (`gl`) for WEB_REMIX requests.
+    pub fn set_locale(&self, hl: &str, gl: &str) {
+        let hl = hl.trim();
+        let gl = gl.trim();
+        if hl.is_empty() || gl.is_empty() {
+            return;
+        }
+        *self.inner.locale.lock().unwrap_or_else(|e| e.into_inner()) = (hl.to_string(), gl.to_string());
+    }
+
+    /// Current InnerTube `(hl, gl)` locale for WEB_REMIX requests.
+    pub fn locale(&self) -> (String, String) {
+        self.inner.locale.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// POST to a WEB_REMIX endpoint (`search`, `browse`, `next`, ...), signed when an account is set.
     async fn post_web(&self, endpoint: &str, body: Value) -> Result<Value> {
         let account = self.account();
@@ -339,7 +357,8 @@ impl YtMusic {
     async fn post_web_as(&self, endpoint: &str, mut body: Value, account: Option<&crate::Account>) -> Result<Value> {
         let signed = account.and_then(|a| a.sapisid().map(|s| (a, s)));
         let visitor = signed.as_ref().and_then(|(a, _)| a.visitor_data.clone()).or_else(|| self.web_visitor());
-        let mut client = json!({"clientName": "WEB_REMIX", "clientVersion": WEB_REMIX_VERSION, "hl": "en", "gl": "US"});
+        let (hl, gl) = self.locale();
+        let mut client = json!({"clientName": "WEB_REMIX", "clientVersion": WEB_REMIX_VERSION, "hl": hl, "gl": gl});
         if let Some(v) = &visitor {
             client["visitorData"] = json!(v);
         }
@@ -1392,6 +1411,16 @@ mod tests {
     fn video_ids_are_checked() {
         assert_eq!(video_id_of("yt_5NV6Rdv1a3I").as_deref(), Some("5NV6Rdv1a3I"));
         assert_eq!(video_id_of("spotify_1234"), None);
+    }
+
+    #[test]
+    fn locale_defaults_and_updates() {
+        let yt = YtMusic::new().unwrap();
+        assert_eq!(yt.locale(), ("en".to_string(), "US".to_string()));
+        yt.set_locale("it", "IT");
+        assert_eq!(yt.locale(), ("it".to_string(), "IT".to_string()));
+        yt.set_locale("", "RO");
+        assert_eq!(yt.locale(), ("it".to_string(), "IT".to_string()));
     }
 
     #[test]

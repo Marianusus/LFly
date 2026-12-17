@@ -91,24 +91,43 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
     Ordering::Equal
 }
 
+fn find_asset(assets: &[Value], pred: fn(&str) -> bool, kind: InstallKind) -> Option<(String, String, u64, InstallKind)> {
+    assets.iter().find_map(|a| {
+        let name = a.get("name")?.as_str()?;
+        if !pred(name) {
+            return None;
+        }
+        let url = a.get("browser_download_url")?.as_str()?.to_string();
+        let size = a.get("size").and_then(Value::as_u64).unwrap_or(0);
+        Some((url, name.to_string(), size, kind))
+    })
+}
+
+fn select_mac_dmg(assets: &[Value], prefer_arm64: bool) -> Option<(String, String, u64, InstallKind)> {
+    if prefer_arm64 {
+        if let Some(arm) = find_asset(
+            assets,
+            |n| {
+                n.ends_with(".dmg") && {
+                    let lower = n.to_ascii_lowercase();
+                    lower.contains("arm64") || lower.contains("aarch64")
+                }
+            },
+            InstallKind::MacDmg,
+        ) {
+            return Some(arm);
+        }
+    }
+    find_asset(assets, |n| n.ends_with(".dmg"), InstallKind::MacDmg)
+}
+
 fn select_asset(assets: &[Value], platform: Platform) -> Option<(String, String, u64, InstallKind)> {
-    let find = |pred: fn(&str) -> bool, kind: InstallKind| -> Option<(String, String, u64, InstallKind)> {
-        assets.iter().find_map(|a| {
-            let name = a.get("name")?.as_str()?;
-            if !pred(name) {
-                return None;
-            }
-            let url = a.get("browser_download_url")?.as_str()?.to_string();
-            let size = a.get("size").and_then(Value::as_u64).unwrap_or(0);
-            Some((url, name.to_string(), size, kind))
-        })
-    };
     match platform {
-        Platform::Windows => find(|n| n.ends_with("-setup.exe") || n.ends_with(".exe"), InstallKind::WindowsSetup),
-        Platform::Linux { appimage: true } => find(|n| n.ends_with(".AppImage"), InstallKind::LinuxAppImage),
-        Platform::Linux { appimage: false } => find(|n| n == "lfly" || n.ends_with("-linux-x64"), InstallKind::LinuxBinary)
-            .or_else(|| find(|n| n.ends_with(".AppImage"), InstallKind::LinuxAppImage)),
-        Platform::MacOs => find(|n| n.ends_with(".dmg"), InstallKind::MacDmg),
+        Platform::Windows => find_asset(assets, |n| n.ends_with("-setup.exe") || n.ends_with(".exe"), InstallKind::WindowsSetup),
+        Platform::Linux { appimage: true } => find_asset(assets, |n| n.ends_with(".AppImage"), InstallKind::LinuxAppImage),
+        Platform::Linux { appimage: false } => find_asset(assets, |n| n == "lfly" || n.ends_with("-linux-x64"), InstallKind::LinuxBinary)
+            .or_else(|| find_asset(assets, |n| n.ends_with(".AppImage"), InstallKind::LinuxAppImage)),
+        Platform::MacOs => select_mac_dmg(assets, cfg!(all(target_os = "macos", target_arch = "aarch64"))),
     }
 }
 
@@ -172,7 +191,7 @@ pub async fn check(current: &str) -> Result<Option<AppUpdate>, String> {
 }
 
 fn updates_dir() -> Result<PathBuf, String> {
-    let base = dirs::cache_dir().or_else(dirs::data_dir).ok_or("No cache directory")?;
+    let base = crate::cache_dir().or_else(crate::data_dir).ok_or("No cache directory")?;
     let dir = base.join("lfly").join("updates");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
@@ -353,5 +372,19 @@ mod tests {
         assert_eq!(mac.asset_url, "https://x/mac.dmg");
 
         assert!(pick_update(&releases, "0.3.0", Platform::Windows).is_none());
+    }
+
+    #[test]
+    fn mac_dmg_prefers_arm64_when_requested() {
+        let assets = vec![
+            json!({ "name": "LFly-0.3.0-macos-x86_64.dmg", "browser_download_url": "https://x/intel.dmg", "size": 7000 }),
+            json!({ "name": "LFly-0.3.0-macos-arm64.dmg", "browser_download_url": "https://x/arm.dmg", "size": 7100 }),
+        ];
+        let arm = select_mac_dmg(&assets, true).unwrap();
+        assert_eq!(arm.1, "LFly-0.3.0-macos-arm64.dmg");
+        let fallback = select_mac_dmg(&assets[..1], true).unwrap();
+        assert_eq!(fallback.1, "LFly-0.3.0-macos-x86_64.dmg");
+        let first = select_mac_dmg(&assets, false).unwrap();
+        assert_eq!(first.1, "LFly-0.3.0-macos-x86_64.dmg");
     }
 }

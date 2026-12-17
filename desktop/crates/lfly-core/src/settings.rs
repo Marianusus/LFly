@@ -112,7 +112,7 @@ pub fn autostart() -> bool {
 
 #[cfg(target_os = "linux")]
 fn autostart_file() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("autostart").join("lfly.desktop"))
+    Some(crate::config_dir()?.join("autostart").join("lfly.desktop"))
 }
 
 #[cfg(target_os = "macos")]
@@ -123,7 +123,23 @@ fn autostart_file() -> Option<PathBuf> {
 #[cfg(target_os = "windows")]
 fn autostart_file() -> Option<PathBuf> {
     // A shortcut-free way: a tiny .cmd in the user's Startup folder.
-    Some(dirs::data_dir()?.join("Microsoft/Windows/Start Menu/Programs/Startup/LFly.cmd"))
+    Some(crate::data_dir()?.join("Microsoft/Windows/Start Menu/Programs/Startup/LFly.cmd"))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Starts LFly with the session (or stops it); returns whether it now does.
@@ -141,9 +157,12 @@ pub fn set_autostart(on: bool) -> Result<bool, String> {
     #[cfg(target_os = "linux")]
     let body = format!("[Desktop Entry]\nType=Application\nName=LFly\nExec=\"{exe}\"\nIcon=lfly-desktop\nX-GNOME-Autostart-enabled=true\nComment=LFly music player\n");
     #[cfg(target_os = "macos")]
-    let body = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>org.sonora.lfly</string><key>ProgramArguments</key><array><string>{exe}</string></array><key>RunAtLoad</key><true/></dict></plist>\n"
-    );
+    let body = {
+        let exe = xml_escape(&exe);
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>org.sonora.lfly</string><key>ProgramArguments</key><array><string>{exe}</string></array><key>RunAtLoad</key><true/></dict></plist>\n"
+        )
+    };
     #[cfg(target_os = "windows")]
     let body = format!("@start \"\" \"{exe}\"\r\n");
     std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
@@ -165,5 +184,10 @@ mod tests {
         assert_eq!(a.eq.bass_boost, 300);
         let back = serde_json::to_value(&a).unwrap();
         assert_eq!(back["eq"]["bandsDb"][4], -2.0);
+    }
+
+    #[test]
+    fn xml_escapes_plist_paths() {
+        assert_eq!(xml_escape("/Applications/A & B <1> \"2\" '3'/LFly"), "/Applications/A &amp; B &lt;1&gt; &quot;2&quot; &apos;3&apos;/LFly");
     }
 }

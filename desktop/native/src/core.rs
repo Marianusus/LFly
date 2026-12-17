@@ -115,10 +115,21 @@ pub fn track_of(r: &TrackRef) -> Option<Track> {
     serde_json::from_value(serde_json::to_value(r).ok()?).ok()
 }
 
+/// Maps the app's active UI language to YouTube Music's `(hl, gl)` locale.
+pub fn apply_yt_locale(yt: &YtMusic) {
+    let (hl, gl) = match lfly_core::lang::get() {
+        Some("en") => ("en", "US"),
+        Some("ro") => ("ro", "RO"),
+        _ => ("it", "IT"),
+    };
+    yt.set_locale(hl, gl);
+}
+
 impl Core {
     pub fn new() -> anyhow::Result<(Arc<Self>, mpsc::UnboundedReceiver<PlayerUpdate>)> {
         let yt = YtMusic::with_config(YtMusicConfig { preference: AudioPreference::AacFirst, ..Default::default() })
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        apply_yt_locale(&yt);
         // The YouTube Music account the Tauri app signed in (personal Home, playlists, likes).
         // Not in test runs: what they play must not land in the listener's YouTube history
         // (LFLY_ACCOUNT_TEST=1 lends it to a run that plays nothing).
@@ -127,7 +138,7 @@ impl Core {
             yt.set_account(lfly_core::account::load().account);
         }
         // Its own cache while the Tauri app lives next to it: two engines must not share one.
-        let cache = dirs::cache_dir().ok_or_else(|| anyhow::anyhow!("no cache dir"))?.join("lfly").join("audio-native");
+        let cache = lfly_core::cache_dir().ok_or_else(|| anyhow::anyhow!("no cache dir"))?.join("lfly").join("audio-native");
         // Settings → Riproduzione: the format and "play on", as saved (by either window).
         lfly_core::settings::load(&yt);
         let (tx, rx) = mpsc::unbounded_channel();

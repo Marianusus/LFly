@@ -407,24 +407,29 @@ impl Render for RightPanel {
         let maximized = window.is_maximized();
         let top = div()
             .flex_none()
+            .when(!crate::SYSTEM_WINDOW_BUTTONS, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .pt(px(10.))
+                        .px(px(12.))
+                        .child(crate::window_drag(div().id("rp-drag-top").flex_1().h(px(28.))))
+                        .child(crate::window_controls("rp", maximized, s.text, s.text2)),
+                )
+            })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .pt(px(10.))
-                    .px(px(12.))
-                    .child(crate::window_drag(div().id("rp-drag-top").flex_1().h(px(28.))))
-                    .when(!crate::SYSTEM_WINDOW_BUTTONS, |d| d.child(crate::window_controls("rp", maximized, s.text, s.text2))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .pt(px(12.))
-                    .px(px(12.))
-                    .pb(px(8.))
+                crate::window_drag(
+                    div()
+                        .id("rp-drag-tabs")
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .pt(px(12.))
+                        .px(px(12.))
+                        .pb(px(8.)),
+                )
                     .child(
                         div()
                             .relative()

@@ -29,6 +29,7 @@ pub struct Artist {
     model: Entity<PlayerModel>,
     id: String,
     name: String,
+    lang: Option<crate::i18n::Lang>,
     page: Option<Result<ArtistPage, String>>,
     banner: Option<Arc<Image>>,
     all: bool,
@@ -51,11 +52,11 @@ impl Artist {
             cx.observe(&look, |_, _, cx| cx.notify()),
             cx.subscribe(&model, |_, _, _: &crate::player_model::PlayerEvent, cx| cx.notify()),
         ];
-        Self { core, covers, look, nav, library, model, id: String::new(), name: String::new(), page: None, banner: None, all: false, about: false, width: 1100., page_width: 800., height: 720., _subs: subs }
+        Self { core, covers, look, nav, library, model, id: String::new(), name: String::new(), lang: None, page: None, banner: None, all: false, about: false, width: 1100., page_width: 800., height: 720., _subs: subs }
     }
 
     pub fn show(&mut self, id: String, name: String, cx: &mut Context<Self>) {
-        if self.id == id {
+        if self.id == id && self.lang == Some(crate::i18n::lang()) {
             return;
         }
         self.load(id, name, cx);
@@ -65,6 +66,7 @@ impl Artist {
         self.about = false;
         self.id = id.clone();
         self.name = name;
+        self.lang = Some(crate::i18n::lang());
         self.page = None;
         self.banner = None;
         self.all = false;

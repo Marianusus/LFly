@@ -82,7 +82,7 @@ impl Default for Automix {
         Automix {
             on: false,
             style: MixStyle::Auto,
-            dir: dirs::data_dir().map(|d| d.join("lfly").join("automix")),
+            dir: crate::data_dir().map(|d| d.join("lfly").join("automix")),
             results: HashMap::new(),
             busy: HashSet::new(),
             readers: Vec::new(),

@@ -285,7 +285,7 @@ impl Lfly {
         let spotify = cx.new(|cx| crate::spotify_import::SpotifyImport::new(core.clone(), look.clone(), library.clone(), nav.clone(), window, cx));
         library_page.update(cx, |l, cx| l.set_spotify(spotify, cx));
         let settings = cx.new(|cx| crate::settings_page::SettingsPage::new(core.clone(), look.clone(), library.clone(), lyrics_data.clone(), model.clone(), covers.clone(), cx));
-        crate::app_menu::install(nav.clone(), model.clone(), ui.clone(), settings.clone(), cx);
+        crate::app_menu::install(nav.clone(), model.clone(), ui.clone(), settings.clone(), window.window_handle().window_id(), cx);
         let lyrics_page = cx.new(|cx| LyricsPage::new(core.clone(), model.clone(), covers.clone(), look.clone(), nav.clone(), lyrics_pg, cx));
         let console = cx.new(|cx| crate::console::Console::new(core.clone(), model.clone(), covers.clone(), library.clone(), lyrics_data.clone(), window, cx));
         let right_panel = cx.new(|cx| RightPanel::new(ui.clone(), model.clone(), covers.clone(), look.clone(), core.clone(), lyrics_side, cx));
@@ -419,7 +419,10 @@ impl Lfly {
         cx.intercept_keystrokes(move |e, window, cx| {
             let k = &e.keystroke;
             let m = k.modifiers;
-            let ctrl = m.control || m.platform;
+            #[cfg(target_os = "macos")]
+            let primary = m.platform && !m.control && !m.alt;
+            #[cfg(not(target_os = "macos"))]
+            let primary = m.control && !m.platform && !m.alt;
             let key = k.key.as_str();
             let stop = |cx: &mut App| cx.stop_propagation();
             if key == "escape" {
@@ -433,45 +436,49 @@ impl Lfly {
                 }
                 return;
             }
+            let nav_back = (!m.control && !m.platform && m.alt && !m.shift && key == "left")
+                || (cfg!(target_os = "macos") && primary && !m.shift && key == "[");
+            let nav_fwd = (!m.control && !m.platform && m.alt && !m.shift && key == "right")
+                || (cfg!(target_os = "macos") && primary && !m.shift && key == "]");
             // Under Modalità Ambient the keys that move between pages do nothing (the window
             // shows none of them; a hidden search field would take the typing).
-            if crate::standby::view(cx).is_some() && ((ctrl && matches!(key, "k" | "l" | "f")) || (m.alt && matches!(key, "left" | "right"))) {
+            if crate::standby::view(cx).is_some() && ((primary && !m.shift && matches!(key, "k" | "l" | "f")) || nav_back || nav_fwd) {
                 return stop(cx);
             }
-            if ctrl && matches!(key, "k" | "l" | "f") {
+            if primary && !m.shift && matches!(key, "k" | "l" | "f") {
                 esc_nav.update(cx, |n, cx| n.go(Route::Search, cx));
                 let h = keys_search.read(cx).field_focus(cx);
                 h.focus(window, cx);
                 return stop(cx);
             }
-            if m.alt && key == "left" {
+            if crate::ui::typing(window, cx) {
+                return;
+            }
+            if nav_back {
                 esc_nav.update(cx, |n, cx| n.go_back(cx));
                 return stop(cx);
             }
-            if m.alt && key == "right" {
+            if nav_fwd {
                 esc_nav.update(cx, |n, cx| n.go_forward(cx));
                 return stop(cx);
-            }
-            if crate::ui::typing(window, cx) {
-                return;
             }
             let pm = keys_model.read(cx);
             let has = pm.current().is_some();
             match key {
-                "space" if has && !ctrl && !m.shift && !m.alt => pm.command(protocol::CMD_TOGGLE, 0),
-                "right" if ctrl => pm.command(protocol::CMD_NEXT, 0),
-                "left" if ctrl => pm.command(protocol::CMD_PREVIOUS, 0),
-                "right" if m.shift => pm.command(protocol::CMD_SEEK, pm.live_position() as i64 + 10_000),
-                "left" if m.shift => pm.command(protocol::CMD_SEEK, (pm.live_position() as i64 - 10_000).max(0)),
+                "space" if has && !m.control && !m.platform && !m.shift && !m.alt => pm.command(protocol::CMD_TOGGLE, 0),
+                "right" if primary => pm.command(protocol::CMD_NEXT, 0),
+                "left" if primary => pm.command(protocol::CMD_PREVIOUS, 0),
+                "right" if m.shift && !m.control && !m.platform && !m.alt => pm.command(protocol::CMD_SEEK, pm.live_position() as i64 + 10_000),
+                "left" if m.shift && !m.control && !m.platform && !m.alt => pm.command(protocol::CMD_SEEK, (pm.live_position() as i64 - 10_000).max(0)),
                 // As in Spotify: the volume, shuffle and repeat from the keyboard.
-                "up" if ctrl => pm.command(protocol::CMD_VOLUME_STEP, 1),
-                "down" if ctrl => pm.command(protocol::CMD_VOLUME_STEP, -1),
-                "s" if ctrl && !m.shift && has => {
+                "up" if primary => pm.command(protocol::CMD_VOLUME_STEP, 1),
+                "down" if primary => pm.command(protocol::CMD_VOLUME_STEP, -1),
+                "s" if primary && !m.shift && has => {
                     let on = !pm.state.as_ref().is_some_and(|s| s.shuffle);
                     pm.command(protocol::CMD_SHUFFLE, i64::from(on));
                     crate::toast::Toasts::say(if on { crate::i18n::tr("Riproduzione casuale attiva") } else { crate::i18n::tr("Riproduzione casuale disattivata") }, cx);
                 }
-                "r" if ctrl && !m.shift && has => {
+                "r" if primary && !m.shift && has => {
                     // PlayerBar's cycle: off → all → one → off.
                     let (next, say) = match pm.state.as_ref().map_or("off", |s| s.repeat.as_str()) {
                         "off" => (protocol::REPEAT_ALL, crate::i18n::t("Ripeti tutto")),
@@ -881,7 +888,7 @@ impl Lfly {
             .right_0()
             .h(px(crate::console::STRIP_H))
             .px(px(12.))
-            .pl(px(if SYSTEM_WINDOW_BUTTONS { 84. } else { 12. }))
+            .pl(px(if SYSTEM_WINDOW_BUTTONS && !window.is_fullscreen() { 84. } else { 12. }))
             .flex()
             .items_center()
             .gap(px(10.))

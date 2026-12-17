@@ -43,7 +43,7 @@ const EVERY: Duration = Duration::from_secs(180);
 // --- files on this computer --------------------------------------------------------------------
 
 fn config_dir() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("lfly"))
+    Some(crate::config_dir()?.join("lfly"))
 }
 
 #[derive(Clone, Deserialize)]

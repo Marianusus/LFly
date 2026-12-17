@@ -202,6 +202,9 @@ impl GlassMetal {
     ) -> Result<()> {
         // The copy must match the target exactly (a blit copies whole textures).
         let (width, height) = (target.width(), target.height());
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
         let sigma = glass.iter().map(|g| g.blur.0).fold(0.0f32, f32::max);
         let factor = if sigma >= 16.0 { 4 } else if sigma >= 6.0 { 2 } else { 1 };
         self.ensure_targets(device, width, height, factor)?;

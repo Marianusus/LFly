@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 fn dir() -> Result<PathBuf, String> {
-    let dir = dirs::config_dir().ok_or("Nessuna cartella di configurazione")?.join("lfly").join("state");
+    let dir = crate::config_dir().ok_or("Nessuna cartella di configurazione")?.join("lfly").join("state");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }

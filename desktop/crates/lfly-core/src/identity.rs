@@ -108,7 +108,7 @@ pub fn remember_host(id: &str, secret: &str) {
 }
 
 fn file() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("lfly").join("connect.json"))
+    Some(crate::config_dir()?.join("lfly").join("connect.json"))
 }
 
 /// This computer as the other devices see it. The id is made once and kept.

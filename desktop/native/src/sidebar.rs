@@ -371,8 +371,7 @@ impl Render for Sidebar {
                             .id("sb-lights")
                             .flex_none()
                             .h(px(26.))
-                            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-                            .on_click(|e, window, _| if e.click_count() == 2 { window.zoom_window() }),
+                            .on_mouse_down(MouseButton::Left, |e, window, _| crate::handle_drag_mouse_down(e, window)),
                     ))
                     .child({
                         // The brand: the mark, the word, the toggle (under the mark when folded,

@@ -360,7 +360,7 @@ impl Render for NowPlaying {
             .pt(px(18.))
             .px(px(24.))
             // Clear of the traffic lights (three 14 px lights over 52 px, then a gap).
-            .when(crate::SYSTEM_WINDOW_BUTTONS, |d| d.pl(px(crate::MAC_TRAFFIC_LIGHTS.0 + 64.)))
+            .when(crate::SYSTEM_WINDOW_BUTTONS && !window.is_fullscreen(), |d| d.pl(px(crate::MAC_TRAFFIC_LIGHTS.0 + 64.)))
             .when(!cfg!(target_os = "windows"), |d| {
                 d.on_mouse_down(MouseButton::Left, |e, window, _| crate::handle_drag_mouse_down(e, window))
             })

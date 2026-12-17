@@ -37,9 +37,12 @@ box, so `blur()` after it fades toward the edges and the sharp backdrop shows th
 Windows Tauri build looks, 0 = a clean blur). Checked against `chrome-headless-shell` 157
 rendering the Tauri CSS over the same backdrop: mean difference 0.7/255.
 
-macOS: the Metal renderer lives in `gpui-pre-apple` (vendored). Its batch loop gets an empty
-`PrimitiveBatch::Glass` arm, so it builds; there is no Metal glass pass yet, and LFly paints solid
-surfaces on macOS (`src/look.rs` `GLASS_RENDERER`). Porting `glass.wgsl` to Metal is the next step.
+- `gpui-pre-apple` (macOS): `src/glass_metal.rs` + `src/glass.metal`, a port of the wgpu/DirectX
+  glass pass. `src/metal_renderer.rs` configures `CAMetalLayer` with `setFramebufferOnly(false)` in
+  all builds so `glass_metal.rs` can blit from `drawable.texture()`, builds `GlassMetal` lazily on
+  first use, ends the active render pass at `PrimitiveBatch::Glass` to capture, blur and draw the
+  glass, and resumes the render pass afterwards. If `GlassMetal` fails to build or draw, the error
+  is logged once and glass is skipped (`src/look.rs` `GLASS_RENDERER` is `true`).
 
 ## Images that fill their box
 

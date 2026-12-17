@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
+#[cfg(target_os = "macos")]
+use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
 use tao::window::{Window, WindowBuilder};
 use wry::{WebView, WebViewBuilder};
 
@@ -133,7 +135,10 @@ fn say(line: &str) -> ! {
     std::process::exit(0);
 }
 
-fn build(builder: WebViewBuilder, window: &Window) -> wry::Result<WebView> {
+fn build(mut builder: WebViewBuilder, window: &Window) -> wry::Result<WebView> {
+    if std::env::var_os("LFLY_MUTE").is_some() {
+        builder = builder.with_initialization_script(NO_WEBAUDIO_SCRIPT);
+    }
     #[cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd"))]
     {
         use tao::platform::unix::WindowExtUnix;
@@ -156,18 +161,28 @@ fn build(builder: WebViewBuilder, window: &Window) -> wry::Result<WebView> {
     }
 }
 
+fn interactive_event_loop() -> EventLoop<Found> {
+    #[allow(unused_mut)]
+    let mut event_loop = EventLoopBuilder::<Found>::with_user_event().build();
+    #[cfg(target_os = "macos")]
+    event_loop.set_activate_ignoring_other_apps(true);
+    event_loop
+}
+
 fn login() {
-    let event_loop = EventLoopBuilder::<Found>::with_user_event().build();
+    let event_loop = interactive_event_loop();
     let window = WindowBuilder::new()
         .with_title("Spotify · LFly")
         .with_inner_size(LogicalSize::new(480.0, 720.0))
         .build(&event_loop)
         .expect("window");
     let webview = build(WebViewBuilder::new().with_incognito(true).with_url(LOGIN_URL), &window).expect("webview");
+    window.set_focus();
     let started = Instant::now();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(700));
         match event {
+            Event::NewEvents(StartCause::Init) => window.set_focus(),
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
                 let cookie = webview
                     .cookies_for_url(PLAYER_URL)
@@ -187,7 +202,7 @@ fn login() {
 }
 
 fn ytmusic_login() {
-    let event_loop = EventLoopBuilder::<Found>::with_user_event().build();
+    let event_loop = interactive_event_loop();
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("YouTube Music · LFly")
@@ -203,11 +218,13 @@ fn ytmusic_login() {
         &window,
     )
     .expect("webview");
+    window.set_focus();
     let started = Instant::now();
     let mut asking = false;
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(1000));
         match event {
+            Event::NewEvents(StartCause::Init) => window.set_focus(),
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
                 // Signed in to Google and on YouTube Music: ask the page who it shows.
                 let on_music = webview.url().is_ok_and(|u| u.starts_with(YT_MUSIC));
@@ -269,7 +286,7 @@ fn firebase_login() {
     let url = format!(
         "https://accounts.google.com/o/oauth2/v2/auth?client_id={FIREBASE_CLIENT_ID}&redirect_uri=https%3A%2F%2Flfly-c6a50.firebaseapp.com%2F__%2Fauth%2Fhandler&response_type=id_token&scope=openid%20email%20profile&nonce={nonce:x}&prompt=select_account"
     );
-    let event_loop = EventLoopBuilder::<Found>::with_user_event().build();
+    let event_loop = interactive_event_loop();
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("Account LFly · Google")
@@ -299,10 +316,12 @@ fn firebase_login() {
         &window,
     )
     .expect("webview");
+    window.set_focus();
     let started = Instant::now();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(500));
         match event {
+            Event::NewEvents(StartCause::Init) => window.set_focus(),
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
                 if let Ok(cur) = webview.url() {
                     if let Some(tok) = extract_id_token(&cur) {
@@ -329,7 +348,10 @@ fn token() {
     if cookie.is_empty() {
         std::process::exit(64);
     }
-    let event_loop = EventLoopBuilder::<Found>::with_user_event().build();
+    #[allow(unused_mut)]
+    let mut event_loop = EventLoopBuilder::<Found>::with_user_event().build();
+    #[cfg(target_os = "macos")]
+    event_loop.set_activation_policy(ActivationPolicy::Accessory);
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("Spotify · LFly")

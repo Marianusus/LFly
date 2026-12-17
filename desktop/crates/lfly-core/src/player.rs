@@ -130,6 +130,10 @@ impl Now {
     }
 }
 
+fn muted_by_env() -> bool {
+    std::env::var_os("LFLY_MUTE").is_some()
+}
+
 pub struct LocalPlayer {
     me: Weak<LocalPlayer>,
     sink: Arc<dyn PlayerHost>,
@@ -175,13 +179,14 @@ impl LocalPlayer {
         }
         let audio = lfly_audio::Player::new(cache_dir.clone(), 2 * 1024 * 1024 * 1024)?;
         let _ = std::fs::write(&marker, b"");
+        let init_vol = if muted_by_env() { 0 } else { 80 };
         let player = Arc::new_cyclic(|me| LocalPlayer {
             me: me.clone(),
             sink,
             rt,
             audio,
             yt,
-            now: Mutex::new(Now { volume: 80, ..Default::default() }),
+            now: Mutex::new(Now { volume: init_vol, ..Default::default() }),
             urls: Mutex::default(),
             automix: Arc::default(),
             mix_point: Mutex::default(),
@@ -192,7 +197,7 @@ impl LocalPlayer {
             device_id,
             output: Mutex::default(),
         });
-        player.audio.set_volume(perceptual(80));
+        player.audio.set_volume(if muted_by_env() { 0.0 } else { perceptual(init_vol) });
         let events = player.audio.subscribe();
         let weak = Arc::downgrade(&player);
         player.rt.spawn(listen(weak.clone(), events));
@@ -255,9 +260,9 @@ impl LocalPlayer {
             protocol::CMD_SEEK => self.seek(value),
             protocol::CMD_SKIP_TO => self.jump(value as i32),
             protocol::CMD_VOLUME => {
-                let v = value.clamp(0, 100) as i32;
+                let v = if muted_by_env() { 0 } else { value.clamp(0, 100) as i32 };
                 self.now.lock().unwrap().volume = v;
-                self.audio.set_volume(perceptual(v));
+                self.audio.set_volume(if muted_by_env() { 0.0 } else { perceptual(v) });
                 self.changed(true);
             }
             protocol::CMD_VOLUME_STEP => {

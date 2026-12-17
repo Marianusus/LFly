@@ -169,7 +169,11 @@ where
             move |err: cpal::Error| {
                 use cpal::ErrorKind::*;
                 match err.kind() {
-                    Xrun | DeviceChanged | RealtimeDenied => log::debug!("output: {err}"),
+                    Xrun | RealtimeDenied => log::debug!("output: {err}"),
+                    DeviceNotAvailable | DeviceChanged | StreamInvalidated => {
+                        log::info!("output device changed/unavailable ({err}), reopening");
+                        err_shared.failed.store(true, Ordering::SeqCst);
+                    }
                     _ => {
                         log::warn!("output stream error: {err}");
                         err_shared.failed.store(true, Ordering::SeqCst);

@@ -40,7 +40,7 @@ pub struct ExportSummary {
 }
 
 pub fn dir() -> Result<PathBuf, String> {
-    let dir = dirs::data_dir().ok_or("Nessuna cartella dati")?.join("lfly").join("library");
+    let dir = crate::data_dir().ok_or("Nessuna cartella dati")?.join("lfly").join("library");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }

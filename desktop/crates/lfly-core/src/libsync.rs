@@ -93,7 +93,7 @@ impl LibSync {
     /// The listener's library sync, on their own files (`~/.config/lfly/library-sync.json`).
     /// [link] says who to offer to (None: not signed in, nobody); [listener] hears what a sync did.
     pub fn new(link: impl Fn() -> Option<Link> + Send + Sync + 'static, listener: impl Fn(Event) + Send + Sync + 'static) -> Self {
-        Self::with(dirs::config_dir().map(|d| d.join("lfly").join("library-sync.json")), None, link, listener)
+        Self::with(crate::config_dir().map(|d| d.join("lfly").join("library-sync.json")), None, link, listener)
     }
 
     /// One that keeps its state in [state] and syncs the library in [library]: for tests, which

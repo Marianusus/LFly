@@ -67,7 +67,7 @@ pub fn dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("LFLY_DOWNLOADS_DIR") {
         return Some(PathBuf::from(d));
     }
-    Some(dirs::data_dir()?.join("lfly").join("downloads"))
+    Some(crate::data_dir()?.join("lfly").join("downloads"))
 }
 
 /// The downloaded file of a song, if it has one.

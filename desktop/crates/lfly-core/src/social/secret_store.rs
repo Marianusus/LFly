@@ -14,13 +14,20 @@ fn entry(name: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(SERVICE, name).map_err(|e| e.to_string())
 }
 
+fn no_keyring() -> bool {
+    std::env::var_os("LFLY_NO_KEYRING").is_some()
+}
+
 fn fallback_path(name: &str) -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("lfly").join(format!("secret-{name}")))
+    crate::config_dir().map(|d| d.join("lfly").join(format!("secret-{name}")))
 }
 
 /// `Ok(None)` only when the secret really does not exist; `Err` when the keyring could not be
 /// asked (locked, D-Bus down): callers must then not create a new secret over the old one.
 pub fn get(name: &str) -> Result<Option<String>, String> {
+    if no_keyring() {
+        return Ok(None);
+    }
     let from_file = || fallback_path(name).and_then(|p| std::fs::read_to_string(p).ok());
     let asked = keyring::Entry::new(SERVICE, name).and_then(|e| e.get_password());
     match asked {
@@ -31,6 +38,9 @@ pub fn get(name: &str) -> Result<Option<String>, String> {
 }
 
 pub fn set(name: &str, value: &str) -> Result<(), String> {
+    if no_keyring() {
+        return Ok(());
+    }
     match entry(name).and_then(|e| e.set_password(value).map_err(|e| e.to_string())) {
         Ok(()) => {
             if let Some(p) = fallback_path(name) {
@@ -50,6 +60,9 @@ pub fn set(name: &str, value: &str) -> Result<(), String> {
 }
 
 pub fn delete(name: &str) {
+    if no_keyring() {
+        return;
+    }
     if let Ok(e) = entry(name) {
         let _ = e.delete_credential();
     }

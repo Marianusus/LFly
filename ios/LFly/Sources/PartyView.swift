@@ -1,23 +1,34 @@
+import AVFoundation
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 
-/// LFly Party, as the phone's PartyBottomSheet: create one, or join one nearby (list or code);
-/// the host shows its code and QR, its guests and what they may do; both tune the delay.
+/// LFly Party: create one, join nearby or by code, or scan a QR code (`lfly://party?code=...`).
 struct PartyView: View {
     @Environment(PartyManager.self) private var party
     @State private var typed = ""
+    @State private var scanningQR = false
 
     var body: some View {
         List {
             if party.role == .host { hostSections } else if party.inParty { guestSections } else { startSections }
             if party.isActive { nudgeSection }
         }
-        .navigationTitle("LFly Party")
+        .navigationTitle(L10n.t("LFly Party"))
         .navigationBarTitleDisplayMode(.inline)
-        .alert("LFly Party", isPresented: Binding(get: { party.error != nil }, set: { if !$0 { party.error = nil } })) {
-            Button("OK", role: .cancel) {}
+        .alert(L10n.t("LFly Party"), isPresented: Binding(get: { party.error != nil }, set: { if !$0 { party.error = nil } })) {
+            Button(L10n.t("OK"), role: .cancel) {}
         } message: {
             Text(party.error ?? "")
+        }
+        .sheet(isPresented: $scanningQR) {
+            QRScannerSheet { codeOrUri in
+                scanningQR = false
+                if let code = PartyCode.parse(uri: codeOrUri) ?? PartyCode.normalize(codeOrUri) {
+                    _ = party.join(code: code)
+                } else {
+                    party.error = "Codice non valido"
+                }
+            }
         }
     }
 
@@ -26,13 +37,13 @@ struct PartyView: View {
     @ViewBuilder private var startSections: some View {
         Section {
             Button { party.startHosting() } label: {
-                Label("Crea un Party", systemImage: "party.popper.fill")
+                Label(L10n.t("Crea un Party"), systemImage: "party.popper.fill")
             }
             .disabled(party.role != .idle)
         } footer: {
             Text("Chi è vicino si unisce e ascolta la stessa musica, in sincrono. Ogni telefono scarica il brano da sé.")
         }
-        Section("Unisciti con un codice") {
+        Section(L10n.t("Unisciti con un codice")) {
             HStack {
                 TextField("Codice", text: $typed)
                     .textInputAutocapitalization(.characters)
@@ -41,6 +52,9 @@ struct PartyView: View {
                     .onSubmit(joinTyped)
                 Button("Unisciti", action: joinTyped)
                     .disabled(PartyCode.normalize(typed) == nil)
+            }
+            Button { scanningQR = true } label: {
+                Label(L10n.t("Scansiona QR"), systemImage: "qrcode.viewfinder")
             }
         }
         Section {
@@ -58,10 +72,10 @@ struct PartyView: View {
                         }
                     }
                 }
-                Button("Smetti di cercare", role: .cancel) { party.stopDiscovery() }
+                Button(L10n.t("Smetti di cercare"), role: .cancel) { party.stopDiscovery() }
             } else {
                 Button { party.startDiscovery() } label: {
-                    Label("Cerca Party vicini", systemImage: "dot.radiowaves.left.and.right")
+                    Label(L10n.t("Cerca Party vicini"), systemImage: "dot.radiowaves.left.and.right")
                 }
             }
         } header: {
@@ -111,7 +125,7 @@ struct PartyView: View {
             Toggle("Gli ospiti possono aggiungere brani", isOn: Binding(get: { party.allowQueueAdd }, set: { party.setAllowQueueAdd($0) }))
         }
         Section {
-            Button("Chiudi il Party", role: .destructive) { party.leave() }
+            Button(L10n.t("Chiudi il Party"), role: .destructive) { party.leave() }
         }
     }
 
@@ -130,7 +144,7 @@ struct PartyView: View {
             Text(party.allowGuestControl ? "I comandi di riproduzione vanno all'host." : "Solo l'host comanda la riproduzione.")
         }
         Section {
-            Button("Esci dal Party", role: .destructive) { party.leave() }
+            Button(L10n.t("Esci dal Party"), role: .destructive) { party.leave() }
         }
     }
 
@@ -157,5 +171,107 @@ struct PartyView: View {
         f.correctionLevel = "M"
         guard let out = f.outputImage, let cg = CIContext().createCGImage(out, from: out.extent) else { return nil }
         return UIImage(cgImage: cg)
+    }
+}
+
+/// Shared AVCaptureSession QR code scanner sheet with clean fallback on Simulator/no-camera devices.
+struct QRScannerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let onScanned: (String) -> Void
+    @State private var unavailable = false
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                if unavailable {
+                    ContentUnavailableView(
+                        "Fotocamera non disponibile",
+                        systemImage: "camera.fill",
+                        description: Text("Usa l'inserimento manuale del codice su questo dispositivo.")
+                    )
+                } else {
+                    CameraQRView(onScanned: onScanned, onUnavailable: { unavailable = true })
+                        .ignoresSafeArea()
+                }
+            }
+            .navigationTitle(L10n.t("Scansiona QR"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.t("Chiudi")) { dismiss() } } }
+        }
+    }
+}
+
+private struct CameraQRView: UIViewControllerRepresentable {
+    let onScanned: (String) -> Void
+    let onUnavailable: () -> Void
+
+    func makeUIViewController(context: Context) -> ScannerVC {
+        let vc = ScannerVC()
+        vc.onScanned = onScanned
+        vc.onUnavailable = onUnavailable
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: ScannerVC, context: Context) {}
+
+    final class ScannerVC: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+        var onScanned: ((String) -> Void)?
+        var onUnavailable: (() -> Void)?
+        private var session: AVCaptureSession?
+        private var preview: AVCaptureVideoPreviewLayer?
+        private var handled = false
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .black
+            guard let device = AVCaptureDevice.default(for: .video),
+                  let input = try? AVCaptureDeviceInput(device: device) else {
+                onUnavailable?()
+                return
+            }
+            let session = AVCaptureSession()
+            guard session.canAddInput(input) else {
+                onUnavailable?()
+                return
+            }
+            session.addInput(input)
+            let output = AVCaptureMetadataOutput()
+            guard session.canAddOutput(output) else {
+                onUnavailable?()
+                return
+            }
+            session.addOutput(output)
+            output.setMetadataObjectsDelegate(self, queue: .main)
+            if output.availableMetadataObjectTypes.contains(.qr) {
+                output.metadataObjectTypes = [.qr]
+            }
+            let layer = AVCaptureVideoPreviewLayer(session: session)
+            layer.videoGravity = .resizeAspectFill
+            layer.frame = view.bounds
+            view.layer.addSublayer(layer)
+            self.session = session
+            self.preview = layer
+            DispatchQueue.global(qos: .userInitiated).async { session.startRunning() }
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            preview?.frame = view.bounds
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            session?.stopRunning()
+        }
+
+        nonisolated func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject], from connection: AVCaptureConnection) {
+            let value = (metadataObjects.first as? AVMetadataMachineReadableCodeObject)?.stringValue
+            MainActor.assumeIsolated {
+                guard !handled, let value, !value.isEmpty else { return }
+                handled = true
+                session?.stopRunning()
+                onScanned?(value)
+            }
+        }
     }
 }

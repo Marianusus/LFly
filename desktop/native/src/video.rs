@@ -360,9 +360,30 @@ fn fit(w: u32, h: u32) -> (u32, u32) {
     (ow, oh)
 }
 
+/// Locates a CLI tool on `PATH`, falling back to Homebrew/usr/local locations on macOS
+/// (where apps launched from Finder/Dock do not inherit shell PATH entries).
+fn find_bin(name: &str) -> std::path::PathBuf {
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+        let candidate = std::path::Path::new(dir).join(name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    std::path::PathBuf::from(name)
+}
+
 /// The video's size, from ffprobe.
 fn probe(file: &std::path::Path) -> Option<(u32, u32)> {
-    let out = Command::new("ffprobe")
+    let out = Command::new(find_bin("ffprobe"))
         .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"])
         .arg(file)
         .output()
@@ -376,7 +397,7 @@ fn probe(file: &std::path::Path) -> Option<(u32, u32)> {
 fn loop_pipe(file: &std::path::Path) -> Result<FramePipe, String> {
     let (w, h) = probe(file).ok_or_else(|| tr(words::NEEDS_FFMPEG).to_string())?;
     let (ow, oh) = fit(w, h);
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(find_bin("ffmpeg"));
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-stream_loop", "-1", "-re", "-i"])
         .arg(file)
         .args(["-an", "-vf", &format!("scale={ow}:{oh},fps=30"), "-pix_fmt", "bgra", "-f", "rawvideo", "pipe:1"]);

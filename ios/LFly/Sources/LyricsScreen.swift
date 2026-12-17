@@ -2,54 +2,49 @@ import NaturalLanguage
 import SwiftUI
 import Translation
 
-/// The listener's lyrics choices (the phone keeps them in its settings): how lines light up,
-/// whether they are translated and into which language.
-@MainActor
-@Observable
-final class LyricsPrefs {
-    enum Highlight: String, CaseIterable { case auto, word, line }
-
-    var highlight: Highlight = Highlight(rawValue: UserDefaults.standard.string(forKey: "lyricsHighlight") ?? "") ?? .auto {
-        didSet { UserDefaults.standard.set(highlight.rawValue, forKey: "lyricsHighlight") }
-    }
-    var translate: Bool = UserDefaults.standard.bool(forKey: "lyricsTranslate") {
-        didSet { UserDefaults.standard.set(translate, forKey: "lyricsTranslate") }
-    }
-    var targetLang: String = UserDefaults.standard.string(forKey: "lyricsTargetLang") ?? (Locale.current.language.languageCode?.identifier ?? "it") {
-        didSet { UserDefaults.standard.set(targetLang, forKey: "lyricsTargetLang") }
-    }
-
-    static func label(_ code: String) -> String {
-        Locale.current.localizedString(forLanguageCode: code)?.capitalized ?? code.uppercased()
-    }
-}
-
-/// The phone's LyricsView: the song's cover blurred under a dark scrim; a header (close, "IN
-/// RIPRODUZIONE", artist — title); the synced lines with the active one at 42% of the height,
-/// word by word karaoke (the sung word lifts, glows and shines), background vocals and
-/// translations under each line; and a footer with a thin seek bar, shuffle, previous, play,
-/// next and the options (translation, language, source, highlighting).
+/// Full-screen lyrics view (Classic / Immersive styles) with Apple Translation, romanization,
+/// sync offset (±50ms), instrumental dots, and 15-source live switcher.
 struct LyricsScreen: View {
+    @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
     @Environment(LyricsPrefs.self) private var prefs
-    /// The status bar and home indicator, which the full player draws under.
+    @Environment(PhoneTheme.self) private var theme
+
     var insets = EdgeInsets()
     let onClose: () -> Void
+
     @State private var translations: [Int: String] = [:]
     @State private var translationConfig: TranslationSession.Configuration?
     @State private var sourcesOpen = false
     @State private var languagesOpen = false
+    @State private var syncBarOpen = false
 
     var body: some View {
         ZStack {
-            Artwork(url: player.current?.coverUrl, radius: 0).blur(radius: 80).ignoresSafeArea()
-            LinearGradient(stops: [.init(color: .black.opacity(0.58), location: 0), .init(color: .black.opacity(0.72), location: 0.45), .init(color: .black.opacity(0.88), location: 1)],
-                           startPoint: .top, endPoint: .bottom)
+            Artwork(url: player.current?.coverUrl, radius: 0)
+                .blur(radius: 80)
                 .ignoresSafeArea()
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.58), location: 0),
+                    .init(color: .black.opacity(0.72), location: 0.45),
+                    .init(color: .black.opacity(0.88), location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
             VStack(spacing: 0) {
                 header
+                if syncBarOpen {
+                    LyricsSyncOffsetBar()
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 6)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
                 content.frame(maxHeight: .infinity)
-                LyricsFooter(sourcesOpen: $sourcesOpen, languagesOpen: $languagesOpen)
+                LyricsFooter(sourcesOpen: $sourcesOpen, languagesOpen: $languagesOpen, syncBarOpen: $syncBarOpen)
             }
             .padding(.top, insets.top)
             .padding(.bottom, insets.bottom)
@@ -57,7 +52,7 @@ struct LyricsScreen: View {
         .foregroundStyle(.white)
         .contentShape(.rect)
         .sheet(isPresented: $sourcesOpen) { LyricsSourceSheet() }
-        .sheet(isPresented: $languagesOpen) { LanguageSheet() }
+        .sheet(isPresented: $languagesOpen) { LyricsLanguageSheet() }
         .translationTask(translationConfig) { session in await translate(session) }
         .task(id: translationKey) { prepareTranslation() }
     }
@@ -65,15 +60,24 @@ struct LyricsScreen: View {
     private var header: some View {
         HStack {
             Button(action: onClose) {
-                Image(systemName: "chevron.down").font(.system(size: 22, weight: .semibold)).frame(width: 42, height: 42)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 22, weight: .semibold))
+                    .frame(width: 42, height: 42)
             }
-            .accessibilityLabel("Chiudi testi")
+            .accessibilityLabel(L10n.t("Chiudi testi"))
+
             VStack(spacing: 2) {
-                Text("IN RIPRODUZIONE").font(.caption2.bold()).tracking(1.4).foregroundStyle(.white.opacity(0.6))
-                Text(player.current.map { "\($0.artist) — \($0.title)" } ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(L10n.t("IN RIPRODUZIONE"))
+                    .font(.caption2.bold())
+                    .tracking(1.4)
+                    .foregroundStyle(.white.opacity(0.6))
+                Text(player.current.map { "\($0.artist) — \($0.title)" } ?? "")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 12)
+
             Color.clear.frame(width: 42, height: 42)
         }
         .padding(.horizontal, 20)
@@ -84,27 +88,43 @@ struct LyricsScreen: View {
     private var content: some View {
         if player.lyricsLoading && player.lyrics == nil {
             VStack(spacing: 16) {
-                ProgressView().tint(.lfly).controlSize(.large)
-                Text("Caricamento testi sincronizzati...").foregroundStyle(.white.opacity(0.7))
+                ProgressView().tint(theme.accent).controlSize(.large)
+                Text(L10n.t("Caricamento testi sincronizzati...")).foregroundStyle(.white.opacity(0.7))
             }
         } else if let l = player.lyrics, !l.lines.isEmpty {
-            SyncedLyricsList(lines: l.lines, translations: translations, highlight: prefs.highlight)
+            SyncedLyricsList(
+                lines: l.lines,
+                translations: translations,
+                highlight: prefs.highlight,
+                romanize: prefs.romanize,
+                syncOffsetMs: prefs.syncOffsetMs
+            )
         } else if let plain = player.lyrics?.plain, !plain.isEmpty {
             ScrollView {
-                Text(plain).font(.system(size: 22, weight: .medium)).lineSpacing(12)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20)
+                let rom = prefs.romanize ? LyricsTiming.romanizeText(plain) : ""
+                let text = rom.isEmpty ? plain : rom
+                Text(text)
+                    .font(.system(size: 22, weight: .medium))
+                    .lineSpacing(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 16)
             }
         } else {
             VStack(spacing: 8) {
                 Image(systemName: "music.note").font(.system(size: 48)).foregroundStyle(.white.opacity(0.4))
-                Text("Nessun testo trovato per questo brano").font(.headline).foregroundStyle(.white.opacity(0.7)).multilineTextAlignment(.center)
-                Text("I testi vengono cercati automaticamente tra più fonti").font(.caption).foregroundStyle(.white.opacity(0.45)).multilineTextAlignment(.center)
+                Text(L10n.t("Nessun testo trovato per questo brano"))
+                    .font(.headline)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .multilineTextAlignment(.center)
+                Text(L10n.t("I testi vengono cercati automaticamente tra più fonti"))
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.45))
+                    .multilineTextAlignment(.center)
             }
             .padding(.horizontal, 32)
         }
     }
-
-    // MARK: Translation (the phone uses ML Kit on the device; the iPhone its own Translation)
 
     private var translationKey: String {
         "\(prefs.translate)|\(prefs.targetLang)|\(player.current?.id ?? "")|\(player.lyrics?.source ?? "")|\(player.lyrics?.lines.count ?? 0)"
@@ -112,11 +132,17 @@ struct LyricsScreen: View {
 
     private func prepareTranslation() {
         translations = [:]
-        guard prefs.translate, let lines = player.lyrics?.lines, !lines.isEmpty else { translationConfig = nil; return }
+        guard prefs.translate, let lines = player.lyrics?.lines, !lines.isEmpty else {
+            translationConfig = nil
+            return
+        }
         let sample = lines.prefix(40).map(\.text).joined(separator: " ")
         let r = NLLanguageRecognizer()
         r.processString(sample)
-        guard let detected = r.dominantLanguage?.rawValue, detected != "und", detected != prefs.targetLang else { translationConfig = nil; return }
+        guard let detected = r.dominantLanguage?.rawValue, detected != "und", detected != prefs.targetLang else {
+            translationConfig = nil
+            return
+        }
         translationConfig = .init(source: Locale.Language(identifier: detected), target: Locale.Language(identifier: prefs.targetLang))
     }
 
@@ -128,45 +154,123 @@ struct LyricsScreen: View {
         guard let responses = try? await session.translations(from: requests) else { return }
         var out: [Int: String] = [:]
         for r in responses {
-            if let id = r.clientIdentifier, let i = Int(id), r.targetText.caseInsensitiveCompare(lines[i].text) != .orderedSame { out[i] = r.targetText }
+            if let id = r.clientIdentifier, let i = Int(id), r.targetText.caseInsensitiveCompare(lines[i].text) != .orderedSame {
+                out[i] = r.targetText
+            }
         }
-        withAnimation(.easeOut(duration: 0.3)) { translations = out }
+        withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.3)) { translations = out }
     }
 }
 
-/// The synced lines. The active one sits at 42% of the height with one short nudge per change;
-/// dragging pauses that for 3 s after the finger lifts. Past lines at 60%, future at 46%, the
-/// active one bright with a glow; the others blur with their distance. A tap seeks to the line.
-private struct SyncedLyricsList: View {
+/// Shared sync offset adjustment pill (`±50ms` + reset).
+struct LyricsSyncOffsetBar: View {
+    @Environment(LyricsPrefs.self) private var prefs
+    @Environment(PhoneTheme.self) private var theme
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button {
+                prefs.syncOffsetMs -= 50
+            } label: {
+                Text("-50ms")
+                    .font(.system(size: 13, weight: .semibold))
+                    .monospacedDigit()
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(Color.white.opacity(0.14), in: .capsule)
+            }
+
+            Spacer()
+
+            Text(String(format: "%+d ms", prefs.syncOffsetMs))
+                .font(.system(size: 14, weight: .bold))
+                .monospacedDigit()
+                .foregroundStyle(prefs.syncOffsetMs == 0 ? .white.opacity(0.75) : theme.accent)
+
+            if prefs.syncOffsetMs != 0 {
+                Button {
+                    prefs.syncOffsetMs = 0
+                } label: {
+                    Text(L10n.t("Azzera"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(theme.accent)
+                }
+            }
+
+            Spacer()
+
+            Button {
+                prefs.syncOffsetMs += 50
+            } label: {
+                Text("+50ms")
+                    .font(.system(size: 13, weight: .semibold))
+                    .monospacedDigit()
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(Color.white.opacity(0.14), in: .capsule)
+            }
+        }
+        .foregroundStyle(.white)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.white.opacity(0.10), in: .rect(cornerRadius: 16))
+    }
+}
+
+/// Shared synced lyrics list (used by both LyricsScreen and LuceSonoraPlayerView).
+struct SyncedLyricsList: View {
     @Environment(Player.self) private var player
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(PhoneTheme.self) private var theme
+
     let lines: [LyricLine]
     let translations: [Int: String]
     let highlight: LyricsPrefs.Highlight
+    var romanize: Bool = false
+    var syncOffsetMs: Int = 0
+    var fontSize: CGFloat = 30
+    var focalY: CGFloat = 0.42
+
     @State private var followPausedUntil = Date.distantPast
-    @State private var shownActive = -1
 
     var body: some View {
-        TimelineView(.animation(paused: !player.isPlaying)) { tl in
-            let now = Int64(player.livePosition(at: tl.date) * 1000)
+        TimelineView(.animation(paused: !player.isPlaying || theme.reduceMotion)) { tl in
+            let now = max(0, Int64(player.livePosition(at: tl.date) * 1000) + Int64(syncOffsetMs))
             let active = LyricsTiming.activeLine(lines, at: now)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 26) {
                         ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
-                            LineView(
-                                line: line,
-                                next: lines[safe: i + 1]?.timeMs,
-                                state: i == active ? .active : i < active ? .past : .future,
-                                distance: abs(i - active),
-                                position: now,
-                                karaoke: highlight == .word || (highlight == .auto && !line.words.isEmpty),
-                                translation: translations[i]
-                            )
-                            .id(i)
-                            .onTapGesture {
-                                let lastSafe = player.duration > 0 ? max(player.duration - 0.5, 0) : Double(line.timeMs) / 1000
-                                player.seek(to: min(max(Double(line.timeMs) / 1000, 0), lastSafe))
+                            let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmed.isEmpty || trimmed == "♪" || trimmed == "..." {
+                                InstrumentalDotsRow(
+                                    active: i == active,
+                                    past: i < active,
+                                    startMs: line.timeMs,
+                                    endMs: lines[safe: i + 1]?.timeMs ?? (line.timeMs + 4000),
+                                    nowMs: now,
+                                    reduceMotion: theme.reduceMotion
+                                )
+                                .id(i)
+                            } else {
+                                LineView(
+                                    line: line,
+                                    next: lines[safe: i + 1]?.timeMs,
+                                    state: i == active ? .active : i < active ? .past : .future,
+                                    distance: abs(i - active),
+                                    position: now,
+                                    karaoke: highlight == .word || (highlight == .auto && !line.words.isEmpty),
+                                    romanize: romanize,
+                                    translation: translations[i],
+                                    fontSize: fontSize,
+                                    reduceMotion: theme.reduceMotion
+                                )
+                                .id(i)
+                                .onTapGesture {
+                                    let target = Double(max(0, line.timeMs - Int64(syncOffsetMs))) / 1000
+                                    let lastSafe = player.duration > 0 ? max(player.duration - 0.5, 0) : target
+                                    player.seek(to: min(max(target, 0), lastSafe))
+                                }
                             }
                         }
                     }
@@ -180,12 +284,39 @@ private struct SyncedLyricsList: View {
                 }
                 .onChange(of: active, initial: true) { _, i in
                     guard i >= 0, Date.now >= followPausedUntil else { return }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                        proxy.scrollTo(i, anchor: UnitPoint(x: 0.5, y: 0.42))
+                    withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.24)) {
+                        proxy.scrollTo(i, anchor: UnitPoint(x: 0.5, y: focalY))
                     }
                 }
             }
         }
+    }
+}
+
+private struct InstrumentalDotsRow: View {
+    let active: Bool
+    let past: Bool
+    let startMs: Int64
+    let endMs: Int64
+    let nowMs: Int64
+    let reduceMotion: Bool
+
+    var body: some View {
+        let progress = Double(max(0, nowMs - startMs)) / Double(max(1, endMs - startMs))
+        HStack(spacing: 10) {
+            ForEach(0..<3, id: \.self) { idx in
+                let threshold = Double(idx + 1) / 4.0
+                let lit = active ? progress >= threshold - 0.2 : past
+                let scale: CGFloat = (active && !reduceMotion && lit) ? 1.18 : 1.0
+                Circle()
+                    .fill(Color.white.opacity(lit ? 0.92 : 0.30))
+                    .frame(width: 11, height: 11)
+                    .scaleEffect(scale)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: lit)
+            }
+        }
+        .padding(.vertical, 6)
+        .opacity(active ? 1 : (past ? 0.45 : 0.32))
     }
 }
 
@@ -197,52 +328,76 @@ private struct LineView: View {
     let distance: Int
     let position: Int64
     let karaoke: Bool
+    let romanize: Bool
     let translation: String?
+    let fontSize: CGFloat
+    let reduceMotion: Bool
 
     var body: some View {
-        let color: Color = state == .active ? .white : state == .past ? .white.opacity(0.62) : .white.opacity(0.44)
+        let rom = romanize ? LyricsTiming.romanizeText(line.text) : ""
+        let displayText = rom.isEmpty ? line.text : rom
+        let color: Color = state == .active ? .white : state == .past ? .white.opacity(0.62) : .white.opacity(0.36)
         let alpha: Double = state == .active ? 1 : state == .past ? 0.6 : 0.46
-        let blur: CGFloat = state == .active ? 0 : min(1.2 + CGFloat(distance) * 0.65, 5)
-        VStack(alignment: .leading, spacing: 3) {
+        let blur: CGFloat = state == .active ? 0 : min(1.0 + CGFloat(distance) * 0.60, 4.5)
+
+        VStack(alignment: .leading, spacing: 4) {
             if state == .active && karaoke {
-                KaraokeLine(words: LyricsTiming.words(for: line, nextStart: next), text: line.text, position: position)
+                let words = romanize
+                    ? LyricsTiming.words(for: line, nextStart: next).map { w in
+                        let wr = LyricsTiming.romanizeText(w.text)
+                        return LyricsTiming.Word(text: wr.isEmpty ? w.text : wr, startMs: w.startMs, endMs: w.endMs)
+                    }
+                    : LyricsTiming.words(for: line, nextStart: next)
+                KaraokeLine(words: words, text: displayText, position: position, fontSize: fontSize)
             } else {
-                Text(line.text)
-                    .font(.system(size: 30, weight: state == .active ? .heavy : .bold))
+                Text(displayText)
+                    .font(.system(size: fontSize, weight: state == .active ? .heavy : .bold))
                     .foregroundStyle(color)
-                    .shadow(color: state == .active ? .white.opacity(0.5) : .clear, radius: 11)
+                    .shadow(color: state == .active ? .white.opacity(0.45) : .clear, radius: 10)
             }
             if let bg = line.background, !bg.isEmpty {
-                Text(bg).font(.system(size: 16, weight: .medium)).italic().foregroundStyle(color.opacity(0.58))
+                let bgRom = romanize ? LyricsTiming.romanizeText(bg) : ""
+                let bgText = bgRom.isEmpty ? bg : bgRom
+                Text(bgText)
+                    .font(.system(size: 16, weight: .medium))
+                    .italic()
+                    .foregroundStyle(color.opacity(0.58))
             }
             if let t = translation {
-                Text(t).font(.system(size: 15)).foregroundStyle(color.opacity(0.65)).transition(.opacity)
+                Text(t)
+                    .font(.system(size: 15))
+                    .foregroundStyle(color.opacity(0.68))
+                    .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(alpha)
         .blur(radius: blur)
-        .animation(.easeInOut(duration: 0.22), value: state)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: state)
         .contentShape(.rect)
     }
 }
 
-/// The active line word by word: sung words full white, the one being sung lifts by 2 pt, grows
-/// 13% with a bouncy spring, glows and carries a shine sweeping across it; the rest wait dimmed.
 private struct KaraokeLine: View {
     let words: [LyricsTiming.Word]
     let text: String
     let position: Int64
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let fontSize: CGFloat
+    @Environment(PhoneTheme.self) private var theme
 
     var body: some View {
         let active = LyricsTiming.activeWord(words, at: position)
         if words.isEmpty {
-            Text(text).font(.system(size: 30, weight: .heavy))
+            Text(text).font(.system(size: fontSize, weight: .heavy))
         } else {
             WordFlow(spacing: 4, lineSpacing: 2) {
                 ForEach(Array(words.enumerated()), id: \.offset) { i, w in
-                    KaraokeWord(text: w.text, state: i < active ? .sung : i == active ? .active : .future, reduceMotion: reduceMotion)
+                    KaraokeWord(
+                        text: w.text,
+                        state: i < active ? .sung : i == active ? .active : .future,
+                        fontSize: fontSize,
+                        reduceMotion: theme.reduceMotion
+                    )
                 }
             }
         }
@@ -253,21 +408,21 @@ private struct KaraokeWord: View {
     enum State { case sung, active, future }
     let text: String
     let state: State
+    let fontSize: CGFloat
     let reduceMotion: Bool
     @SwiftUI.State private var shine = false
 
     var body: some View {
         let pop: CGFloat = state == .active ? 1 : 0
         Text(text)
-            .font(.system(size: 30, weight: .heavy))
-            .foregroundStyle(state == .future ? Color.white.opacity(0.42 * 0.62) : .white)
+            .font(.system(size: fontSize, weight: .heavy))
+            .foregroundStyle(state == .future ? Color.white.opacity(0.32) : .white)
             .overlay {
                 if state == .active {
-                    // The sheen: a lighter band sweeping across the word every 1.1 s.
                     LinearGradient(colors: [.clear, .white.opacity(0.9), .clear], startPoint: .leading, endPoint: .trailing)
                         .frame(width: 60)
                         .offset(x: shine ? 120 : -120)
-                        .mask(Text(text).font(.system(size: 30, weight: .heavy)))
+                        .mask(Text(text).font(.system(size: fontSize, weight: .heavy)))
                         .onAppear {
                             guard !reduceMotion else { return }
                             withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { shine = true }
@@ -275,14 +430,13 @@ private struct KaraokeWord: View {
                 }
             }
             .shadow(color: .white.opacity(0.7 * pop), radius: 13 * pop)
-            .scaleEffect(1 + pop * 0.13)
+            .scaleEffect(1 + pop * 0.12)
             .offset(y: -2 * pop)
             .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.46), value: state)
-            .animation(.easeInOut(duration: 0.24), value: state == .sung)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: state == .sung)
     }
 }
 
-/// Words laid out like text: left to right, wrapping to the next row (Compose's FlowRow).
 private struct WordFlow: Layout {
     var spacing: CGFloat
     var lineSpacing: CGFloat
@@ -312,19 +466,19 @@ private struct WordFlow: Layout {
     }
 }
 
-/// A thin seek bar (tap or drag), elapsed and remaining time, then shuffle, previous, play,
-/// next and the options menu.
 private struct LyricsFooter: View {
     @Environment(Player.self) private var player
     @Environment(LyricsPrefs.self) private var prefs
     @Binding var sourcesOpen: Bool
     @Binding var languagesOpen: Bool
+    @Binding var syncBarOpen: Bool
     @State private var dragFraction: Double?
 
     var body: some View {
         let duration = max(player.duration, 1)
         let fraction = dragFraction ?? min(max(player.position / duration, 0), 1)
         let shown = dragFraction.map { $0 * duration } ?? player.position
+
         VStack(spacing: 4) {
             GeometryReader { g in
                 ZStack(alignment: .leading) {
@@ -334,14 +488,17 @@ private struct LyricsFooter: View {
                 .frame(height: 6)
                 .frame(maxHeight: .infinity)
                 .contentShape(.rect)
-                .gesture(DragGesture(minimumDistance: 0)
-                    .onChanged { dragFraction = min(max($0.location.x / g.size.width, 0), 1) }
-                    .onEnded { _ in
-                        if let f = dragFraction { player.seek(to: f * duration) }
-                        dragFraction = nil
-                    })
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { dragFraction = min(max($0.location.x / g.size.width, 0), 1) }
+                        .onEnded { _ in
+                            if let f = dragFraction { player.seek(to: f * duration) }
+                            dragFraction = nil
+                        }
+                )
             }
             .frame(height: 24)
+
             HStack {
                 Text(timeText(shown))
                 Spacer()
@@ -349,108 +506,178 @@ private struct LyricsFooter: View {
             }
             .font(.caption2.monospacedDigit())
             .foregroundStyle(.white.opacity(0.65))
+
             Spacer().frame(height: 12)
+
             HStack {
                 Button { player.toggleShuffle() } label: {
-                    Image(systemName: "shuffle").font(.system(size: 22)).foregroundStyle(.white.opacity(player.shuffle ? 1 : 0.55)).frame(width: 44, height: 44)
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 22))
+                        .foregroundStyle(.white.opacity(player.shuffle ? 1 : 0.55))
+                        .frame(width: 44, height: 44)
                 }
-                .accessibilityLabel("Casuale")
+                .accessibilityLabel(L10n.t("Casuale"))
                 Spacer()
-                Button { player.previous() } label: { Image(systemName: "backward.fill").font(.system(size: 30)).frame(width: 48, height: 48) }
-                    .accessibilityLabel("Brano precedente")
+                Button { player.previous() } label: {
+                    Image(systemName: "backward.fill").font(.system(size: 30)).frame(width: 48, height: 48)
+                }
+                .accessibilityLabel(L10n.t("Brano precedente"))
                 Spacer()
                 Button { player.toggle() } label: {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 40)).contentTransition(.symbolEffect(.replace)).frame(width: 58, height: 58)
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 40))
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 58, height: 58)
                 }
-                .accessibilityLabel(player.isPlaying ? "Pausa" : "Riproduci")
+                .accessibilityLabel(player.isPlaying ? L10n.t("Pausa") : L10n.t("Riproduci"))
                 Spacer()
-                Button { player.next() } label: { Image(systemName: "forward.fill").font(.system(size: 30)).frame(width: 48, height: 48) }
-                    .accessibilityLabel("Brano successivo")
+                Button { player.next() } label: {
+                    Image(systemName: "forward.fill").font(.system(size: 30)).frame(width: 48, height: 48)
+                }
+                .accessibilityLabel(L10n.t("Brano successivo"))
                 Spacer()
-                options
+                LyricsOptionsMenu(sourcesOpen: $sourcesOpen, languagesOpen: $languagesOpen, syncBarOpen: $syncBarOpen)
             }
             .buttonStyle(PressScale())
+
             Spacer().frame(height: 18)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 6)
     }
+}
 
-    private var options: some View {
+/// Shared lyrics options menu used in LyricsScreen and LuceSonoraPlayerView.
+struct LyricsOptionsMenu: View {
+    @Environment(Player.self) private var player
+    @Environment(LyricsPrefs.self) private var prefs
+    @Binding var sourcesOpen: Bool
+    @Binding var languagesOpen: Bool
+    @Binding var syncBarOpen: Bool
+
+    var body: some View {
         @Bindable var prefs = prefs
-        return Menu {
-            Toggle(isOn: $prefs.translate) { Label(prefs.translate ? "Traduzione: ON" : "Traduzione: OFF", systemImage: "translate") }
-            Button { languagesOpen = true } label: { Label("Lingua: \(LyricsPrefs.label(prefs.targetLang))", systemImage: "globe") }
+        let srcLabel = player.lyricsSource.flatMap { id in lyricsSources().first { $0.id == id }?.label } ?? L10n.t("Automatica")
+        Menu {
+            Toggle(isOn: $prefs.translate) {
+                Label(prefs.translate ? L10n.t("Traduci: ON") : L10n.t("Traduci: OFF"), systemImage: "translate")
+            }
+            Toggle(isOn: $prefs.romanize) {
+                Label(prefs.romanize ? L10n.t("Romanizza: ON") : L10n.t("Romanizza: OFF"), systemImage: "character.phonetic")
+            }
+            Button { languagesOpen = true } label: {
+                Label(L10n.tf("Lingua: %@", LyricsLanguageSheet.label(prefs.targetLang)), systemImage: "globe")
+            }
             Divider()
             Button { sourcesOpen = true } label: {
-                Label("Fonte: \(player.lyricsSource.flatMap { id in lyricsSources().first { $0.id == id }?.label } ?? "Automatica")", systemImage: "star")
+                Label(L10n.tf("Fonte: %@", srcLabel), systemImage: "star")
+            }
+            Button { syncBarOpen.toggle() } label: {
+                Label(L10n.tf("Sincronia: %@", String(format: "%+d ms", prefs.syncOffsetMs)), systemImage: "slider.horizontal.3")
             }
             Divider()
             Picker(selection: $prefs.highlight) {
-                Text("Evidenzia: Auto").tag(LyricsPrefs.Highlight.auto)
-                Text("Evidenzia: Parole").tag(LyricsPrefs.Highlight.word)
-                Text("Evidenzia: Righe").tag(LyricsPrefs.Highlight.line)
-            } label: { Label("Evidenzia", systemImage: "highlighter") }
+                Text(L10n.t("Evidenzia: Auto")).tag(LyricsPrefs.Highlight.auto)
+                Text(L10n.t("Evidenzia: Parole")).tag(LyricsPrefs.Highlight.word)
+                Text(L10n.t("Evidenzia: Righe")).tag(LyricsPrefs.Highlight.line)
+            } label: { Label(L10n.t("Evidenziazione dei testi"), systemImage: "highlighter") }
             .pickerStyle(.inline)
         } label: {
-            Image(systemName: "ellipsis").font(.system(size: 22, weight: .semibold)).frame(width: 44, height: 44)
+            Image(systemName: "ellipsis")
+                .font(.system(size: 22, weight: .semibold))
+                .frame(width: 44, height: 44)
         }
-        .accessibilityLabel("Opzioni testi")
+        .accessibilityLabel(L10n.t("Opzioni testi"))
     }
 }
 
-/// Where lyrics come from: automatic (every source races, the best wins) or one of them.
-private struct LyricsSourceSheet: View {
+/// 15-source live switcher sheet.
+struct LyricsSourceSheet: View {
+    @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
+    @Environment(LyricsPrefs.self) private var prefs
+    @Environment(PhoneTheme.self) private var theme
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let allSources = lyricsSources()
         NavigationStack {
             List {
-                row(nil, "Automatica", "Tutte le fonti, vince la migliore", words: true)
-                Section("Fonti") {
-                    ForEach(lyricsSources(), id: \.id) { s in row(s.id, s.label, s.detail, words: s.words) }
+                row(nil, L10n.t("Automatica"), L10n.t("Tutte le fonti, vince la migliore"), words: true, needsKey: false)
+                Section(L10n.t("Fonti dei testi")) {
+                    ForEach(allSources, id: \.id) { s in
+                        row(s.id, s.label, s.detail, words: s.words, needsKey: s.needsKey)
+                    }
                 }
                 if let used = player.lyrics?.source {
-                    Section { Text("Questo testo viene da \(used)").foregroundStyle(.secondary) }
+                    Section {
+                        Text(L10n.tf("Questo testo viene da %@", used))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
-            .navigationTitle("Fonte dei testi")
+            .navigationTitle(L10n.t("Fonte dei testi"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fine") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.t("Fine")) { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
     }
 
-    private func row(_ id: String?, _ label: String, _ detail: String, words: Bool) -> some View {
-        Button {
+    private func row(_ id: String?, _ label: String, _ detail: String, words: Bool, needsKey: Bool) -> some View {
+        let disabledByKey = needsKey && prefs.paxsenixKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return Button {
+            prefs.source = id
             player.setLyricsSource(id)
+            player.loadLyrics(forceSource: id)
             dismiss()
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(label)
-                        if words { Text("PAROLE").font(.caption2.bold()).padding(.horizontal, 5).padding(.vertical, 1).background(Capsule().fill(Color.lfly.opacity(0.2))).foregroundStyle(Color.lfly) }
+                        if words {
+                            Text("PAROLE")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(theme.accent.opacity(0.2)))
+                                .foregroundStyle(theme.accent)
+                        }
+                        if needsKey {
+                            Text("KEY")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Color.orange.opacity(0.2)))
+                                .foregroundStyle(.orange)
+                        }
                     }
                     Text(detail).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if player.lyricsSource == id { Image(systemName: "checkmark").foregroundStyle(Color.lfly) }
+                if player.lyricsSource == id {
+                    Image(systemName: "checkmark").foregroundStyle(theme.accent)
+                }
             }
         }
         .buttonStyle(.plain)
+        .opacity(disabledByKey ? 0.55 : 1)
     }
 }
 
-/// The languages the iPhone translates into.
-private struct LanguageSheet: View {
+/// Supported Apple Translation target languages sheet.
+struct LyricsLanguageSheet: View {
     nonisolated static func supported() async -> Set<String> {
         let all = await LanguageAvailability().supportedLanguages
         return Set(all.compactMap { $0.languageCode?.identifier })
     }
 
+    nonisolated static func label(_ code: String) -> String {
+        Locale(identifier: L10n.activeCode).localizedString(forLanguageCode: code)?.capitalized ?? code.uppercased()
+    }
+
     @Environment(LyricsPrefs.self) private var prefs
+    @Environment(PhoneTheme.self) private var theme
     @Environment(\.dismiss) private var dismiss
     @State private var languages: [String] = []
 
@@ -462,19 +689,21 @@ private struct LanguageSheet: View {
                     dismiss()
                 } label: {
                     HStack {
-                        Text(LyricsPrefs.label(code))
+                        Text(Self.label(code))
                         Spacer()
-                        if code == prefs.targetLang { Image(systemName: "checkmark").foregroundStyle(Color.lfly) }
+                        if code == prefs.targetLang {
+                            Image(systemName: "checkmark").foregroundStyle(theme.accent)
+                        }
                     }
                 }
                 .buttonStyle(.plain)
             }
-            .navigationTitle("Lingua")
+            .navigationTitle(L10n.t("Lingua"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fine") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.t("Fine")) { dismiss() } } }
             .task {
                 let codes = await Self.supported()
-                languages = codes.sorted { LyricsPrefs.label($0) < LyricsPrefs.label($1) }
+                languages = codes.sorted { Self.label($0) < Self.label($1) }
             }
         }
     }

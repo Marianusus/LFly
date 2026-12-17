@@ -205,7 +205,7 @@ pub struct TranslationCache {
 
 impl TranslationCache {
     pub fn default_dir() -> Self {
-        let dir = dirs::cache_dir().map(|d| d.join("lfly").join("translations"));
+        let dir = crate::cache_dir().map(|d| d.join("lfly").join("translations"));
         Self { dir }
     }
 

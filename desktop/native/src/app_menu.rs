@@ -50,14 +50,30 @@ impl Global for MenuState {}
 /// The actions behind the menus and their keys; on macOS the menus themselves too. Linux and
 /// Windows have no menu bar, so the same actions get Ctrl keys there (Quit, Settings, the pages,
 /// full screen, the sidebar).
-pub fn install(nav: Entity<Nav>, model: Entity<PlayerModel>, ui: Entity<Ui>, settings: Entity<SettingsPage>, cx: &mut App) {
+pub fn install(nav: Entity<Nav>, model: Entity<PlayerModel>, ui: Entity<Ui>, settings: Entity<SettingsPage>, main_window: WindowId, cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &HideApp, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    // Closing the window keeps the music going, as Music does: the app hides and comes back
-    // from the Dock.
-    cx.on_action(|_: &CloseWindow, cx| cx.hide());
+    // Closing a secondary window (such as Console's VideoOut) closes only that window; closing
+    // the main window exits fullscreen first or hides the app so the music keeps playing.
+    cx.on_action(move |_: &CloseWindow, cx| {
+        if let Some(handle) = cx.active_window() {
+            if handle.window_id() != main_window {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                return;
+            }
+            let _ = handle.update(cx, |_, window, cx| {
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                } else {
+                    cx.hide();
+                }
+            });
+            return;
+        }
+        cx.hide();
+    });
     cx.on_action(|_: &Minimize, cx| on_window(cx, |w| w.minimize_window()));
     cx.on_action(|_: &Zoom, cx| on_window(cx, |w| w.zoom_window()));
     cx.on_action(|_: &BringAllToFront, cx| cx.activate(true));
@@ -209,10 +225,11 @@ fn set_dock(cx: &mut App) {
     if !cfg!(target_os = "macos") {
         return;
     }
-    static SHOWN: std::sync::Mutex<Option<(String, bool)>> = std::sync::Mutex::new(None);
+    static SHOWN: std::sync::Mutex<Option<(String, bool, crate::i18n::Lang)>> = std::sync::Mutex::new(None);
     let Some(state) = cx.try_global::<MenuState>() else { return };
     let pm = state.model.read(cx);
-    let now = pm.current().map(|t| (format!("{} – {}", t.title, t.artist), pm.state.as_ref().is_some_and(|s| s.playing)));
+    let lang = crate::i18n::lang();
+    let now = pm.current().map(|t| (format!("{} – {}", t.title, t.artist), pm.state.as_ref().is_some_and(|s| s.playing), lang));
     // The player notifies four times a second: the menu is built again only when it changes.
     {
         let mut shown = SHOWN.lock().unwrap();
@@ -221,7 +238,7 @@ fn set_dock(cx: &mut App) {
         }
         shown.clone_from(&now);
     }
-    let Some((title, playing)) = now else {
+    let Some((title, playing, _)) = now else {
         cx.set_dock_menu(Vec::new());
         return;
     };

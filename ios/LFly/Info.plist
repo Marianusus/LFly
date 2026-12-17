@@ -16,6 +16,23 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>org.sonora.lfly</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>lfly</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>LFly usa la fotocamera per scattare Momenti da condividere in chat e leggere i codici QR di LFly Party.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>LFly usa il microfono per registrare messaggi vocali da inviare in chat.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>NSLocalNetworkUsageDescription</key>

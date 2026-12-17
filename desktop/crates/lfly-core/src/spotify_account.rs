@@ -98,7 +98,7 @@ pub fn set_config_dir(dir: PathBuf) {
 }
 
 fn path() -> Option<PathBuf> {
-    CONFIG_DIR.get().cloned().or_else(dirs::config_dir).map(|d| d.join("lfly").join("spotify-account.json"))
+    CONFIG_DIR.get().cloned().or_else(crate::config_dir).map(|d| d.join("lfly").join("spotify-account.json"))
 }
 
 /// A token the web player gave a web view of the app itself (the iPhone has one; the desktop asks

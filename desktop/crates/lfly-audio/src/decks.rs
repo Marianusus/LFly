@@ -2269,7 +2269,11 @@ fn build<T: SizedSample + FromSample<f32>>(
                     Xrun => {
                         failed.xruns.fetch_add(1, Ordering::Relaxed);
                     }
-                    DeviceChanged | RealtimeDenied => log::debug!("decks output: {err}"),
+                    RealtimeDenied => log::debug!("decks output: {err}"),
+                    DeviceNotAvailable | DeviceChanged | StreamInvalidated => {
+                        log::info!("decks output device changed/unavailable ({err}), reopening");
+                        failed.failed.store(true, Ordering::SeqCst);
+                    }
                     _ => {
                         log::warn!("decks output error: {err}");
                         failed.failed.store(true, Ordering::SeqCst);

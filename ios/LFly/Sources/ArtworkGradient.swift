@@ -21,7 +21,6 @@ struct ArtworkGradient: Equatable {
         else { return .fallback }
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
         guard let data = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return .fallback }
-        // CGContext rows run bottom-up in memory order here: row 0 is the image's top.
         func band(_ from: Int, _ to: Int) -> (Int, Int, Int) {
             var r = 0, g = 0, b = 0, n = 0
             for y in from..<to {
@@ -68,36 +67,84 @@ extension Color {
         self.init(red: Double(rgb.0) / 255, green: Double(rgb.1) / 255, blue: Double(rgb.2) / 255)
     }
 
-    /// LFly's accent (the phone's default, emerald).
-    static let lfly = Color(red: 0x30 / 255, green: 0xD1 / 255, blue: 0x58 / 255)
+    /// Relative WCAG luminance in 0...1.
+    var relativeLuminance: Double {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
+        func lin(_ v: CGFloat) -> Double {
+            let d = Double(v)
+            return d <= 0.04045 ? d / 12.92 : pow((d + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+
+    /// HSV components (h in 0...360, s in 0...1, v in 0...1).
+    var hsvComponents: (h: Double, s: Double, v: Double) {
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(self).getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+        return (Double(h) * 360, Double(s), Double(b))
+    }
+
+    /// Linear blend between self and `other`.
+    func mixed(with other: Color, _ t: Double) -> Color {
+        let f = min(max(t, 0), 1)
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        UIColor(self).getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        UIColor(other).getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        return Color(
+            red: Double(r1) + Double(r2 - r1) * f,
+            green: Double(g1) + Double(g2 - g1) * f,
+            blue: Double(b1) + Double(b2 - b1) * f,
+            opacity: Double(a1) + Double(a2 - a1) * f
+        )
+    }
 }
 
-/// Covers' gradients and images, by URL, so a song change never samples the same picture twice.
+/// Covers' gradients and images, by URL, deduplicating in-flight requests so covers load once.
 @MainActor
 final class ArtworkCache {
     static let shared = ArtworkCache()
     private var gradients: [String: ArtworkGradient] = [:]
-    private var images: [String: UIImage] = [:]
+    private let images = NSCache<NSString, UIImage>()
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+
+    private init() {
+        images.countLimit = 120
+    }
+
+    func cachedImage(_ url: String?) -> UIImage? {
+        guard let url, !url.isEmpty else { return nil }
+        return images.object(forKey: url as NSString)
+    }
 
     func gradient(_ url: String?) async -> ArtworkGradient {
         guard let url, let u = URL(string: url) else { return .fallback }
         if let g = gradients[url] { return g }
         guard let image = await image(url, u) else { return .fallback }
         let g = ArtworkGradient.from(image)
+        if gradients.count > 120 { gradients.removeAll() }
         gradients[url] = g
         return g
     }
 
     func clear() {
         gradients.removeAll()
-        images.removeAll()
+        images.removeAllObjects()
     }
 
     func image(_ url: String, _ u: URL) async -> UIImage? {
-        if let i = images[url] { return i }
-        guard let (data, _) = try? await URLSession.shared.data(from: u), let i = UIImage(data: data) else { return nil }
-        if images.count > 40 { images.removeAll() }
-        images[url] = i
-        return i
+        if let i = images.object(forKey: url as NSString) { return i }
+        if let task = inFlight[url] { return await task.value }
+        let task = Task<UIImage?, Never> {
+            guard let (data, _) = try? await URLSession.shared.data(from: u),
+                  let img = UIImage(data: data) else { return nil }
+            return img
+        }
+        inFlight[url] = task
+        let img = await task.value
+        inFlight.removeValue(forKey: url)
+        if let img { images.setObject(img, forKey: url as NSString) }
+        return img
     }
 }
