@@ -25,8 +25,8 @@ android {
         applicationId = "org.sonora.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "1.10.2.5"
+        versionCode = 25
+        versionName = "1.10.2.6"
 
         if (!abiFilter.isNullOrBlank()) {
             ndk {
