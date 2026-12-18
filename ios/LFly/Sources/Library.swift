@@ -550,6 +550,8 @@ final class Library {
 
     private func performDownload(_ song: Song, core: Core) async {
         defer { downloading[song.id] = nil }
+        await PoTokenProvider.shared.install(on: core, songId: song.id)
+        defer { core.clearPoSession() }
         do {
             let stream = try await core.stream(song: song)
             log.info("download \(song.title, privacy: .public): \(stream.provider, privacy: .public) \(stream.mime, privacy: .public)")
