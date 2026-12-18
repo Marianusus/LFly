@@ -152,6 +152,19 @@ struct Inner {
     monochrome_paused_until: std::sync::atomic::AtomicU64,
     /// InnerTube language (`hl`) and region (`gl`) for WEB_REMIX requests.
     locale: Mutex<(String, String)>,
+    /// A PO token session (visitor id and its tokens) from a BotGuard host such as the phone's
+    /// hidden WebView. Without one the VISIONOS player is asked anonymously, as before.
+    po_session: Mutex<Option<PoSession>>,
+    /// The PO session's visitor was refused (LOGIN_REQUIRED): the host should mint a new one.
+    po_renewal: std::sync::atomic::AtomicBool,
+}
+
+/// A visitor id and the PO tokens minted against it: one for `/player`, one for the media urls.
+#[derive(Clone)]
+struct PoSession {
+    visitor: String,
+    player_token: String,
+    stream_token: String,
 }
 
 /// YouTube Music client. Cheap to clone: clones share the HTTP pool, the
@@ -165,6 +178,12 @@ impl std::fmt::Debug for YtMusic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("YtMusic").field("config", &self.inner.config).finish_non_exhaustive()
     }
+}
+
+/// The stream url with the visitor-bound `pot` token appended.
+fn with_pot(url: &str, token: &str) -> String {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{separator}pot={token}")
 }
 
 fn random_cpn() -> String {
@@ -291,6 +310,8 @@ impl YtMusic {
                 source: Mutex::new(crate::stream::PlaybackSource::Auto),
                 monochrome_paused_until: std::sync::atomic::AtomicU64::new(0),
                 locale: Mutex::new(("en".into(), "US".into())),
+                po_session: Mutex::new(None),
+                po_renewal: std::sync::atomic::AtomicBool::new(false),
             }),
         })
     }
@@ -526,7 +547,7 @@ impl YtMusic {
         let vid = video_id_of(video_id).ok_or_else(|| Error::InvalidInput(format!("bad video id {video_id}")))?;
         let mut last_err: Option<Error> = None;
 
-        if let Some(root) = self.vision_player(&vid).await {
+        if let Some((root, _)) = self.vision_player(&vid).await {
             if let Some(base_url) = pick_caption_url(&root) {
                 match self.fetch_timedtext_json3(&base_url, VISIONOS_UA).await {
                     Ok(json3) => return Ok(Some(json3)),
@@ -893,6 +914,30 @@ impl YtMusic {
         *self.inner.source.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Installs a PO token session minted by a BotGuard host (the iPhone's hidden WebView): the
+    /// VISIONOS player is then asked with that visitor and its token, and the media url carries
+    /// the stream token, so a carrier that caps anonymous clients cannot stop the song early.
+    pub fn set_po_session(&self, visitor: String, player_token: String, stream_token: String) {
+        *self.inner.po_session.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(PoSession { visitor, player_token, stream_token });
+        self.inner.po_renewal.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Forgets the PO token session: the player goes back to anonymous requests.
+    pub fn clear_po_session(&self) {
+        *self.inner.po_session.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.inner.po_renewal.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Takes (and clears) the "mint a new visitor" hint, set when YouTube refused the session.
+    pub fn take_po_renewal(&self) -> bool {
+        self.inner.po_renewal.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn po_session(&self) -> Option<PoSession> {
+        self.inner.po_session.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// The song on Monochrome, unless it is resting after it stopped answering (then, and when
     /// a lookup finds no instance answering or runs out of time, it rests ten minutes).
     async fn monochrome(&self, track: &Track) -> Option<StreamSource> {
@@ -1039,10 +1084,16 @@ impl YtMusic {
     async fn resolve_innertube(&self, video_id: &str) -> Innertube {
         let pref = self.preference();
         let (mut partial, mut refused) = (None, false);
-        if let Some(root) = self.vision_player(video_id).await {
+        if let Some((root, po)) = self.vision_player(video_id).await {
             if let Some(mut s) = stream::select_best_audio_format(&root, pref) {
-                s.provider = "YouTube Music (VISIONOS)".into();
+                s.provider = match &po {
+                    Some(_) => "YouTube Music (VISIONOS+PO)".into(),
+                    None => "YouTube Music (VISIONOS)".into(),
+                };
                 s.user_agent = Some(VISIONOS_UA.into());
+                if let Some(session) = &po {
+                    s.url = with_pot(&s.url, &session.stream_token);
+                }
                 match self.probe_googlevideo(&s, VISIONOS_UA).await {
                     Served::Whole => return Innertube::Whole(s),
                     Served::Start => partial = Some(s),
@@ -1092,12 +1143,17 @@ impl YtMusic {
         slot.clone()
     }
 
-    async fn vision_player_once(&self, video_id: &str, visitor: Option<&str>) -> Option<Value> {
+    async fn vision_player_once(
+        &self,
+        video_id: &str,
+        visitor: Option<&str>,
+        po: Option<&PoSession>,
+    ) -> Option<Value> {
         let mut client = json!({"clientName": "VISIONOS", "clientVersion": VISIONOS_VERSION, "hl": "en", "gl": "US"});
         if let Some(v) = visitor {
             client["visitorData"] = json!(v);
         }
-        let body = json!({
+        let mut body = json!({
             "context": { "client": client },
             "videoId": video_id,
             "contentCheckOk": true,
@@ -1105,6 +1161,9 @@ impl YtMusic {
             "cpn": random_cpn(),
             "playbackContext": { "contentPlaybackContext": { "html5Preference": "HTML5_PREF_WANTS" } }
         });
+        if let Some(session) = po {
+            body["serviceIntegrityDimensions"] = json!({ "poToken": session.player_token });
+        }
         let mut req = self
             .inner
             .http
@@ -1128,16 +1187,30 @@ impl YtMusic {
         }
     }
 
-    /// VISIONOS `/player`; on LOGIN_REQUIRED the visitor id is renewed once.
-    async fn vision_player(&self, video_id: &str) -> Option<Value> {
+    /// VISIONOS `/player`, with the PO session when one is installed. Anonymous requests renew
+    /// the visitor id once on LOGIN_REQUIRED; a PO session cannot be renewed here (the visitor
+    /// comes from the host), so the renewal is only flagged and the callers fall through.
+    async fn vision_player(&self, video_id: &str) -> Option<(Value, Option<PoSession>)> {
+        if let Some(session) = self.po_session() {
+            let root = self.vision_player_once(video_id, Some(&session.visitor), Some(&session)).await?;
+            if stream::playability_status(&root).as_deref() == Some("LOGIN_REQUIRED") {
+                log::debug!("VISIONOS+PO LOGIN_REQUIRED for {video_id}: a fresh visitor is needed");
+                self.inner.po_renewal.store(true, std::sync::atomic::Ordering::Relaxed);
+                return None;
+            }
+            return Some((root, Some(session)));
+        }
+
         let visitor = self.vision_visitor(false).await;
-        let root = self.vision_player_once(video_id, visitor.as_deref()).await?;
-        if stream::playability_status(&root).as_deref() == Some("LOGIN_REQUIRED") {
+        let root = self.vision_player_once(video_id, visitor.as_deref(), None).await?;
+        let root = if stream::playability_status(&root).as_deref() == Some("LOGIN_REQUIRED") {
             log::debug!("VISIONOS LOGIN_REQUIRED for {video_id}, renewing the visitor id");
             let visitor = self.vision_visitor(true).await;
-            return self.vision_player_once(video_id, visitor.as_deref()).await;
-        }
-        Some(root)
+            self.vision_player_once(video_id, visitor.as_deref(), None).await?
+        } else {
+            root
+        };
+        Some((root, None))
     }
 
     /// Keyless ANDROID `/player` on www.youtube.com (fallback for captions).
@@ -1519,5 +1592,29 @@ mod tests {
         assert_eq!(yt.probe_googlevideo(&stream(|_| false, len), "ua").await, Served::No);
         // Without a length the start is all there is to ask for.
         assert_eq!(yt.probe_googlevideo(&stream(|to| to <= 1, None), "ua").await, Served::Whole);
+    }
+}
+
+#[cfg(test)]
+mod po_tests {
+    use super::*;
+
+    #[test]
+    fn pot_goes_on_the_query_string() {
+        assert_eq!(with_pot("https://x/y?a=1", "tok"), "https://x/y?a=1&pot=tok");
+        assert_eq!(with_pot("https://x/y", "tok"), "https://x/y?pot=tok");
+    }
+
+    #[test]
+    fn session_is_set_and_cleared() {
+        let yt = YtMusic::new().unwrap();
+        assert!(yt.po_session().is_none());
+        yt.set_po_session("visitor".into(), "player".into(), "stream".into());
+        let session = yt.po_session().unwrap();
+        assert_eq!(session.visitor, "visitor");
+        assert_eq!(session.player_token, "player");
+        assert!(!yt.take_po_renewal());
+        yt.clear_po_session();
+        assert!(yt.po_session().is_none());
     }
 }

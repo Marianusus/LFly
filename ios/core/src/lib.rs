@@ -597,6 +597,22 @@ impl Core {
         self.streams.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
+    /// Installs a PO token session minted by the hidden WebView (visitor id, `/player` token,
+    /// stream-url token). Without one the player asks YouTube anonymously, as before.
+    pub fn set_po_session(&self, visitor: String, player_token: String, stream_token: String) {
+        self.yt.set_po_session(visitor, player_token, stream_token);
+    }
+
+    /// Forgets the PO token session (Wi-Fi, or BotGuard unavailable).
+    pub fn clear_po_session(&self) {
+        self.yt.clear_po_session();
+    }
+
+    /// Whether YouTube refused the visitor and the WebView should mint a fresh one.
+    pub fn take_po_renewal(&self) -> bool {
+        self.yt.take_po_renewal()
+    }
+
     fn cached_stream(&self, id: &str) -> Option<AudioStream> {
         let cache = self.streams.lock().unwrap_or_else(|e| e.into_inner());
         cache.get(id).filter(|(_, until)| *until > unix_now()).map(|(s, _)| s.clone())

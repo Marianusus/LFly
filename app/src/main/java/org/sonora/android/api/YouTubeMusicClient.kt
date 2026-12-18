@@ -10,7 +10,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import org.sonora.android.api.potoken.PoTokenProvider
+import org.sonora.android.api.potoken.PoTokens
 import org.sonora.android.auth.GoogleSession
+import org.sonora.android.data.NetworkMonitor
 import org.sonora.android.auth.YouTubeAccount
 import org.sonora.android.auth.YouTubeAuth
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -73,6 +76,7 @@ open class YouTubeMusicClient(
         internal const val VISIONOS_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
         private const val VISIONOS_CLIENT_NAME = "VISIONOS"
         private const val VISIONOS_CLIENT_VERSION = "1.02"
+
         private const val VISIONOS_CLIENT_ID = "101"
         private const val WEB_ORIGIN = "https://www.youtube.com"
         private val VISITOR_REGEX = Regex("\"(Cg[A-Za-z0-9%_+=-]{20,})\"")
@@ -80,6 +84,7 @@ open class YouTubeMusicClient(
 
         private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
         private val DUR_PARAM_REGEX = Regex("[?&]dur=(\\d+(?:\\.\\d+)?)")
+        private val CLEN_PARAM_REGEX = Regex("[?&]clen=(\\d+)")
 
         fun isValidVideoId(id: String): Boolean = VIDEO_ID_REGEX.matches(id)
 
@@ -1018,15 +1023,34 @@ open class YouTubeMusicClient(
             val requestId = track.id
             val videoId = resolveVideoId(track) ?: return@withContext null
 
-            // 1. Guest VISIONOS client first: direct (non-ciphered) urls, no API key.
+            // On a mobile network YouTube caps anonymous clients after the first megabyte, so
+            // there the signed request goes first; on Wi-Fi the plain one is faster and enough.
             var probeUa = VISIONOS_UA
-            var info = fetchVisionOsPlayer(videoId)?.let { selectBestAudioFormat(it) }
-            if (info != null && !probeStreamUrl(info.url, probeUa)) {
-                Log.w(TAG, "VISIONOS stream url refused for $videoId, trying fallback clients")
-                info = null
+            val onCellular = NetworkMonitor.isOnline.value && !NetworkMonitor.isWifiOrEthernet.value
+
+            var info: AudioFormatInfo? = null
+            if (onCellular) {
+                info = resolveVisionOsWithToken(videoId)?.takeIf { probeStreamUrl(it.url, probeUa) }
+                if (info != null) Log.i(TAG, "VISIONOS+PO stream resolved for $videoId")
             }
 
-            // 2. Existing fallback chain: ANDROID_MUSIC, then IOS.
+            // 1. Guest VISIONOS client: direct (non-ciphered) urls, no API key.
+            if (info == null) {
+                info = fetchVisionOsPlayer(videoId)?.let { selectBestAudioFormat(it) }
+                if (info != null && !probeStreamUrl(info.url, probeUa)) {
+                    Log.w(TAG, "VISIONOS stream url refused for $videoId, trying fallback clients")
+                    info = null
+                }
+            }
+
+            // 2. The same client with a PO token: YouTube sees a genuine browser session and
+            //    serves the whole song on carriers that cap anonymous clients.
+            if (info == null && !onCellular) {
+                val signed = resolveVisionOsWithToken(videoId)
+                if (signed != null && probeStreamUrl(signed.url, probeUa)) info = signed
+            }
+
+            // 3. Existing fallback chain: ANDROID_MUSIC, then IOS.
             if (info == null) {
                 info = fetchPlayer(videoId, YtmClient.ANDROID_MUSIC)?.let { selectBestAudioFormat(it) }
                 probeUa = ANDROID_MUSIC_UA
@@ -1059,6 +1083,42 @@ open class YouTubeMusicClient(
      * Convenience wrapper returning only the direct audio URL.
      */
     suspend fun resolveStreamUrl(track: Track): String? = resolveStream(track)?.url
+
+    /**
+     * The VISIONOS player again, this time with a PO token: YouTube treats the request as coming
+     * from a real browser session, so a carrier that throttles anonymous clients cannot cap the
+     * song to its first megabyte. Null when BotGuard is unavailable or the request fails.
+     */
+    private suspend fun resolveVisionOsWithToken(videoId: String): AudioFormatInfo? =
+        withContext(Dispatchers.IO) {
+            val tokens = PoTokenProvider.tokensFor(videoId) ?: return@withContext null
+            var root = requestVisionOsPlayer(videoId, tokens.visitorData, tokens.playerToken)
+                ?: return@withContext null
+            if (playabilityStatus(root) == "LOGIN_REQUIRED") {
+                // The visitor session is spent: a new one (and a new token) is minted once.
+                Log.d(TAG, "VISIONOS+PO LOGIN_REQUIRED for $videoId, renewing the visitor")
+                PoTokenProvider.invalidate()
+                val renewed = PoTokenProvider.tokensFor(videoId) ?: return@withContext null
+                root = requestVisionOsPlayer(videoId, renewed.visitorData, renewed.playerToken)
+                    ?: return@withContext null
+                playabilityStatus(root)?.let { status ->
+                    if (status != "OK") Log.d(TAG, "VISIONOS+PO status $status for $videoId")
+                }
+                val retried = selectBestAudioFormat(root) ?: return@withContext null
+                return@withContext retried.copy(
+                    url = appendQueryParam(retried.url, "pot", renewed.streamToken)
+                )
+            }
+            playabilityStatus(root)?.let { status ->
+                if (status != "OK") Log.d(TAG, "VISIONOS+PO status $status for $videoId")
+            }
+            val format = selectBestAudioFormat(root) ?: return@withContext null
+            // The media url itself must carry the visitor-bound token, or the CDN refuses it.
+            format.copy(url = appendQueryParam(format.url, "pot", tokens.streamToken))
+        }
+
+    private fun appendQueryParam(url: String, name: String, value: String): String =
+        url + (if (url.contains('?')) '&' else '?') + name + "=" + value
 
     private suspend fun resolveVideoId(track: Track): String? {
         val raw = track.id.removePrefix("yt_").trim()
@@ -1118,7 +1178,11 @@ open class YouTubeMusicClient(
         return root
     }
 
-    private fun requestVisionOsPlayer(videoId: String, visitorData: String?): JsonObject? {
+    private fun requestVisionOsPlayer(
+        videoId: String,
+        visitorData: String?,
+        poToken: String? = null
+    ): JsonObject? {
         val clientObj = JsonObject().apply {
             addProperty("clientName", VISIONOS_CLIENT_NAME)
             addProperty("clientVersion", VISIONOS_CLIENT_VERSION)
@@ -1132,6 +1196,11 @@ open class YouTubeMusicClient(
             addProperty("contentCheckOk", true)
             addProperty("racyCheckOk", true)
             addProperty("cpn", randomCpn())
+            if (!poToken.isNullOrBlank()) {
+                add("serviceIntegrityDimensions", JsonObject().apply {
+                    addProperty("poToken", poToken)
+                })
+            }
             add("playbackContext", JsonObject().apply {
                 add("contentPlaybackContext", JsonObject().apply {
                     addProperty("html5Preference", "HTML5_PREF_WANTS")
@@ -1173,11 +1242,28 @@ open class YouTubeMusicClient(
         null
     }
 
-    private fun probeStreamUrl(url: String, userAgent: String): Boolean = try {
+    /**
+     * Probes a googlevideo url at its end when its length is known. On some networks (mobile
+     * carriers) YouTube serves only the first megabyte of a url and refuses the rest with 403:
+     * a probe of the first bytes passes there, and playback then fails on every song.
+     */
+    private fun probeStreamUrl(url: String, userAgent: String): Boolean {
+        val length = CLEN_PARAM_REGEX.find(url)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        val range = if (length != null && length > 2) "${length - 2}-${length - 1}" else "0-1"
+        val served = probeRange(url, userAgent, range)
+        if (!served && range != "0-1" && probeRange(url, userAgent, "0-1")) {
+            Log.w(TAG, "YouTube serves only the start of this stream on this network: treated as refused")
+        }
+        return served
+    }
+
+    private fun probeRange(url: String, userAgent: String, range: String): Boolean = try {
         val request = Request.Builder()
             .url(url)
-            .header("Range", "bytes=0-1")
+            .header("Range", "bytes=$range")
             .header("User-Agent", userAgent)
+            .header("Origin", WEB_ORIGIN)
+            .header("Referer", "$WEB_ORIGIN/")
             .get()
             .build()
         client.newCall(request).execute().use { response ->

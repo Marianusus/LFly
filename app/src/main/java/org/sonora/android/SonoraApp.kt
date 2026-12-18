@@ -69,6 +69,11 @@ class SonoraApp : Application() {
         appCacheDir = cacheDir
         Log.i(TAG, "Initializing Sonora Application Container")
 
+        // 0. App Check: Firestore and Auth attach a Play Integrity token, so the project can tell
+        // the real LFly from scripts that copied its Firebase config. Not on debuggable builds,
+        // whose signature Play Integrity would not recognise anyway.
+        installAppCheck()
+
         // 1. Initialize native audio disk cache (SimpleCache with 200MB LRU)
         AudioCacheManager.init(this)
 
@@ -76,6 +81,10 @@ class SonoraApp : Application() {
         DownloadManager.init(this)
         NetworkMonitor.init(this)
         org.sonora.android.data.InstallPing.pingIfDue(this)
+
+        // 1a-bis. PO token generator (hidden WebView running YouTube's BotGuard): without it
+        // YouTube caps streams to the first megabyte on mobile networks.
+        org.sonora.android.api.potoken.PoTokenProvider.init(this)
 
         // 1b. Initialize persisted audio-source preferences (global + per-track overrides)
         TrackSourcePreferences.init(this)
@@ -151,6 +160,18 @@ class SonoraApp : Application() {
             bindService(intent, serviceConnection, BIND_AUTO_CREATE)
         } catch (e: Exception) {
             Log.e(TAG, "Failed binding SonoraMediaSessionService during initialization", e)
+        }
+    }
+
+    private fun installAppCheck() {
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) return
+        try {
+            com.google.firebase.FirebaseApp.initializeApp(this)
+            com.google.firebase.appcheck.FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory.getInstance()
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "App Check not installed: ${e.message}")
         }
     }
 }

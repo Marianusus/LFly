@@ -773,12 +773,35 @@ final class Player {
 
     private func stream(for song: Song) async throws -> AudioStream {
         if let s = ready.removeValue(forKey: song.id) { return s }
-        if let override = trackOverrides[song.id], override != playbackSource {
-            core.setPlaybackSource(name: override)
-            defer { core.setPlaybackSource(name: playbackSource) }
-            return try await core.stream(song: song)
+        await installPoSession(for: song)
+        defer { core.clearPoSession() }
+        do {
+            let stream: AudioStream
+            if let override = trackOverrides[song.id], override != playbackSource {
+                core.setPlaybackSource(name: override)
+                defer { core.setPlaybackSource(name: playbackSource) }
+                stream = try await core.stream(song: song)
+            } else {
+                stream = try await core.stream(song: song)
+            }
+            await renewPoSessionIfAsked()
+            return stream
+        } catch {
+            await renewPoSessionIfAsked()
+            throw error
         }
-        return try await core.stream(song: song)
+    }
+
+    /// On a mobile network YouTube caps anonymous clients after the first megabyte: hand the core
+    /// a PO token session minted by the hidden WebView, so the whole song is served. Wi-Fi keeps
+    /// the plain, faster anonymous requests.
+    private func installPoSession(for song: Song) async {
+        await PoTokenProvider.shared.install(on: core, songId: song.id)
+    }
+
+    /// YouTube refused the visitor: the next resolution mints a new one.
+    private func renewPoSessionIfAsked() async {
+        if core.takePoRenewal() { await PoTokenProvider.shared.invalidate() }
     }
 
     private static func formatStreamInfo(_ s: AudioStream) -> String {
