@@ -1115,7 +1115,7 @@ impl DjDecks {
 
     fn pause_player(&mut self, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
-        if m.playing() && m.remote.is_none() {
+        if m.wants_play() && m.remote.is_none() {
             m.command(protocol::CMD_PAUSE, 0);
         }
     }

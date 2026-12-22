@@ -1858,7 +1858,7 @@ class MusicRepository(
                 parsedTitle = parts[1].trim()
             }
             else -> {
-                parsedArtist = "Scaricato (yt-dlp)"
+                parsedArtist = UNKNOWN_LOCAL_ARTIST
                 parsedTitle = cleanBaseName
             }
         }

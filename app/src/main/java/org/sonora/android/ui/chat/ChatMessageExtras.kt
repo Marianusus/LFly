@@ -1,5 +1,6 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.theme.rememberContinuousFloat
 import org.sonora.android.ui.haptics.rememberLFlyHaptics
 import org.sonora.android.ui.haptics.Haptic
 import android.content.ContentValues
@@ -441,11 +442,11 @@ internal fun VoiceRecordingBar(
     onSend: () -> Unit,
 ) {
     val scheme = LocalBackgroundScheme.current
-    val pulse = rememberInfiniteTransition(label = "recPulse")
-    val dotAlpha by pulse.animateFloat(
+    val dotAlpha by rememberContinuousFloat(
         initialValue = 0.35f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(400), RepeatMode.Reverse),
+        still = 1f,
         label = "recDot"
     )
     Row(

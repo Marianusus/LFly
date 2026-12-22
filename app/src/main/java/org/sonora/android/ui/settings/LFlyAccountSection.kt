@@ -46,54 +46,58 @@ internal fun LFlyAccountSection() {
     val context = LocalContext.current
     val scheme = LocalBackgroundScheme.current
     val user by LFlyAccount.user.collectAsState()
+    val leaving by LFlyAccount.leaving.collectAsState()
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(scheme.glassTint)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            stringResource(R.string.account_lfly_title),
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-            color = scheme.onBackground
-        )
-        val signedIn = user
-        if (signedIn == null) {
-            Text(stringResource(R.string.account_lfly_body), style = MaterialTheme.typography.bodySmall, color = scheme.onBackgroundSecondary)
-            Button(onClick = {
-                error = null
-                (context as? Activity)?.let { activity ->
-                    scope.launch { LFlyAccount.signIn(activity).onFailure { error = it.message } }
-                }
-            }) { Text(stringResource(R.string.account_sign_in_google)) }
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier.size(40.dp).clip(CircleShape).background(scheme.accent.copy(alpha = 0.3f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (signedIn.photoUrl != null) {
-                        AsyncImage(model = signedIn.photoUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(40.dp))
-                    } else {
-                        Icon(Icons.Default.Person, contentDescription = null, tint = scheme.onBackground)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(scheme.glassTint)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                stringResource(R.string.account_lfly_title),
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = scheme.onBackground
+            )
+            val signedIn = user ?: leaving
+            if (signedIn == null) {
+                Text(stringResource(R.string.account_lfly_body), style = MaterialTheme.typography.bodySmall, color = scheme.onBackgroundSecondary)
+                Button(onClick = {
+                    error = null
+                    (context as? Activity)?.let { activity ->
+                        scope.launch { LFlyAccount.signIn(activity).onFailure { error = it.message } }
                     }
-                }
-                Spacer(Modifier.size(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(signedIn.name, color = scheme.onBackground, fontWeight = FontWeight.SemiBold)
-                    signedIn.email?.let { Text(it, color = scheme.onBackgroundSecondary, style = MaterialTheme.typography.bodySmall) }
-                }
-                TextButton(onClick = { scope.launch { LFlyAccount.signOut(context) } }) {
-                    Text(stringResource(R.string.account_sign_out), color = scheme.onBackgroundSecondary)
+                }) { Text(stringResource(R.string.account_sign_in_google)) }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier.size(40.dp).clip(CircleShape).background(scheme.accent.copy(alpha = 0.3f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (signedIn.photoUrl != null) {
+                            AsyncImage(model = signedIn.photoUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(40.dp))
+                        } else {
+                            Icon(Icons.Default.Person, contentDescription = null, tint = scheme.onBackground)
+                        }
+                    }
+                    Spacer(Modifier.size(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(signedIn.name, color = scheme.onBackground, fontWeight = FontWeight.SemiBold)
+                        signedIn.email?.let { Text(it, color = scheme.onBackgroundSecondary, style = MaterialTheme.typography.bodySmall) }
+                    }
+                    TextButton(onClick = { scope.launch { LFlyAccount.signOut(context) } }) {
+                        Text(stringResource(R.string.account_sign_out), color = scheme.onBackgroundSecondary)
+                    }
                 }
             }
         }
+        AccountDeletionGroup(account = user ?: leaving, halfDeleted = user == null && leaving != null)
     }
 }
 

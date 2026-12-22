@@ -98,6 +98,7 @@ impl Render for LyricsPage {
                         .children(cover.map(|i| crate::covers::fade(i.id(), img(i).size_full().object_fit(ObjectFit::Cover).rounded(px(12.)))))
                         .child(
                             div()
+                                .id("lyr-expand")
                                 .absolute()
                                 .right(px(10.))
                                 .bottom(px(10.))

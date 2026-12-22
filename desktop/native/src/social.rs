@@ -11,10 +11,11 @@ use lfly_connect::protocol::{
     TrackRef, CMD_NEXT, CMD_PAUSE, CMD_PLAY, CMD_PREVIOUS, CMD_SEEK, EDIT_ADD, EDIT_NEXT,
 };
 use lfly_core::social::chat::SocialClient;
+use lfly_core::social::delete::{DeleteError, Step};
 use lfly_core::social::{
     now_ms, ChatReply, ChatThread, FriendEntry, FriendNote, LFlyProfile, Moment, NoteTag,
     PhotoChange, PrivacyPrefs, ProfileCard, SharedPlaylist, SocialUser, TaggedArtist,
-    JAM_MAX_QUEUE_WINDOW,
+    ACCOUNT_GONE, JAM_MAX_QUEUE_WINDOW,
 };
 
 use crate::core::{runtime, Core};
@@ -68,6 +69,28 @@ impl JamSession {
     }
 }
 
+/// Where the deletion of the account is (delete_account.rs shows it).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Deletion {
+    #[default]
+    Idle,
+    /// Google's window is open for the fresh sign-in.
+    SigningIn,
+    Drive,
+    Working(Step),
+    /// Google's window was closed: nothing has changed.
+    Cancelled,
+    /// The backup on Drive is still there, and so is the account.
+    DriveFailed,
+    Failed(DeleteError),
+}
+
+impl Deletion {
+    pub fn busy(&self) -> bool {
+        matches!(self, Deletion::SigningIn | Deletion::Drive | Deletion::Working(_))
+    }
+}
+
 pub struct SocialModel {
     core: Arc<Core>,
     client: Arc<SocialClient>,
@@ -76,6 +99,10 @@ pub struct SocialModel {
     pub my_note: Option<FriendNote>,
     pub privacy: PrivacyPrefs,
     pub signing_in: bool,
+    pub deletion: Deletion,
+    /// A deletion started (now or before a restart) and has not finished: nothing is published
+    /// and the chats are not asked for until it does, or the account signs out.
+    pub deletion_pending: bool,
     pub threads: Vec<ChatThread>,
     pub active_chat_id: Option<String>,
     pub chat_open: bool,
@@ -96,6 +123,8 @@ pub struct SocialModel {
     /// Currently playing voice note message ID (if any).
     pub playing_voice_id: Option<String>,
     voice_child: Option<std::process::Child>,
+    /// The app's own player on a voice note, where no program for it is installed (Windows).
+    voice_player: Option<(lfly_audio::Player, tokio::sync::broadcast::Receiver<lfly_audio::PlayerEvent>)>,
     last_published_now: Option<(Option<String>, bool)>,
     last_typing_sent: HashMap<String, Instant>,
     _subs: Vec<Subscription>,
@@ -103,6 +132,29 @@ pub struct SocialModel {
     _presence_task: Option<Task<()>>,
     _jam_task: Option<Task<()>>,
     _voice_task: Option<Task<()>>,
+}
+
+/// Whether the app's own player is done with a voice note, saying so when it could not play it.
+fn voice_over(events: &mut tokio::sync::broadcast::Receiver<lfly_audio::PlayerEvent>, cx: &mut App) -> bool {
+    use lfly_audio::PlayerEvent as Voice;
+    use tokio::sync::broadcast::error::TryRecvError;
+    loop {
+        match events.try_recv() {
+            Ok(Voice::Ended) => return true,
+            Ok(Voice::NoOutput { .. }) => {
+                Toasts::say(tr("Nessun dispositivo audio"), cx);
+                return true;
+            }
+            Ok(Voice::Error { message }) => {
+                log::warn!("voice note: {message}");
+                Toasts::say(tr("Installa ffplay o mpv per ascoltare le note vocali"), cx);
+                return true;
+            }
+            Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Closed) => return true,
+        }
+    }
 }
 
 struct SocialGlobal(Entity<SocialModel>);
@@ -134,7 +186,9 @@ fn load_nudge() -> i64 {
 impl SocialModel {
     pub fn start(core: Arc<Core>, player: Entity<PlayerModel>, cx: &mut App) -> Entity<Self> {
         let client = Arc::new(SocialClient::new());
-        let saved_user = lfly_core::social::auth::load().map(|a| SocialUser {
+        let saved = lfly_core::social::auth::load();
+        let deletion_pending = saved.as_ref().is_some_and(|a| a.deletion_pending);
+        let saved_user = saved.map(|a| SocialUser {
             uid: a.uid,
             email: a.email,
             display_name: a.display_name,
@@ -163,6 +217,8 @@ impl SocialModel {
                 my_note: None,
                 privacy,
                 signing_in: false,
+                deletion: Deletion::Idle,
+                deletion_pending,
                 threads: Vec::new(),
                 active_chat_id: None,
                 chat_open: false,
@@ -181,6 +237,7 @@ impl SocialModel {
                 friend_lists: HashMap::new(),
                 playing_voice_id: None,
                 voice_child: None,
+                voice_player: None,
                 last_published_now: None,
                 last_typing_sent: HashMap::new(),
                 _subs: vec![sub],
@@ -191,7 +248,7 @@ impl SocialModel {
             }
         });
         cx.set_global(SocialGlobal(e.clone()));
-        if signed_in {
+        if signed_in && !deletion_pending {
             e.update(cx, |m, cx| m.boot_signed_in(cx));
         }
         e
@@ -260,8 +317,8 @@ impl SocialModel {
                     Ok(None) => {}
                     Err(e) => {
                         log::warn!("LFly Social sign-in: {e}");
-                        this.error = Some(e);
-                        Toasts::say(tr("Accesso LFly non riuscito"), cx);
+                        crate::web_runtime::sign_in_failed(&e, tr("Accesso LFly non riuscito"), cx);
+                        this.error = Some(crate::web_runtime::reason(&e).map_or(e, str::to_string));
                     }
                 }
                 cx.notify();
@@ -271,10 +328,27 @@ impl SocialModel {
     }
 
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        if self.deletion.busy() {
+            return;
+        }
+        self.forget_user(cx);
+        let client = self.client.clone();
+        runtime().spawn(async move {
+            client.sign_out().await;
+        });
+    }
+
+    /// Nothing of the account runs any more: the Jam, a voice note, the chats, the presence.
+    fn stop_all(&mut self, cx: &mut Context<Self>) {
         self.leave_jam(cx);
         self.stop_voice_note(cx);
         self._poll_task = None;
         self._presence_task = None;
+    }
+
+    /// The window without the account (the client forgets it apart).
+    fn forget_user(&mut self, cx: &mut Context<Self>) {
+        self.stop_all(cx);
         self.user = None;
         self.my_profile = None;
         self.my_note = None;
@@ -286,11 +360,114 @@ impl SocialModel {
         self.active_chat_id = None;
         self.last_published_now = None;
         self.error = None;
-        let client = self.client.clone();
-        runtime().spawn(async move {
-            client.sign_out().await;
-        });
+        self.deletion = Deletion::Idle;
+        self.deletion_pending = false;
         cx.notify();
+    }
+
+    /// [error] of a request: when it says the account is gone (deleted from another device), this
+    /// computer signs out and makes nothing of it again.
+    fn left_if_gone(&mut self, error: &str, cx: &mut Context<Self>) {
+        if error != ACCOUNT_GONE || self.user.is_none() || self.deletion.busy() {
+            return;
+        }
+        // Not left with a word to the friend: that would write in the chat again.
+        self.jam = JamSession::Idle;
+        self.forget_user(cx);
+        let client = self.client.clone();
+        cx.spawn(async move |_, cx| {
+            let deleted = runtime().spawn(async move { client.left_elsewhere().await }).await.unwrap_or(false);
+            cx.update(|cx| {
+                Toasts::say(if deleted { tr("Il tuo account LFly è stato eliminato") } else { tr("L'accesso al tuo account LFly non è più valido") }, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// Says why a request failed; an account that is gone signs out instead.
+    fn refused(&mut self, error: String, cx: &mut Context<Self>) {
+        if error == ACCOUNT_GONE {
+            self.left_if_gone(&error, cx);
+        } else {
+            Toasts::say(error, cx);
+        }
+    }
+
+    /// Deletes the account: Google's sign-in first (nothing has changed until it is done), then
+    /// the backup on Drive when [with_drive], then the account. Again after an error, it goes on
+    /// from where it stopped.
+    pub fn delete_account(&mut self, with_drive: bool, cx: &mut Context<Self>) {
+        if self.user.is_none() || self.deletion.busy() {
+            return;
+        }
+        self.deletion = Deletion::SigningIn;
+        cx.notify();
+        let client = self.client.clone();
+        cx.spawn(async move |this, cx| {
+            let set = |to: Deletion, cx: &mut AsyncApp| {
+                let _ = this.update(cx, |this, cx| {
+                    this.deletion = to;
+                    cx.notify();
+                });
+            };
+            let id_token = match cx.background_executor().spawn(async move { lfly_core::social::auth::sign_in_with_helper() }).await {
+                Ok(Some(t)) => t,
+                Ok(None) => return set(Deletion::Cancelled, cx),
+                Err(e) => {
+                    log::warn!("delete account, sign-in: {e}");
+                    cx.update(|cx| crate::web_runtime::sign_in_failed(&e, tr("Accesso LFly non riuscito"), cx));
+                    return set(Deletion::Cancelled, cx);
+                }
+            };
+            let c = client.clone();
+            let fresh = match runtime().spawn(async move { c.reauthenticate(&id_token).await }).await {
+                Ok(Ok(fresh)) => fresh,
+                Ok(Err(e)) => return set(Deletion::Failed(e), cx),
+                Err(_) => return set(Deletion::Failed(DeleteError::Offline), cx),
+            };
+            if with_drive {
+                set(Deletion::Drive, cx);
+                let drive = cx.update(|cx| crate::sync::SyncModel::entity(cx).read(cx).connected_drive());
+                let done = match drive {
+                    Some(d) => runtime().spawn(async move { d.delete_backup().await }).await.unwrap_or_else(|e| Err(e.to_string())),
+                    None => Err("not connected".into()),
+                };
+                if let Err(e) = done {
+                    log::warn!("delete account, Drive: {e}");
+                    return set(Deletion::DriveFailed, cx);
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.deletion = Deletion::Working(Step::Chats { done: 0, of: 0 });
+                this.deletion_pending = true;
+                this.stop_all(cx);
+            });
+            let (tx, mut steps) = tokio::sync::mpsc::unbounded_channel();
+            let run = runtime().spawn(async move {
+                client
+                    .delete_account(fresh, move |s| {
+                        let _ = tx.send(s);
+                    })
+                    .await
+            });
+            while let Some(s) = steps.recv().await {
+                set(Deletion::Working(s), cx);
+            }
+            match run.await {
+                Ok(Ok(())) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.forget_user(cx);
+                        Toasts::say(tr("Account LFly eliminato. La tua musica è ancora qui."), cx);
+                    });
+                }
+                Ok(Err(e)) => set(Deletion::Failed(e), cx),
+                Err(e) => {
+                    log::warn!("delete account: {e}");
+                    set(Deletion::Failed(DeleteError::Offline), cx)
+                }
+            }
+        })
+        .detach();
     }
 
     fn boot_signed_in(&mut self, cx: &mut Context<Self>) {
@@ -304,8 +481,15 @@ impl SocialModel {
                     Ok::<_, String>((user, profile, note))
                 })
                 .await;
+            if let Ok(Err(e)) = &res {
+                let _ = this.update(cx, |this, cx| this.left_if_gone(e, cx));
+            }
             if let Ok(Ok((user, profile, note))) = res {
                 let _ = this.update(cx, |this, cx| {
+                    // Signed out meanwhile.
+                    if this.user.is_none() {
+                        return;
+                    }
                     this.user = Some(user.clone());
                     if let Some(p) = profile {
                         this.profiles.insert(user.uid.clone(), p.clone());
@@ -357,12 +541,14 @@ impl SocialModel {
                         Ok::<_, String>((threads, my_note))
                     })
                     .await;
-                if let Ok(Ok((threads, my_note))) = res {
-                    let _ = this.update(cx, |this, cx| {
+                let _ = this.update(cx, |this, cx| match res {
+                    Ok(Ok((threads, my_note))) => {
                         this.my_note = my_note;
                         this.apply_threads(threads, cx);
-                    });
-                }
+                    }
+                    Ok(Err(e)) => this.left_if_gone(&e, cx),
+                    Err(_) => {}
+                });
             }
         }));
     }
@@ -378,8 +564,15 @@ impl SocialModel {
                 if !signed_in {
                     break;
                 }
-                if share_presence {
-                    let playing = core.player.is_playing();
+                // Deleted from another device: its sign-in may still work here for an hour.
+                let c = client.clone();
+                let mut gone = false;
+                if let Ok(Err(e)) = runtime().spawn(async move { c.check_profile().await }).await {
+                    gone = e == ACCOUNT_GONE;
+                    let _ = this.update(cx, |this, cx| this.left_if_gone(&e, cx));
+                }
+                if share_presence && !gone {
+                    let playing = core.player.state().playing;
                     let state = if playing { "music" } else { "app" };
                     let c = client.clone();
                     let _ = runtime()
@@ -412,7 +605,10 @@ impl SocialModel {
                         this.apply_threads(threads, cx);
                     });
                 }
-                Ok(Err(e)) => log::warn!("Social refresh: {e}"),
+                Ok(Err(e)) => {
+                    log::warn!("Social refresh: {e}");
+                    let _ = this.update(cx, |this, cx| this.left_if_gone(&e, cx));
+                }
                 Err(e) => log::warn!("Social refresh join: {e}"),
             }
         })
@@ -420,6 +616,10 @@ impl SocialModel {
     }
 
     fn apply_threads(&mut self, mut threads: Vec<ChatThread>, cx: &mut Context<Self>) {
+        // An answer that comes after signing out.
+        if self.user.is_none() {
+            return;
+        }
         if self.active_chat_id.is_none() {
             if let Some(first) = threads.first() {
                 self.active_chat_id = Some(first.friend.chat_id.clone());
@@ -480,8 +680,8 @@ impl SocialModel {
                         this.refresh_now(cx);
                     }
                     Ok(Err(e)) => {
-                        this.error = Some(e.clone());
-                        Toasts::say(e, cx);
+                        this.error = (e != ACCOUNT_GONE).then(|| e.clone());
+                        this.refused(e, cx);
                     }
                     Err(e) => {
                         let msg = e.to_string();
@@ -553,6 +753,10 @@ impl SocialModel {
         if self.busy_send || self.user.is_none() {
             return;
         }
+        if self.threads.iter().any(|t| t.friend.chat_id == chat_id && t.friend.deleted) {
+            Toasts::say(tr("Questo account è stato eliminato: non può ricevere messaggi"), cx);
+            return;
+        }
         self.busy_send = true;
         self.last_typing_sent.remove(&chat_id);
         cx.notify();
@@ -576,7 +780,7 @@ impl SocialModel {
                 this.busy_send = false;
                 match res {
                     Ok(Ok(_)) => this.refresh_now(cx),
-                    Ok(Err(e)) => Toasts::say(e, cx),
+                    Ok(Err(e)) => this.refused(e, cx),
                     Err(e) => Toasts::say(e.to_string(), cx),
                 }
                 cx.notify();
@@ -709,7 +913,7 @@ impl SocialModel {
                         this.my_profile = Some(updated);
                         Toasts::say(tr("Profilo aggiornato"), cx);
                     }
-                    Ok(Err(e)) => Toasts::say(e, cx),
+                    Ok(Err(e)) => this.refused(e, cx),
                     Err(e) => Toasts::say(e.to_string(), cx),
                 }
                 cx.notify();
@@ -730,6 +934,7 @@ impl SocialModel {
         let threads_entries: Vec<FriendEntry> = self
             .threads
             .iter()
+            .filter(|t| !t.friend.deleted)
             .map(|t| FriendEntry {
                 uid: t.friend.uid.clone(),
                 name: t
@@ -786,7 +991,7 @@ impl SocialModel {
                     Toasts::say(tr("Nota pubblicata"), cx);
                     this.refresh_now(cx);
                 }
-                Ok(Err(e)) => Toasts::say(e, cx),
+                Ok(Err(e)) => this.refused(e, cx),
                 Err(e) => Toasts::say(e.to_string(), cx),
             });
         })
@@ -830,7 +1035,7 @@ impl SocialModel {
                     Toasts::say(tr("Momento pubblicato"), cx);
                     this.load_profile_bundle(uid, cx);
                 }
-                Ok(Err(e)) => Toasts::say(e, cx),
+                Ok(Err(e)) => this.refused(e, cx),
                 Err(e) => Toasts::say(e.to_string(), cx),
             });
         })
@@ -915,13 +1120,24 @@ impl SocialModel {
                 break;
             }
         }
-        let Some(child) = spawned else {
-            Toasts::say(tr("Installa ffplay o mpv per ascoltare le note vocali"), cx);
-            return;
-        };
+        if spawned.is_none() {
+            // None installed (Windows has none of its own): the app's engine reads them too.
+            match lfly_audio::Player::new(cache.join("player"), 1 << 20) {
+                Ok(player) => {
+                    let events = player.subscribe();
+                    player.load(lfly_audio::Source::file(file), 0, true);
+                    self.voice_player = Some((player, events));
+                }
+                Err(e) => {
+                    log::warn!("voice note: {e}");
+                    Toasts::say(tr("Installa ffplay o mpv per ascoltare le note vocali"), cx);
+                    return;
+                }
+            }
+        }
 
         self.playing_voice_id = Some(message_id.clone());
-        self.voice_child = Some(child);
+        self.voice_child = spawned;
         cx.notify();
 
         self._voice_task = Some(cx.spawn(async move |this, cx| {
@@ -929,12 +1145,16 @@ impl SocialModel {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 let done = this
                     .update(cx, |this, cx| {
-                        let exited = this
-                            .voice_child
-                            .as_mut()
-                            .is_none_or(|c| c.try_wait().ok().flatten().is_some());
+                        let exited = match this.voice_player.as_mut() {
+                            Some((_, events)) => voice_over(events, cx),
+                            None => this
+                                .voice_child
+                                .as_mut()
+                                .is_none_or(|c| c.try_wait().ok().flatten().is_some()),
+                        };
                         if exited {
                             this.voice_child = None;
+                            this.voice_player = None;
                             if this.playing_voice_id.as_deref() == Some(message_id.as_str()) {
                                 this.playing_voice_id = None;
                                 cx.notify();
@@ -954,6 +1174,7 @@ impl SocialModel {
 
     pub fn stop_voice_note(&mut self, cx: &mut Context<Self>) {
         self._voice_task = None;
+        self.voice_player = None;
         if let Some(mut c) = self.voice_child.take() {
             let _ = c.kill();
             let _ = c.wait();
@@ -1255,7 +1476,9 @@ impl SocialModel {
                                     };
                                     core.player.play_queue(q, idx, target_pos, snap.is_playing);
                                 } else {
-                                    if local.playing != snap.is_playing {
+                                    // What is wanted here, not what is heard: a song waiting for an
+                                    // output device is not asked again at every snapshot.
+                                    if core.player.is_playing() != snap.is_playing {
                                         core.player.run(
                                             if snap.is_playing { CMD_PLAY } else { CMD_PAUSE },
                                             0,

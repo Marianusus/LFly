@@ -68,7 +68,7 @@ impl SpotifyModel {
                     Err(sa::Error::Other(e)) if e == "closed" => {}
                     Err(e) => {
                         log::warn!("Spotify sign-in: {e}");
-                        Toasts::say(tr("Accesso a Spotify non riuscito"), cx);
+                        crate::web_runtime::sign_in_failed(&e.to_string(), tr("Accesso a Spotify non riuscito"), cx);
                     }
                 }
                 cx.notify();
@@ -121,7 +121,7 @@ impl SpotifyModel {
                     Ok(Err(sa::Error::SignedOut)) => Toasts::say(tr("L'accesso a Spotify è scaduto: collegalo di nuovo"), cx),
                     Ok(Err(e)) => {
                         log::warn!("Spotify import: {e}");
-                        Toasts::say(tr("Importazione da Spotify non riuscita"), cx);
+                        crate::web_runtime::sign_in_failed(&e.to_string(), tr("Importazione da Spotify non riuscita"), cx);
                     }
                     Err(e) => log::warn!("Spotify import: {e}"),
                 }

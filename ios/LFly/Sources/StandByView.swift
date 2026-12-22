@@ -11,6 +11,8 @@ struct StandByView: View {
 
     @State private var controlsVisible = false
     @State private var hideTask: Task<Void, Never>?
+    @State private var prevTaps = 0
+    @State private var nextTaps = 0
 
     var body: some View {
         ZStack {
@@ -29,7 +31,7 @@ struct StandByView: View {
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                     .offset(x: offset.width, y: offset.height)
-                    .animation(theme.reduceMotion ? nil : .easeInOut(duration: 1.5), value: offset)
+                    .animation(theme.motionReduced ? nil : .easeInOut(duration: 1.5), value: offset)
                 }
             }
 
@@ -69,10 +71,13 @@ struct StandByView: View {
                                 .lineLimit(1)
                         }
                     }
+                    .id(song.id)
+                    .transition(.opacity)
                 }
                 progressLine
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(theme.fade(Motion.enter(Motion.emphasized)), value: player.current?.id)
 
             liveLyricPanel
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -86,6 +91,7 @@ struct StandByView: View {
             Spacer(minLength: 12)
             clockText(date: date, fontSize: min(92, size.width * 0.23))
             if let song = player.current {
+                VStack(spacing: 24) {
                 Artwork(url: song.coverUrl, radius: 16)
                     .frame(width: min(220, size.width * 0.56), height: min(220, size.width * 0.56))
                     .shadow(color: .black.opacity(0.6), radius: 20, y: 10)
@@ -101,6 +107,9 @@ struct StandByView: View {
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 24)
+                }
+                .id(song.id)
+                .transition(.opacity)
             }
             liveLyricPanel
                 .frame(maxWidth: .infinity)
@@ -110,6 +119,7 @@ struct StandByView: View {
                 .padding(.horizontal, 28)
                 .padding(.bottom, 20)
         }
+        .animation(theme.fade(Motion.enter(Motion.emphasized)), value: player.current?.id)
     }
 
     private func clockText(date: Date, fontSize: CGFloat) -> some View {
@@ -119,10 +129,11 @@ struct StandByView: View {
             .foregroundStyle(Color(red: 0.96, green: 0.96, blue: 0.97))
             .lineLimit(1)
             .minimumScaleFactor(0.6)
+            .lflyNumeric(date.formatted(date: .omitted, time: .shortened))
     }
 
     private var liveLyricPanel: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !player.isPlaying || theme.reduceMotion)) { tl in
+        TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !player.isPlaying || theme.motionReduced)) { tl in
             let nowMs = max(0, Int64(player.livePosition(at: tl.date) * 1000) + Int64(lyricsPrefs.syncOffsetMs))
             let lines = player.lyrics?.lines ?? []
             let activeIdx = LyricsTiming.activeLine(lines, at: nowMs)
@@ -138,7 +149,7 @@ struct StandByView: View {
                         .foregroundStyle(Color(red: 0.96, green: 0.96, blue: 0.97))
                         .lineLimit(3)
                         .id(activeIdx)
-                        .transition(theme.reduceMotion ? .identity : .opacity.combined(with: .offset(y: 6)))
+                        .transition(theme.motionReduced ? .identity : .opacity.combined(with: .offset(y: 6)))
                     if let nextText, !nextText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         let nextRom = lyricsPrefs.romanize ? LyricsTiming.romanizeText(nextText) : ""
                         let nextDisplay = nextRom.isEmpty ? nextText : nextRom
@@ -154,7 +165,7 @@ struct StandByView: View {
                         .lineLimit(3)
                 }
             }
-            .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.25), value: activeIdx)
+            .animation(theme.motionReduced ? nil : .easeOut(duration: 0.25), value: activeIdx)
         }
     }
 
@@ -165,6 +176,7 @@ struct StandByView: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.24))
                     Capsule().fill(theme.accent).frame(width: g.size.width * progress)
+                        .lflyProgressGlide(progress, tick: 0.5)
                 }
             }
             .frame(height: 3)
@@ -189,8 +201,9 @@ struct StandByView: View {
                 .padding(.top, 16)
                 Spacer()
                 HStack(spacing: 42) {
-                    Button { touch { player.previous() } } label: {
+                    Button { touch { prevTaps += 1; player.previous() } } label: {
                         Image(systemName: "backward.fill").font(.system(size: 28))
+                            .lflyBounce(prevTaps)
                     }
                     .accessibilityLabel(L10n.t("Brano precedente"))
                     Button { touch { player.toggle() } } label: {
@@ -200,12 +213,14 @@ struct StandByView: View {
                             .frame(width: 64, height: 64)
                     }
                     .accessibilityLabel(player.isPlaying ? L10n.t("Pausa") : L10n.t("Riproduci"))
-                    Button { touch { player.next() } } label: {
+                    Button { touch { nextTaps += 1; player.next() } } label: {
                         Image(systemName: "forward.fill").font(.system(size: 28))
+                            .lflyBounce(nextTaps)
                     }
                     .accessibilityLabel(L10n.t("Brano successivo"))
                 }
                 .foregroundStyle(.white)
+                .sensoryFeedback(.selection, trigger: prevTaps + nextTaps)
                 .padding(.horizontal, 28)
                 .padding(.vertical, 12)
                 .phoneGlassCapsule(interactive: true)
@@ -214,8 +229,8 @@ struct StandByView: View {
         }
     }
 
+    /// OLED burn-in drift: always moves (also under reduced motion, where it just jumps).
     private func burnInOffset(for date: Date) -> CGSize {
-        guard !theme.reduceMotion else { return .zero }
         let minute = Int(date.timeIntervalSince1970 / 60)
         let dx = CGFloat(((minute * 7) % 17) - 8)
         let dy = CGFloat(((minute * 11) % 15) - 7)
@@ -223,7 +238,7 @@ struct StandByView: View {
     }
 
     private func toggleControls() {
-        withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+        withAnimation(theme.motionReduced ? nil : .easeInOut(duration: 0.2)) {
             controlsVisible.toggle()
         }
         scheduleHide()
@@ -240,7 +255,7 @@ struct StandByView: View {
         hideTask = Task {
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
-            withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            withAnimation(theme.motionReduced ? nil : .easeInOut(duration: 0.2)) {
                 controlsVisible = false
             }
         }

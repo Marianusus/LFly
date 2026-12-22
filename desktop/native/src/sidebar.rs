@@ -28,6 +28,9 @@ pub struct Sidebar {
     /// SelectionPill.svelte: one for the tabs, one for the playlists.
     tabs_pill: crate::pill::Pill,
     list_pill: crate::pill::Pill,
+    /// The width it was drawn at last, and when it last unfolded (its labels then fade in).
+    last_wide: Option<bool>,
+    unfolded: crate::motion::Landed,
     _subs: Vec<Subscription>,
 }
 
@@ -49,7 +52,7 @@ impl Sidebar {
             cx.observe(&look, |_, _, cx| cx.notify()),
             cx.observe(&covers, |_, _, cx| cx.notify()),
         ];
-        Self { nav, ui, wide: true, can_toggle: true, library, look, covers, tabs_pill: crate::pill::Pill::new(), list_pill: crate::pill::Pill::new(), _subs: subs }
+        Self { nav, ui, wide: true, can_toggle: true, library, look, covers, tabs_pill: crate::pill::Pill::new(), list_pill: crate::pill::Pill::new(), last_wide: None, unfolded: Default::default(), _subs: subs }
     }
 }
 
@@ -97,6 +100,11 @@ impl Render for Sidebar {
                 l.glass(),
             )
         };
+        if self.last_wide.is_some_and(|w| !w && self.wide) {
+            self.unfolded.now();
+        }
+        self.last_wide = Some(self.wide);
+        let unfolding = self.unfolded.fresh(0);
         let key = self.nav.read(cx).page_route().key();
         // The pills first (they read where the rows were drawn last frame).
         let pill_look = crate::pill::PillLook {
@@ -153,10 +161,11 @@ impl Render for Sidebar {
                 .child(
                     div().w(px(22.)).flex().justify_center().flex_none().child(
                         icon(name, size, if on { accent } else { c.text2 })
+                            .id("sb-glyph")
                             .when(!on, |i| i.group_hover(group.clone(), |s| s.text_color(c.text))),
                     ),
                 )
-                .when(wide, |d| d.child(div().whitespace_nowrap().child(label)))
+                .when(wide, |d| d.child(crate::motion::fold_label(div().whitespace_nowrap().child(label), "sb-label", unfolding)))
         };
 
         let (chat_unread, jam_active) = crate::social::SocialModel::try_entity(cx).map_or((0, false), |s| {
@@ -187,11 +196,12 @@ impl Render for Sidebar {
                 .child(
                     div().w(px(22.)).flex().justify_center().flex_none().child(
                         icon("users", 19., if on { accent } else { c.text2 })
+                            .id("sb-glyph")
                             .when(!on, |i| i.group_hover(group.clone(), |s| s.text_color(c.text))),
                     ),
                 )
                 .when(wide, |d| {
-                    d.child(div().flex_1().whitespace_nowrap().child(tr("Amici")))
+                    d.child(crate::motion::fold_label(div().flex_1().whitespace_nowrap().child(tr("Amici")), "sb-label", unfolding))
                         .when(jam_active, |d| {
                             d.child(
                                 div()
@@ -206,7 +216,8 @@ impl Render for Sidebar {
                             )
                         })
                         .when(chat_unread > 0, |d| {
-                            d.child(
+                            // A new count comes in (fading up into place).
+                            d.child(crate::motion::appear(
                                 div()
                                     .min_w(px(18.))
                                     .h(px(18.))
@@ -220,11 +231,13 @@ impl Render for Sidebar {
                                     .items_center()
                                     .justify_center()
                                     .child(chat_unread.to_string()),
-                            )
+                                ("sb-unread", chat_unread as u64),
+                                0,
+                            ))
                         })
                 })
                 .when(!wide && (chat_unread > 0 || jam_active), |d| {
-                    d.child(
+                    d.child(crate::motion::fade_in(
                         div()
                             .absolute()
                             .top(px(8.))
@@ -232,7 +245,9 @@ impl Render for Sidebar {
                             .size(px(7.))
                             .rounded_full()
                             .bg(if jam_active { rgb(0x22c55e).into() } else { accent }),
-                    )
+                        "sb-dot",
+                        crate::motion::STANDARD_MS,
+                    ))
                 })
         };
 
@@ -256,7 +271,7 @@ impl Render for Sidebar {
                 .on_click(go(route))
                 .child(art)
                 .when(wide, |d| {
-                    d.child(
+                    d.child(crate::motion::fold_label(
                         div()
                             .min_w_0()
                             .flex()
@@ -264,7 +279,9 @@ impl Render for Sidebar {
                             .gap(px(2.))
                             .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(c.text).truncate().child(name))
                             .child(div().text_size(px(12.)).text_color(c.text3).truncate().child(sub)),
-                    )
+                        "sb-label",
+                        unfolding,
+                    ))
                 })
                 .into_any_element()
         };
@@ -389,7 +406,7 @@ impl Render for Sidebar {
                             .group("sb-toggle")
                             .hover(|d| d.bg(c.tint))
                             .on_click(move |_, _, cx| ui.update(cx, |u, cx| u.toggle_sidebar(cx)))
-                            .child(icon("sidebar", 17., c.text2).group_hover("sb-toggle", |s| s.text_color(c.text)));
+                            .child(icon("sidebar", 17., c.text2).id("sb-toggle-glyph").group_hover("sb-toggle", |s| s.text_color(c.text)));
                         div()
                             .relative()
                             .group("sb-brand")
@@ -402,6 +419,7 @@ impl Render for Sidebar {
                             .min_h(px(44.))
                             .child(
                                 div()
+                                    .id("sb-mark")
                                     .size(px(32.))
                                     .flex()
                                     .items_center()
@@ -409,7 +427,7 @@ impl Render for Sidebar {
                                     .when(!wide && self.can_toggle, |d| d.group_hover("sb-brand", |d| d.invisible()))
                                     .child(icon("mark", if wide { 28. } else { 30. }, c.text)),
                             )
-                            .when(wide, |d| d.child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).text_color(c.text).child("LFly")))
+                            .when(wide, |d| d.child(crate::motion::fold_label(div().text_size(px(20.)).font_weight(FontWeight::BOLD).text_color(c.text).child("LFly"), "sb-brand-label", unfolding)))
                             .when(self.can_toggle && wide, |d| d.child(div().ml_auto().child(toggle)))
                             .when_some(
                                 (self.can_toggle && !wide).then(|| {

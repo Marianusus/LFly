@@ -38,6 +38,17 @@ With a free Apple ID the app stays installed for 7 days, then Xcode installs it 
 The simulator takes no taps from a script, so launch arguments drive it:
 `xcrun simctl launch <device> org.sonora.lfly -autoplay "query" -showPlayer YES -showLyrics YES
 -like YES -download YES -tab library|search -artist "query" -devices YES -follow "name"`.
+`-showLyrics` needs `-showPlayer`; add `-mute YES` for no sound. Pages, one argument each:
+`-artist`/`-album`/`-playlist` (a query or an id), `-collection favorites|history|downloads`,
+`-query "text"` with `-searchFilter Brani|Video|Artisti|Album|Playlist` (with `-tab search`),
+`-queue history|"query"`, `-settingsPage appearance|interface|lyrics|...`, `-party find`, `-month YES`,
+`-profile YES` with `-profileTab 1`, `-thread <id>`. `-chatDemo YES` fills the chat with demo data,
+`-lang it|en|ro` and `-appearance white|amoled|...` choose language and theme.
+With the demo chat, `-friend <uid>` opens a friend's profile (`demo-elena`, `demo-luca`, `demo-sofia`)
+and `-chatOpen` what a tap would: `mix`, `sendmix`, `friends`, `moment` there, `profile`, `playlist`,
+`pick`, `info` in a conversation.
+`-testMonth` runs the checks of "Il tuo mese", "Mix insieme" and what friends share in the chat, and
+prints `[MONTH] PASS` or what failed.
 `cargo run --example connect_smoke` lists the LFly devices on the network.
 
 - LFly Connect (core: lfly-connect plus lfly-core's library, library_merge and libsync compiled

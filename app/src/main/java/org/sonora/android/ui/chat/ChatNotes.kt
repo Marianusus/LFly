@@ -1,5 +1,7 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.theme.LocalMotionPreferences
+import org.sonora.android.ui.theme.motionItem
 import org.sonora.android.ui.haptics.rememberLFlyHaptics
 import org.sonora.android.ui.haptics.Haptic
 import org.sonora.android.ui.theme.LFlyFont
@@ -144,6 +146,8 @@ internal fun NotesRow(
             val activeTrack = noteTrack(thread, now)
             val live = friendNote == null && thread.listening?.live(now) == true
             val taggedMe = friendNote?.tags(myUid) == true
+            // Notes arriving or expiring slide the rail instead of cutting.
+            Box(motionItem(LocalMotionPreferences.current.reduceMotion)) {
             NoteItem(
                 note = noteLine(thread, now).orEmpty(),
                 trackCover = activeTrack?.artworkUrl,
@@ -160,6 +164,7 @@ internal fun NotesRow(
                 },
                 onClick = { onNote(thread) }
             )
+            }
         }
     }
 }

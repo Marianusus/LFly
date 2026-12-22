@@ -77,7 +77,8 @@ object ChatJamManager {
     private const val HEARTBEAT_PAUSED_MS = 14_000L
     private const val MAX_QUEUE_WINDOW = 30
 
-    private val db by lazy { FirebaseFirestore.getInstance() }
+    /** Asked for each time: deleting the account closes the old one to erase its offline copy. */
+    private val db get() = FirebaseFirestore.getInstance()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private var appContext: Context? = null

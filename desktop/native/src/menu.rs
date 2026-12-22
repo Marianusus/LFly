@@ -42,6 +42,8 @@ pub struct Menu {
     library: Entity<LibraryModel>,
     nav: Entity<Nav>,
     open: Option<Open>,
+    /// Closing: it fades out from where it is, then `open` is dropped. Clicks pass through it.
+    closing: Option<Instant>,
     sub: bool,
     /// The sleep timer's choices are shown.
     sleep_sub: bool,
@@ -60,7 +62,7 @@ impl Menu {
         let e = cx.new(|cx| {
             cx.observe(&covers, |_, _, cx| cx.notify()).detach();
             cx.observe(&library, |_, _, cx| cx.notify()).detach();
-            Self { core, look, covers, library, nav, open: None, sub: false, sleep_sub: false, speed_sub: false, size: size(px(1100.), px(720.)), origin: Point::default() }
+            Self { core, look, covers, library, nav, open: None, closing: None, sub: false, sleep_sub: false, speed_sub: false, size: size(px(1100.), px(720.)), origin: Point::default() }
         });
         cx.set_global(MenuGlobal(e.clone()));
         e
@@ -71,6 +73,7 @@ impl Menu {
         let Some(e) = cx.try_global::<MenuGlobal>().map(|g| g.0.clone()) else { return };
         e.update(cx, |m, cx| {
             m.open = Some(Open { at, track, remove, since: Instant::now(), player: false });
+            m.closing = None;
             m.sub = false;
             m.sleep_sub = false;
             m.speed_sub = false;
@@ -101,6 +104,7 @@ impl Menu {
         let Some(e) = cx.try_global::<MenuGlobal>().map(|g| g.0.clone()) else { return };
         e.update(cx, |m, cx| {
             m.open = Some(Open { at, track, remove: None, since: Instant::now(), player: true });
+            m.closing = None;
             m.sub = false;
             m.sleep_sub = false;
             m.speed_sub = false;
@@ -111,14 +115,23 @@ impl Menu {
     pub fn close(cx: &mut App) {
         let Some(e) = cx.try_global::<MenuGlobal>().map(|g| g.0.clone()) else { return };
         e.update(cx, |m, cx| {
-            if m.open.take().is_some() {
+            if m.dismiss() {
                 cx.notify();
             }
         });
     }
 
+    /// Starts closing it (a short fade); false when it was not open.
+    fn dismiss(&mut self) -> bool {
+        if self.open.is_none() || self.closing.is_some() {
+            return false;
+        }
+        self.closing = Some(Instant::now());
+        true
+    }
+
     pub fn is_open(&self) -> bool {
-        self.open.is_some()
+        self.open.is_some() && self.closing.is_none()
     }
 }
 
@@ -144,6 +157,13 @@ fn track_value(t: &TrackRef) -> serde_json::Value {
 
 impl Render for Menu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Closing: faded out, then gone.
+        let out = self.closing.map(|at| (at.elapsed().as_secs_f32() * 1000. / crate::motion::exit_ms(crate::motion::STANDARD_MS) as f32).min(1.));
+        if out.is_some_and(|q| q >= 1.) {
+            self.open = None;
+            self.closing = None;
+        }
+        let closing = out.is_some();
         let Some(open) = self.open.as_ref() else { return div().into_any_element() };
         let (s, mut look) = {
             let l = self.look.read(cx);
@@ -175,10 +195,14 @@ impl Render for Menu {
         let up = my + height > wh - 8.;
         let x = if left { (mx - WIDTH).max(8.) } else { mx };
         let y = if up { (my - height).max(8.) } else { my };
-        let p = (open.since.elapsed().as_secs_f32() / 0.26).min(1.);
-        if p < 1. {
+        // It comes out of the pointer: in from a little toward it, fading; out the same way.
+        let p = (open.since.elapsed().as_secs_f32() * 1000. / crate::motion::STANDARD_MS as f32).min(1.);
+        let shown = crate::motion::enter(p) * out.map_or(1., |q| 1. - crate::motion::enter(q));
+        if p < 1. || closing {
             window.request_animation_frame();
         }
+        let toward = if crate::motion::reduce(cx) { 0. } else if up { 1. } else { -1. };
+        let dy = toward * crate::motion::ENTER_RISE * (1. - shown);
 
         let me = cx.entity().downgrade();
         let item = |id: &'static str, name: &'static str, size: f32, label: SharedString, enabled: bool, danger: bool| {
@@ -197,7 +221,7 @@ impl Render for Menu {
                 .text_size(px(13.))
                 .text_color(if enabled { fg } else { s.text3.opacity(0.6) })
                 .when(enabled, |d| d.cursor_pointer().hover(move |d| d.bg(accent).text_color(on_accent)))
-                .child(icon(name, size, if enabled { s.text2 } else { s.text3.opacity(0.6) }).when(enabled, |i| i.group_hover(group, move |i| i.text_color(on_accent))))
+                .child(icon(name, size, if enabled { s.text2 } else { s.text3.opacity(0.6) }).id("glyph").when(enabled, |i| i.group_hover(group, move |i| i.text_color(on_accent))))
                 .child(div().flex_1().min_w_0().truncate().child(label))
         };
         let hr = || div().h(px(1.)).mx(px(8.)).my(px(5.)).bg(sep);
@@ -206,10 +230,15 @@ impl Render for Menu {
             move |f: Rc<dyn Fn(&mut App)>| {
                 let me = me.clone();
                 move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    // Fading out: the click is for what is under it.
+                    if me.upgrade().is_some_and(|m| m.read(cx).closing.is_some()) {
+                        return;
+                    }
                     f(cx);
                     let _ = me.update(cx, |m, cx| {
-                        m.open = None;
-                        cx.notify();
+                        if m.dismiss() {
+                            cx.notify();
+                        }
                     });
                 }
             }
@@ -269,7 +298,7 @@ impl Render for Menu {
             )
             .child(
                 item("cm-add", "plus", 15., tr("Aggiungi a playlist").into(), true, false)
-                    .child(icon(if self.sub { "chevron-up" } else { "chevron-down" }, 13., s.text2))
+                    .child(chevron("cm-add-chev", self.sub, s.text2))
                     .on_click({
                         let me = me.clone();
                         move |_, _, cx| {
@@ -337,7 +366,7 @@ impl Render for Menu {
                         .child(div().truncate().child(pl.name.clone())),
                 );
             }
-            menu = menu.child(sub);
+            menu = menu.child(crate::motion::appear(sub, "cm-add-in", 0));
         }
         let dl = crate::downloads::DownloadsModel::entity(cx);
         let (have, going) = (dl.read(cx).has(&t.id), dl.read(cx).pending(&t.id));
@@ -364,7 +393,7 @@ impl Render for Menu {
             menu = menu.child(hr()).child(
                 item("cm-sleep", "moon", 15., tr("Timer di spegnimento").into(), true, false)
                     .when_some(value.clone(), |d, v| d.child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(accent).child(v)))
-                    .child(icon(if self.sleep_sub { "chevron-up" } else { "chevron-down" }, 13., s.text2))
+                    .child(chevron("cm-sleep-chev", self.sleep_sub, s.text2))
                     .on_click(move |_, _, cx| {
                         let _ = me2.update(cx, |m, cx| {
                             m.sleep_sub = !m.sleep_sub;
@@ -398,7 +427,7 @@ impl Render for Menu {
                 let end_on = matches!(sleep.read(cx).v, crate::sleep::Sleep::EndOfTrack(..));
                 sub = sub.child(choice(10, tr("Fine del brano").into(), end_on, Rc::new(move |cx: &mut App| sl1.update(cx, |t, cx| t.set_end_of_track(cx)))));
                 sub = sub.child(choice(11, tr("Disattivato").into(), value.is_none(), Rc::new(move |cx: &mut App| sl2.update(cx, |t, cx| t.cancel(cx)))));
-                menu = menu.child(sub);
+                menu = menu.child(crate::motion::appear(sub, "cm-sleep-in", 0));
             }
         }
         // The phone's "Modalità Ambient" (its ⋮ menu): the song as a bedside clock.
@@ -413,7 +442,7 @@ impl Render for Menu {
             menu = menu.child(
                 item("cm-speed", "forward", 15., tr("Velocità").into(), true, false)
                     .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(if (speed - 1.).abs() > 0.01 { accent } else { s.text2 }).child(format_speed(speed)))
-                    .child(icon(if self.speed_sub { "chevron-up" } else { "chevron-down" }, 13., s.text2))
+                    .child(chevron("cm-speed-chev", self.speed_sub, s.text2))
                     .on_click(move |_, _, cx| {
                         let _ = me3.update(cx, |m, cx| {
                             m.speed_sub = !m.speed_sub;
@@ -448,7 +477,7 @@ impl Render for Menu {
                             .when(on, |d| d.child(icon("check", 13., accent))),
                     );
                 }
-                menu = menu.child(sub);
+                menu = menu.child(crate::motion::appear(sub, "cm-speed-in", 0));
             }
         }
         let (nav3, nav4) = (nav.clone(), nav);
@@ -478,16 +507,18 @@ impl Render for Menu {
             // a window listener, so the click lands too).
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 let _ = close.update(cx, |m, cx| {
-                    m.open = None;
-                    cx.notify();
+                    if m.dismiss() {
+                        cx.notify();
+                    }
                 });
             })
             .on_mouse_down(MouseButton::Right, {
                 let me = me.clone();
                 move |_, _, cx| {
                     let _ = me.update(cx, |m, cx| {
-                        m.open = None;
-                        cx.notify();
+                        if m.dismiss() {
+                            cx.notify();
+                        }
                     });
                 }
             })
@@ -496,20 +527,29 @@ impl Render for Menu {
                     .id("cm")
                     .absolute()
                     .left(px(x))
-                    .top(px(y))
+                    .top(px(y + dy))
                     .w(px(WIDTH))
                     .rounded(px(18.))
-                    .opacity(crate::motion::CUBIC_OUT.at(p as f64) as f32)
+                    .opacity(shown)
                     .bg(s.surface.hsla(0.86))
                     .shadow(vec![BoxShadow { color: black().opacity(0.45), offset: point(px(0.), px(18.)), blur_radius: px(48.), spread_radius: px(0.), inset: false }])
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .when(!closing, |d| {
+                        d.occlude()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    })
                     .child(glass::glass_layer(look, px(18.), glass::Pointer::default()))
                     .child(div().relative().child(menu)),
             )
             .into_any_element()
     }
+}
+
+/// A row's chevron: turns over (a spring) as its choices open and close.
+fn chevron(id: &'static str, open: bool, color: Hsla) -> impl IntoElement {
+    icon("chevron-down", 13., color).with_spring(id, SpringAnimation::new(crate::motion::SNAPPY).to(if open { std::f32::consts::PI } else { 0. }), |s, r| {
+        s.with_transformation(Transformation::rotate(radians(r)))
+    })
 }
 
 /// TrackActionsSheet.kt's speeds.

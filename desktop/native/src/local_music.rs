@@ -47,6 +47,12 @@ pub fn scan(dir: &Path) -> Vec<Track> {
     out
 }
 
+/// Windows' own folders at the top of every drive: deleted files (under made-up names) and
+/// restore points, not the person's songs.
+fn is_system_dir(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| ["$RECYCLE.BIN", "System Volume Information"].iter().any(|s| n.eq_ignore_ascii_case(s)))
+}
+
 fn walk(dir: &Path, depth: usize, out: &mut Vec<Track>) {
     if depth > MAX_DEPTH || out.len() >= MAX_FILES {
         return;
@@ -56,7 +62,9 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<Track>) {
         let path = entry.path();
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
         if meta.is_dir() {
-            walk(&path, depth + 1, out);
+            if !is_system_dir(&path) {
+                walk(&path, depth + 1, out);
+            }
         } else if (meta.is_file() || meta.file_type().is_symlink()) && is_audio(&path) {
             out.push(track_of(&path));
             if out.len() >= MAX_FILES {
@@ -122,7 +130,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("lfly-local-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("sub/deeper")).unwrap();
-        for f in ["a.mp3", "sub/b.flac", "sub/deeper/c.wav", "sub/notes.txt"] {
+        std::fs::create_dir_all(root.join("$Recycle.Bin/S-1-5-21")).unwrap();
+        for f in ["$Recycle.Bin/S-1-5-21/$RAB12CD.mp3", "a.mp3", "sub/b.flac", "sub/deeper/c.wav", "sub/notes.txt"] {
             std::fs::write(root.join(f), b"x").unwrap();
         }
         #[cfg(unix)]

@@ -1,5 +1,7 @@
 package org.sonora.android.ui.variants.gemini
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -30,7 +32,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DragHandle
-import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -798,21 +799,15 @@ internal fun GeminiPlayingGlyph(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
-    val motion = LocalMotionPreferences.current
-    if (isPlaying && motion.allowContinuousMotion) {
-        AnimatedPlayingBars(
-            isPlaying = true,
-            barColor = color,
-            modifier = modifier.size(width = 16.dp, height = 14.dp),
-        )
-    } else {
-        Icon(
-            imageVector = Icons.Default.Equalizer,
-            contentDescription = stringResource(R.string.collection_now_playing),
-            tint = color,
-            modifier = modifier.size(18.dp),
-        )
-    }
+    // Dances while playing, settles when paused (still under Reduce Motion).
+    val description = stringResource(R.string.collection_now_playing)
+    AnimatedPlayingBars(
+        isPlaying = isPlaying,
+        barColor = color,
+        modifier = modifier
+            .size(width = 16.dp, height = 14.dp)
+            .semantics { contentDescription = description },
+    )
 }
 
 /**

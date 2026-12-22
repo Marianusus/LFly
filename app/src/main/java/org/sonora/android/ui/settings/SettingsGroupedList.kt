@@ -1,5 +1,6 @@
 package org.sonora.android.ui.settings
 
+import org.sonora.android.ui.theme.rememberMotionTransitions
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -295,15 +296,29 @@ internal fun SettingsChoiceRow(
     subtitle: String? = null,
     leading: (@Composable () -> Unit)? = null
 ) {
+    val motionTx = rememberMotionTransitions()
+    val haptics = org.sonora.android.ui.haptics.rememberLFlyHaptics()
     RowLayout(
-        modifier = modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+        modifier = modifier.selectable(
+            selected = selected,
+            role = Role.RadioButton,
+            onClick = {
+                if (!selected) haptics.play(org.sonora.android.ui.haptics.Haptic.Select)
+                onClick()
+            }
+        ),
         title = title,
         subtitle = subtitle,
         titleColor = SonoraTextPrimary,
         leading = leading,
         trailing = {
             Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                if (selected) {
+                // The check pops onto the new choice and out of the old one.
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = selected,
+                    enter = motionTx.popIn(),
+                    exit = motionTx.popOut()
+                ) {
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = stringResource(R.string.settings_selected_content_description),

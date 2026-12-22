@@ -112,6 +112,7 @@ pub fn queue_list(model: &Entity<PlayerModel>, covers: &Entity<Covers>, core: &A
                                 .child(cover_box(cover(&t.cover_url)))
                                 .child(
                                     div()
+                                        .id("q-veil")
                                         .absolute()
                                         .inset_0()
                                         .rounded(px(8.))

@@ -1,5 +1,8 @@
 package org.sonora.android.ui.home
 
+import org.sonora.android.ui.theme.motionItem
+import org.sonora.android.ui.theme.LocalMotionPreferences
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,7 +31,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.HorizontalDivider
@@ -55,6 +57,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -198,6 +201,14 @@ internal fun HomeTopPicks(
 ) {
     if (picks.isEmpty()) return
     val state = rememberLazyListState()
+    val reduceMotion = LocalMotionPreferences.current.reduceMotion
+    // A new mood's picks slide in from the start instead of keeping the old offset.
+    val lastMood = remember { arrayOf(moodLabel) }
+    LaunchedEffect(moodLabel) {
+        if (lastMood[0] == moodLabel) return@LaunchedEffect
+        lastMood[0] = moodLabel
+        if (reduceMotion) state.scrollToItem(0) else state.animateScrollToItem(0)
+    }
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val cardWidth = (maxWidth - HomeDimens.Gutter * 2) * 0.86f
         LazyRow(
@@ -207,7 +218,7 @@ internal fun HomeTopPicks(
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             items(picks, key = { it.key }) { pick ->
-                TopPickCard(pick, moodLabel, onClick = { onOpen(pick) }, modifier = Modifier.width(cardWidth))
+                TopPickCard(pick, moodLabel, onClick = { onOpen(pick) }, modifier = motionItem(reduceMotion).width(cardWidth))
             }
         }
     }
@@ -336,20 +347,23 @@ private fun RecentTile(track: Track, resume: Boolean, isCurrent: Boolean, isPlay
                 shape = RoundedCornerShape(16.dp)
             )
             when {
-                isCurrent -> Icon(
-                    imageVector = Icons.Default.GraphicEq,
-                    contentDescription = stringResource(
+                isCurrent -> {
+                    val playingDescription = stringResource(
                         if (isPlaying) R.string.home_playing_content_description else R.string.home_paused_label
-                    ),
-                    tint = scheme.accent,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .padding(5.dp)
-                        .size(16.dp)
-                )
+                    )
+                    org.sonora.android.ui.components.AnimatedPlayingBars(
+                        isPlaying = isPlaying,
+                        barColor = scheme.accent,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(8.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .padding(5.dp)
+                            .size(16.dp)
+                            .semantics { contentDescription = playingDescription }
+                    )
+                }
                 resume -> Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)

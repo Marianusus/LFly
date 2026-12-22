@@ -1,5 +1,7 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +73,7 @@ private sealed interface TikTokStep {
 fun TikTokImportDialog(link: String, onDismiss: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = { if (!busy) onDismiss() },
         containerColor = SonoraOpaqueSurfaceCard,
         shape = RoundedCornerShape(20.dp),

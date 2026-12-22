@@ -399,13 +399,33 @@ internal fun ChatConversation(
     // Above the bar while typing nothing, above the keyboard while typing: never both stacked.
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     val chromeBottom = LocalBottomChromeInset.current
+    // Starting to write brings the newest messages down to the bar, frame by frame with the keyboard:
+    // the list keeps its top when it gets shorter, so they would stay hidden below. A reply to an
+    // older message stays on that message.
+    val toNewest: suspend () -> Unit = {
+        val count = listState.layoutInfo.totalItemsCount
+        if (count > 0 && highlight == null) listState.scrollToItem(count - 1, scrollOffset = KEEP_AT_END)
+    }
+    var lastIme by remember(friendId) { mutableStateOf(imeBottom) }
+    var followKeyboard by remember(friendId) { mutableStateOf(false) }
+    LaunchedEffect(imeBottom) {
+        val before = lastIme
+        lastIme = imeBottom
+        when {
+            imeBottom < before -> followKeyboard = false
+            imeBottom > before -> {
+                if (before == 0.dp) followKeyboard = replyTo == null || isNearBottom
+                if (followKeyboard) toNewest()
+            }
+        }
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding()
             .padding(bottom = maxOf(imeBottom, chromeBottom))
     ) {
-        val onlineFriend = thread.friend.uid != null
+        val onlineFriend = thread.friend.uid != null && !thread.friend.deleted
         val thisChatJamPreview = activeJams[friendId]
         val thisChatJamActive = jamSession.isActive && jamSession.chatId == friendId
         val thisChatCallActive = callState.isActive && callState.chatId == friendId
@@ -617,7 +637,17 @@ internal fun ChatConversation(
                 )
             }
         }
-        if (recording) {
+        if (thread.friend.deleted) {
+            Text(
+                text = stringResource(R.string.delete_account_deleted_friend_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onBackgroundSecondary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 14.dp)
+            )
+        } else if (recording) {
             VoiceRecordingBar(
                 elapsedMs = recElapsedMs,
                 amplitudes = recAmps,
@@ -631,6 +661,7 @@ internal fun ChatConversation(
             Composer(
                 draft = draft,
                 onDraft = {
+                    if (draft.isEmpty() && it.isNotEmpty() && replyTo == null) scope.launch { toNewest() }
                     draft = it
                     backend.setTyping(friendId, it.isNotBlank())
                 },
@@ -1568,6 +1599,9 @@ private fun Composer(
         }
     }
 }
+
+/** An offset past any message: the list stops at its end, so even a tall last one shows its bottom. */
+private const val KEEP_AT_END = 100_000
 
 internal fun bubbleInk(background: Color): Color {
     val luminance = 0.2126f * background.red + 0.7152f * background.green + 0.0722f * background.blue

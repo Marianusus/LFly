@@ -15,6 +15,8 @@ struct SongListView: View {
     @State private var artistDest: Item?
     @State private var sendToChatOpen = false
     @State private var savedNotice = false
+    /// The title moves to the bar once the header has scrolled away.
+    @State private var collapsed = false
 
     var body: some View {
         Group {
@@ -41,18 +43,23 @@ struct SongListView: View {
                     .overlay {
                         if let failed {
                             ContentUnavailableView(L10n.t("Non si apre"), systemImage: "exclamationmark.triangle", description: Text(failed))
+                                .transition(theme.transition(.lflyAppear))
                         } else {
                             ProgressView().tint(theme.accent)
+                                .transition(.opacity)
                         }
                     }
+                    .animation(theme.fade(Motion.smooth), value: failed)
             }
         }
+        // Loading → page: a short crossfade instead of a swap.
+        .animation(theme.fade(Motion.smooth), value: list == nil)
         .navigationDestination(item: $artistDest) {
             ArtistView(item: $0).navigationDestination(for: Item.self) { ItemDestination(item: $0) }
         }
         .sheet(isPresented: $sendToChatOpen) {
             if let list {
-                SendToChatSheet(track: list.songs.first, playlist: LocalPlaylist(id: item.id, name: list.title, songs: list.songs))
+                SendToChatSheet(track: list.songs.first, playlist: LocalPlaylist(id: item.id, name: list.title, songs: list.songs), cover: list.coverUrl)
             }
         }
         .task {
@@ -65,31 +72,44 @@ struct SongListView: View {
     }
 
     private func classicBody(_ list: SongList) -> some View {
-        List {
-            VStack(spacing: 12) {
-                Artwork(url: list.coverUrl ?? item.coverUrl, radius: 12)
-                    .frame(width: 240, height: 240)
-                    .shadow(radius: 12, y: 6)
-                Text(list.title)
-                    .font(.system(size: 24, weight: .bold))
-                    .foregroundStyle(theme.ink)
-                    .multilineTextAlignment(.center)
-                if let sub = list.subtitle {
-                    Button { Task { await openArtist(sub) } } label: {
-                        Text(sub).foregroundStyle(theme.accent)
+        let current = list.songs.contains { $0.id == player.current?.id }
+        // As on the phone: an album's songs carry their number, and the artist only where it is not the album's.
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    CollectionHero(title: list.title, subtitle: list.subtitle, openSubtitle: { Task { await openArtist(list.subtitle) } },
+                                   songs: list.songs, downloads: true) {
+                        player.play(list.songs)
+                    } shuffle: {
+                        player.play(list.songs.shuffled())
+                    } artwork: {
+                        Artwork(url: list.coverUrl ?? item.coverUrl, radius: 0)
                     }
-                    .buttonStyle(.plain)
+                    if list.songs.isEmpty {
+                        CollectionEmptyState(icon: "music.note", title: L10n.t("Nessun brano disponibile"),
+                                             message: L10n.t("Non ci sono brani disponibili per questa raccolta."))
+                    } else {
+                        CollectionSectionHeader(title: L10n.t("Brani"), detail: collectionFacts(list.songs))
+                        if current, let song = player.current {
+                            NowPlayingThread(title: song.title, playing: player.isPlaying) {
+                                guard let at = list.songs.firstIndex(where: { $0.id == song.id }) else { return }
+                                withAnimation(theme.fade(Motion.smooth)) { proxy.scrollTo(at, anchor: .center) }
+                            }
+                        }
+                        ForEach(Array(list.songs.enumerated()), id: \.offset) { i, song in
+                            CollectionTrackRow(song: song, number: i + 1, showArtist: item.kind != .album || song.artist != list.subtitle) {
+                                player.play(list.songs, from: i)
+                            }
+                            .id(i)
+                        }
+                    }
                 }
-                PlayShuffleButtons { player.play(list.songs) } shuffle: { player.play(list.songs.shuffled()) }
-                    .disabled(list.songs.isEmpty)
+                .padding(.bottom, 24)
             }
-            .frame(maxWidth: .infinity)
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
-
-            songRows(list.songs)
         }
-        .listStyle(.plain)
+        .scrollIndicators(.hidden)
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 240 } action: { _, c in collapsed = c }
+        .navigationTitle(collapsed ? list.title : "")
         .phonePage()
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { collectionToolbar(list) }
@@ -109,6 +129,7 @@ struct SongListView: View {
                                     endPoint: .bottom
                                 )
                             )
+                            .stretchyHeader(enabled: !theme.motionReduced)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(list.title)
                                 .font(.system(size: 28, weight: .bold))
@@ -137,7 +158,7 @@ struct SongListView: View {
                                 .padding(.horizontal, Phone.gutter)
                                 .padding(.vertical, 6)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressScale(scale: Motion.rowPressScale, highlight: theme.pressHighlight))
                     }
                 }
             }
@@ -150,38 +171,11 @@ struct SongListView: View {
         .toolbar { collectionToolbar(list) }
     }
 
-    private func songRows(_ songs: [Song]) -> some View {
-        ForEach(Array(songs.enumerated()), id: \.offset) { i, song in
-            Button { player.play(songs, from: i) } label: { SongRow(song: song) }
-                .buttonStyle(.plain)
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-        }
-    }
-
     @ToolbarContentBuilder
     private func collectionToolbar(_ list: SongList) -> some ToolbarContent {
-        let dl = library.collectionDownloadProgress(for: list.songs)
         ToolbarItemGroup(placement: .topBarTrailing) {
-            Button {
-                if dl.done == dl.total && dl.total > 0 {
-                    list.songs.forEach { library.removeDownload($0) }
-                } else {
-                    library.downloadCollection(list.songs, using: model.core)
-                }
-            } label: {
-                if dl.active {
-                    ProgressView(value: Double(dl.done), total: Double(max(dl.total, 1)))
-                        .progressViewStyle(.circular)
-                        .controlSize(.small)
-                } else if dl.total > 0 && dl.done == dl.total {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(theme.accent)
-                } else {
-                    Image(systemName: "arrow.down.circle")
-                }
-            }
-            .disabled(list.songs.isEmpty)
-
+            // The full cover has no download button of its own.
+            if interfaceChoices.pageStyle == .fullCover { CollectionDownloadButton(songs: list.songs) }
             Menu {
                 if item.kind == .playlist {
                     Button {
@@ -193,6 +187,7 @@ struct SongListView: View {
                 }
                 Button {
                     list.songs.forEach { player.addToQueue($0) }
+                    ToastCenter.shared.show(L10n.t("Aggiunto alla coda"), icon: "text.line.last.and.arrowtriangle.forward")
                 } label: {
                     Label(L10n.t("Aggiungi alla coda"), systemImage: "text.line.last.and.arrowtriangle.forward")
                 }
@@ -215,6 +210,7 @@ struct SongListView: View {
         } else {
             library.createPlaylist(list.title, songs: list.songs)
             savedNotice = true
+            ToastCenter.shared.show(L10n.t("Salvata nella libreria"), icon: "checkmark.circle")
         }
     }
 

@@ -81,7 +81,10 @@ class MainActivity : ComponentActivity() {
             val themeStyle by viewModel.themeStyle.collectAsState()
             val appearanceMode by viewModel.appearanceMode.collectAsState()
             val accentArgb by viewModel.accentColor.collectAsState()
-            val reduceMotion by viewModel.reduceMotion.collectAsState()
+            val reduceMotionSetting by viewModel.reduceMotion.collectAsState()
+            // The app's own "Riduci animazioni" or the system's "Remove animations".
+            val systemAnimationsOff = org.sonora.android.ui.theme.rememberSystemAnimationsOff()
+            val reduceMotion = reduceMotionSetting || systemAnimationsOff
             SonoraTheme(
                 themeStyle = themeStyle,
                 appearanceMode = appearanceMode,

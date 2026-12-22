@@ -69,6 +69,15 @@ impl Svg {
     }
 }
 
+/// LFly patch: an icon with an id (for its hover fade) can still be scaled by a spring.
+impl crate::Stateful<Svg> {
+    /// Transform the SVG element with the given transformation (see [`Svg::with_transformation`]).
+    pub fn with_transformation(mut self, transformation: Transformation) -> Self {
+        self.element.transformation = Some(transformation);
+        self
+    }
+}
+
 impl Element for Svg {
     type RequestLayoutState = ();
     type PrepaintState = Option<Hitbox>;

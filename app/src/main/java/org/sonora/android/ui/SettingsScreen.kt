@@ -1,5 +1,9 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.dialogEnter
+
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import org.sonora.android.ui.theme.LocalMotionPreferences
 import androidx.compose.material.icons.filled.Dashboard
 import org.sonora.android.playback.CrossfadeMath
 import org.sonora.android.playback.automix.MixStyle
@@ -59,6 +63,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import coil.compose.AsyncImage
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bedtime
@@ -179,6 +184,7 @@ private enum class SettingsPage(@StringRes val titleRes: Int) {
     ROOT(R.string.settings_header_title),
     ACCOUNT(R.string.yt_account_section_title),
     PLAYBACK(R.string.settings_page_playback),
+    ALARM(R.string.alarm_title),
     AUDIO(R.string.settings_page_audio),
     DOWNLOADS(R.string.settings_page_downloads),
     LYRICS(R.string.settings_page_lyrics),
@@ -247,6 +253,8 @@ private fun SettingsRootList(reduceMotion: Boolean, onOpen: (SettingsPage) -> Un
         }
         SettingsGroup(modifier = Modifier.settingsStagger(1, reduceMotion)) {
             row(SettingsPage.PLAYBACK, Icons.Default.PlayArrow, SettingsTile.Red)
+            SettingsRowDivider(hasLeading = true)
+            row(SettingsPage.ALARM, Icons.Default.Alarm, SettingsTile.Indigo)
             SettingsRowDivider(hasLeading = true)
             row(SettingsPage.AUDIO, Icons.Default.GraphicEq, SettingsTile.Orange)
             SettingsRowDivider(hasLeading = true)
@@ -461,6 +469,7 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    SettingsPage.ALARM -> item { org.sonora.android.ui.settings.AlarmSection() }
                     SettingsPage.AUDIO -> {
                         item {
                             StreamingSourceSection(
@@ -656,6 +665,7 @@ private fun CountryPickerDialog(
 ) {
     val accent = SonoraTheme.colors.primaryAccent
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
         containerColor = SonoraOpaqueSurfaceCard,
         title = {
@@ -731,6 +741,7 @@ private fun AppLanguageDialog(
         AppLanguage.ROMANIAN to stringResource(R.string.language_romanian)
     )
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
         containerColor = SonoraOpaqueSurfaceCard,
         title = {
@@ -1149,6 +1160,7 @@ private fun PlaybackSection(
     onAutomixStyleChange: (MixStyle) -> Unit,
     djVoice: DjVoiceSettings
 ) {
+    val motionTx = rememberMotionTransitions()
     SettingsGroup(
         header = stringResource(R.string.settings_playback_section_title),
         footer = stringResource(R.string.settings_playback_section_subtitle)
@@ -1170,8 +1182,12 @@ private fun PlaybackSection(
             icon = Icons.Default.GraphicEq,
             tile = SettingsTile.Orange
         )
-        if (crossfadeSeconds > 0) {
-            CrossfadeDurationRow(seconds = crossfadeSeconds, onSecondsChange = onCrossfadeSecondsChange)
+        // Dependent rows open and close smoothly; the grouped card's height follows.
+        // While closing, the row keeps showing the last duration rather than 0.
+        val lastCrossfade = remember { intArrayOf(DEFAULT_CROSSFADE_SECONDS) }
+        if (crossfadeSeconds > 0) lastCrossfade[0] = crossfadeSeconds
+        AnimatedVisibility(visible = crossfadeSeconds > 0, enter = motionTx.expand(), exit = motionTx.collapse()) {
+            CrossfadeDurationRow(seconds = lastCrossfade[0], onSecondsChange = onCrossfadeSecondsChange)
         }
         SettingsRowDivider(hasLeading = true)
         SettingsToggleRow(
@@ -1182,9 +1198,11 @@ private fun PlaybackSection(
             icon = Icons.Default.AutoAwesome,
             tile = SettingsTile.Purple
         )
-        if (automixEnabled) {
-            SettingsRowDivider(hasLeading = true)
-            AutomixStyleRow(style = automixStyle, onStyleChange = onAutomixStyleChange)
+        AnimatedVisibility(visible = automixEnabled, enter = motionTx.expand(), exit = motionTx.collapse()) {
+            Column {
+                SettingsRowDivider(hasLeading = true)
+                AutomixStyleRow(style = automixStyle, onStyleChange = onAutomixStyleChange)
+            }
         }
         SettingsRowDivider(hasLeading = true)
         DjVoiceRow(djVoice)
@@ -1263,6 +1281,7 @@ private fun DjVoiceDialog(
     onSelect: (String?) -> Unit
 ) {
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
         containerColor = SonoraOpaqueSurfaceCard,
         title = {
@@ -1460,6 +1479,7 @@ private fun AutomixStyleDialog(
     onSelect: (MixStyle) -> Unit
 ) {
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
         containerColor = SonoraOpaqueSurfaceCard,
         title = {
@@ -1716,17 +1736,6 @@ private fun ApiHealthSection(
     val degradedCount = healthList.count { it.status == HealthStatus.DEGRADED }
     val offlineCount = healthList.count { it.status == HealthStatus.OFFLINE }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "rotation")
-    val rotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "spin"
-    )
-
     SettingsGroups {
         SettingsGroup(
             header = stringResource(R.string.settings_api_section_title),
@@ -1752,11 +1761,25 @@ private fun ApiHealthSection(
                 onClick = onRefresh,
                 trailing = if (isRefreshing) {
                     {
+                        // Spins only while checking, in the draw phase, and stays still under Reduce Motion.
+                        val spin = if (LocalMotionPreferences.current.allowContinuousMotion) {
+                            rememberInfiniteTransition(label = "rotation").animateFloat(
+                                initialValue = 0f,
+                                targetValue = 360f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(1000, easing = LinearEasing),
+                                    repeatMode = RepeatMode.Restart
+                                ),
+                                label = "spin"
+                            )
+                        } else null
                         Icon(
                             imageVector = Icons.Default.Speed,
                             contentDescription = null,
                             tint = SonoraTextSecondary,
-                            modifier = Modifier.size(20.dp).rotate(rotation)
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer { rotationZ = spin?.value ?: 0f }
                         )
                     }
                 } else {

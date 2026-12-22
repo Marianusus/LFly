@@ -272,6 +272,9 @@ impl GlassDx {
             context.VSSetShader(&self.full_vs, None);
             context.PSSetShader(ps, None);
             context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            // No blending: the state left bound by the previous batch (ClearType's dual-source one
+            // among them) must not touch these passes. draw() sets the glass blend afterwards.
+            context.OMSetBlendState(None, None, 0xFFFFFFFF);
             context.Draw(3, 0);
         }
         Ok(())

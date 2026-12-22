@@ -5,6 +5,8 @@ struct EqualizerSheet: View {
     @Environment(AudioEqualizer.self) private var eq
     @Environment(PhoneTheme.self) private var theme
     @Environment(\.dismiss) private var dismiss
+    @Namespace private var presetNS
+    @State private var resets = 0
 
     private static let bandLabels = ["60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz"]
 
@@ -19,6 +21,7 @@ struct EqualizerSheet: View {
                     bassBoostSection
                     resetRow
                 }
+                .animation(theme.fade(Motion.smooth), value: eq.enabled)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
             }
@@ -42,11 +45,13 @@ struct EqualizerSheet: View {
                 .foregroundStyle(eq.wrappedValue.enabled ? theme.onAccent : theme.secondaryInk)
                 .frame(width: 44, height: 44)
                 .background(eq.wrappedValue.enabled ? theme.accent : theme.glassTint, in: .circle)
+                .lflyBounce(eq.wrappedValue.enabled)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(eq.wrappedValue.enabled ? L10n.t("DSP di LFly attivo") : L10n.t("Disattivato"))
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(theme.ink)
+                    .contentTransition(.opacity)
                 Text(L10n.t("Pronto (5 bande)"))
                     .font(.system(size: 13))
                     .foregroundStyle(theme.secondaryInk)
@@ -75,17 +80,17 @@ struct EqualizerSheet: View {
                         let selected = eq.preset == p
                         Button {
                             UISelectionFeedbackGenerator().selectionChanged()
-                            eq.selectPreset(p)
+                            // The sliders glide to the preset's gains.
+                            withAnimation(theme.fade(Motion.smooth)) { eq.selectPreset(p) }
                         } label: {
                             Text(presetTitle(p))
                                 .font(.system(size: 14, weight: selected ? .semibold : .medium))
                                 .foregroundStyle(selected ? theme.onAccent : theme.ink)
                                 .padding(.horizontal, 14)
                                 .frame(height: 36)
-                                .background(selected ? theme.accent : theme.glassTint, in: .capsule)
-                                .overlay(Capsule().strokeBorder(selected ? Color.clear : theme.glassBorder, lineWidth: 1))
+                                .background { SlidingChipBackground(on: selected, id: "eqPreset", namespace: presetNS, place: p.rawValue) }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressScale())
                     }
                 }
             }
@@ -207,6 +212,7 @@ struct EqualizerSheet: View {
                     .font(.system(size: 15, weight: .bold))
                     .monospacedDigit()
                     .foregroundStyle(theme.accent)
+                    .lflyNumeric(pct)
             }
 
             VStack(spacing: 4) {
@@ -237,9 +243,11 @@ struct EqualizerSheet: View {
         VStack(spacing: 10) {
             Button {
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
-                eq.reset()
+                resets += 1
+                withAnimation(theme.fade(Motion.smooth)) { eq.reset() }
             } label: {
                 Label(L10n.t("Ripristina flat"), systemImage: "arrow.counterclockwise")
+                    .symbolEffect(.rotate.byLayer, options: .nonRepeating, value: theme.motionReduced ? 0 : resets)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(theme.ink)
                     .frame(maxWidth: .infinity)
@@ -271,6 +279,8 @@ struct EqualizerSheet: View {
 }
 
 private struct BandSlider: View {
+    @Environment(PhoneTheme.self) private var theme
+    @State private var dragging = false
     let label: String
     let gainDb: Float
     let accent: Color
@@ -285,6 +295,7 @@ private struct BandSlider: View {
                 .font(.system(size: 11, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(abs(gainDb) > 0.2 ? accent : secondaryInk)
+                .lflyNumeric(gainDb, countsDown: gainDb < 0)
 
             GeometryReader { geo in
                 let h = max(geo.size.height, 1)
@@ -316,17 +327,24 @@ private struct BandSlider: View {
                         .frame(width: 22, height: 22)
                         .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
                         .overlay(Circle().strokeBorder(accent, lineWidth: 2))
+                        // The thumb grows under the finger.
+                        .scaleEffect(dragging && !theme.motionReduced ? Motion.thumbGrow : 1)
+                        .animation(theme.fade(Motion.press), value: dragging)
                         .position(x: geo.size.width / 2, y: min(max(yThumb, 11), h - 11))
                 }
                 .contentShape(.rect)
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { v in
+                            if !dragging { dragging = true }
                             let frac = 1.0 - min(max(v.location.y / h, 0), 1)
                             let db = Float((frac * 30.0 - 15.0).rounded())
                             onChange(db)
                         }
+                        .onEnded { _ in dragging = false }
                 )
+                // A tick per dB while dragging.
+                .sensoryFeedback(.selection, trigger: gainDb) { _, _ in dragging }
                 .onTapGesture(count: 2) {
                     UISelectionFeedbackGenerator().selectionChanged()
                     onChange(0)

@@ -1,5 +1,15 @@
 package org.sonora.android.ui.mix
 
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import org.sonora.android.ui.theme.pressScale
+import org.sonora.android.ui.theme.MotionSpecs
+import org.sonora.android.ui.theme.Durations
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedContent
+import org.sonora.android.ui.theme.dialogEnter
+
 import androidx.compose.material3.LocalContentColor
 import org.sonora.android.ui.components.LFlyMenuItem
 import org.sonora.android.ui.components.LFlyDropdownMenu
@@ -236,34 +246,60 @@ fun PlaylistMixButton(
 ) {
     val scheme = LocalBackgroundScheme.current
     var menu by remember { mutableStateOf(false) }
+    // Turning Mix on tints the pill gradually and the label cross-fades to "Mixed".
+    val colorSpec = MotionSpecs.enter<Color>(Durations.STANDARD)
+    val fill by animateColorAsState(if (mixed) scheme.accent.copy(alpha = 0.18f) else Color.Transparent, colorSpec, label = "mixFill")
+    val edge by animateColorAsState(if (mixed) scheme.accent else scheme.onBackgroundSecondary.copy(alpha = 0.6f), colorSpec, label = "mixEdge")
+    val glyph by animateColorAsState(if (mixed) scheme.accent else scheme.onBackground, colorSpec, label = "mixGlyph")
+    val label by animateColorAsState(
+        when {
+            mixed -> scheme.accent
+            canMix -> scheme.onBackground
+            else -> scheme.onBackgroundTertiary
+        },
+        colorSpec,
+        label = "mixLabel"
+    )
+    val motionTx = rememberMotionTransitions()
+    val haptics = rememberLFlyHaptics()
     Box {
         Row(
             modifier = Modifier
                 .padding(start = Spacing.xs)
+                .pressScale()
                 .heightIn(min = 36.dp)
                 .clip(RoundedCornerShape(50))
-                .background(if (mixed) scheme.accent.copy(alpha = 0.18f) else Color.Transparent)
-                .border(BorderStroke(1.dp, if (mixed) scheme.accent else scheme.onBackgroundSecondary.copy(alpha = 0.6f)), RoundedCornerShape(50))
-                .clickable(enabled = canMix || mixed, role = Role.Button) { if (mixed) menu = true else onToggle() }
+                .background(fill)
+                .border(BorderStroke(1.dp, edge), RoundedCornerShape(50))
+                .clickable(enabled = canMix || mixed, role = Role.Button) {
+                    if (mixed) {
+                        menu = true
+                    } else {
+                        haptics.play(Haptic.ToggleOn)
+                        onToggle()
+                    }
+                }
                 .padding(horizontal = 14.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 Icons.Default.GraphicEq,
                 contentDescription = null,
-                tint = if (mixed) scheme.accent else scheme.onBackground,
+                tint = glyph,
                 modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(6.dp))
-            Text(
-                stringResource(if (mixed) R.string.playlist_mixing_on else R.string.playlist_mixing_button),
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = when {
-                    mixed -> scheme.accent
-                    canMix -> scheme.onBackground
-                    else -> scheme.onBackgroundTertiary
-                },
-            )
+            AnimatedContent(
+                targetState = mixed,
+                transitionSpec = { motionTx.crossfade() },
+                label = "mixButtonLabel",
+            ) { isMixed ->
+                Text(
+                    stringResource(if (isMixed) R.string.playlist_mixing_on else R.string.playlist_mixing_button),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = label,
+                )
+            }
         }
         LFlyDropdownMenu(
             expanded = menu,
@@ -299,14 +335,24 @@ fun PlaylistMixStatus(mixed: Boolean, canMix: Boolean, progress: MixAnalysisProg
     val text = when {
         progress != null -> stringResource(R.string.playlist_mixing_analyzing, (progress.done + 1).coerceAtMost(progress.total), progress.total)
         !canMix && !mixed -> stringResource(R.string.playlist_mixing_needs_tracks)
-        else -> return
+        else -> null
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        if (progress != null) {
-            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = scheme.accent)
-            Spacer(Modifier.width(Spacing.sm))
+    // The status line opens and closes instead of popping; while closing it keeps its last text.
+    val lastText = remember { arrayOf(text.orEmpty()) }
+    if (text != null) lastText[0] = text
+    val analysing = progress != null
+    androidx.compose.animation.AnimatedVisibility(
+        visible = text != null,
+        enter = rememberMotionTransitions().expand(),
+        exit = rememberMotionTransitions().collapse(),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (analysing) {
+                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = scheme.accent)
+                Spacer(Modifier.width(Spacing.sm))
+            }
+            Text(lastText[0], style = MaterialTheme.typography.bodySmall, color = scheme.onBackgroundSecondary)
         }
-        Text(text, style = MaterialTheme.typography.bodySmall, color = scheme.onBackgroundSecondary)
     }
 }
 
@@ -432,6 +478,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCurves(recipe: 
 fun SmartReorderDialog(suggested: List<Track>, info: Map<String, MixTrackInfo>, onApply: () -> Unit, onDismiss: () -> Unit) {
     val scheme = LocalBackgroundScheme.current
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
         containerColor = SonoraOpaqueSurfaceCard,
         title = { Text(stringResource(R.string.playlist_mixing_reorder_title), color = scheme.onBackground) },

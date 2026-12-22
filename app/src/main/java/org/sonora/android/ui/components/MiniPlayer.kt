@@ -1,5 +1,7 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import androidx.compose.animation.AnimatedContent
 import org.sonora.android.ui.haptics.rememberLFlyHaptics
 import org.sonora.android.ui.haptics.Haptic
 import org.sonora.android.ui.theme.Springs
@@ -160,6 +162,7 @@ fun MiniPlayer(
 
     val haptics = rememberLFlyHaptics()
     val motion = LocalMotionPreferences.current
+    val motionTx = rememberMotionTransitions()
 
     Card(
         modifier = modifier
@@ -224,20 +227,29 @@ fun MiniPlayer(
                         .border(1.dp, chrome.border.copy(alpha = 0.45f), MiniArtShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (!track.artworkUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = track.artworkUrl,
-                            contentDescription = track.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(40.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.MusicNote,
-                            contentDescription = null,
-                            tint = SonoraTextTertiary,
-                            modifier = Modifier.size(22.dp)
-                        )
+                    // A new song's cover drops in as the old one slides away.
+                    AnimatedContent(
+                        targetState = track,
+                        contentKey = { it.id },
+                        transitionSpec = { motionTx.trackChange() },
+                        contentAlignment = Alignment.Center,
+                        label = "miniArtwork"
+                    ) { shown ->
+                        if (!shown.artworkUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = shown.artworkUrl,
+                                contentDescription = shown.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(40.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.MusicNote,
+                                contentDescription = null,
+                                tint = SonoraTextTertiary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                     if (jamSession.isActive) {
                         MiniPlayerJamCornerDot(
@@ -266,29 +278,39 @@ fun MiniPlayer(
                         ),
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp
-                        ),
-                        color = SonoraTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                     // Active Jam or remote playback takes the subtitle line, just like Spotify Jam.
                     val elsewhere = rememberPlayingElsewhere()
-                    when {
-                        jamSession.isActive -> MiniPlayerJamLine(
-                            session = jamSession,
-                            onClick = { ChatJamManager.openSheet() }
-                        )
-                        elsewhere != null -> PlayingOnLine(elsewhere, isPlaying)
-                        else -> ArtistLinks(
-                            track = track,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                            color = SonoraTextSecondary
-                        )
+                    // Title and artist change with the cover, in the same direction.
+                    AnimatedContent(
+                        targetState = track,
+                        contentKey = { it.id },
+                        transitionSpec = { motionTx.trackChange() },
+                        label = "miniTitle"
+                    ) { shown ->
+                        Column(verticalArrangement = Arrangement.Center) {
+                            Text(
+                                text = shown.title,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                ),
+                                color = SonoraTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            when {
+                                jamSession.isActive -> MiniPlayerJamLine(
+                                    session = jamSession,
+                                    onClick = { ChatJamManager.openSheet() }
+                                )
+                                elsewhere != null -> PlayingOnLine(elsewhere, isPlaying)
+                                else -> ArtistLinks(
+                                    track = shown,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                    color = SonoraTextSecondary
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -328,19 +350,29 @@ fun MiniPlayer(
                     }
                 }
 
-                Box(
+                // Spinner, play and pause swap with a small pop instead of cutting.
+                AnimatedContent(
+                    targetState = if (isLoading) MiniGlyph.LOADING else if (isPlaying) MiniGlyph.PAUSE else MiniGlyph.PLAY,
+                    transitionSpec = { motionTx.glyph() },
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier.size(MiniGlyphSlot),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            color = scheme.accent,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(22.dp)
-                        )
+                    label = "miniPlayPause"
+                ) { glyph ->
+                    if (glyph == MiniGlyph.LOADING) {
+                        Box(Modifier.size(MiniGlyphSlot), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(
+                                color = scheme.accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     } else {
+                        val isPlaying = glyph == MiniGlyph.PAUSE
                         IconButton(
-                            onClick = onPlayPause,
+                            onClick = {
+                                haptics.play(if (isPlaying) Haptic.Pause else Haptic.Play)
+                                onPlayPause()
+                            },
                             modifier = Modifier.size(MiniGlyphSlot)
                         ) {
                             Icon(
@@ -486,3 +518,5 @@ internal fun miniPlayerPullLift(pulled: Float, ease: Float): Float =
     } else {
         MiniPullRate * 2f * ease * (sqrt(1f + pulled / ease) - 1f)
     }
+
+private enum class MiniGlyph { LOADING, PLAY, PAUSE }

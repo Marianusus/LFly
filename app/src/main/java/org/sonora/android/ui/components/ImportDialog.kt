@@ -1,5 +1,7 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -104,6 +106,7 @@ fun ImportDialog(
     var busy by remember { mutableStateOf(false) }
 
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = { if (!busy) onDismissRequest() },
         containerColor = SonoraOpaqueSurfaceCard,
         shape = RoundedCornerShape(20.dp),

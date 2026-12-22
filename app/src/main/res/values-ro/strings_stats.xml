@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Le tue statistiche", at the bottom of the Library and on its own page. -->
+<resources>
+    <string name="stats_title">Statisticile tale</string>
+    <string name="stats_always">Dintotdeauna</string>
+    <string name="stats_this_month">Luna aceasta</string>
+    <string name="stats_top_songs">Cele mai ascultate melodii</string>
+    <string name="stats_top_artists">Cei mai ascultați artiști</string>
+    <string name="stats_listened_time">Timp de ascultare</string>
+    <string name="stats_empty_title">Nicio ascultare încă</string>
+    <string name="stats_empty_always">Ascultă puțină muzică: aici vei găsi melodiile și artiștii pe care îi asculți cel mai mult.</string>
+    <string name="stats_empty_month">Melodiile și artiștii pe care îi asculți în această lună vor apărea aici.</string>
+    <string name="stats_empty_past_month">În această lună nu ai ascultat nicio melodie suficient de mult.</string>
+    <plurals name="stats_plays">
+        <item quantity="one">%s ascultare</item>
+        <item quantity="few">%s ascultări</item>
+        <item quantity="other">%s de ascultări</item>
+    </plurals>
+    <plurals name="stats_plays_label">
+        <item quantity="one">ascultare</item>
+        <item quantity="few">ascultări</item>
+        <item quantity="other">ascultări</item>
+    </plurals>
+    <plurals name="stats_songs_label">
+        <item quantity="one">melodie</item>
+        <item quantity="few">melodii</item>
+        <item quantity="other">melodii</item>
+    </plurals>
+    <plurals name="stats_artists_label">
+        <item quantity="one">artist</item>
+        <item quantity="few">artiști</item>
+        <item quantity="other">artiști</item>
+    </plurals>
+</resources>

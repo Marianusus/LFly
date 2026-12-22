@@ -45,6 +45,11 @@ data class Ambient(
  * the song has got (redrawn once a minute, like everything here). All pure white on black: Galaxy
  * Watch panels drop greys to black in always-on. With burn-in protection everything drifts round a
  * small circle, one step a minute, so no pixel stays lit for long.
+ *
+ * Motion rule: nothing here animates. No AnimatedContent, Crossfade, infinite transition, marquee
+ * or frame loop: the screen is redrawn once a minute and the drift stays a discrete step. Going
+ * into always-on is an instant cut; the only motion around it is the live app fading back in on
+ * wake (WakeFade in WearApp.kt), alpha only.
  */
 @Composable
 fun AmbientPlayer(np: NowPlaying, ambient: Ambient) {

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="delete_account_row">Delete account</string>
+    <string name="delete_account_unfinished">Deletion not finished: tap to continue</string>
+    <string name="delete_account_title">Delete your LFly account?</string>
+    <string name="delete_account_goes_title">What is deleted</string>
+    <string name="delete_account_goes">• Profile, photo, @username and friend code\n• Note, moments and what you are listening to\n• The messages you sent, in every chat\n• The encryption keys of all your devices\n• The sign-in to LFly with Google (Firebase); your Google account stays</string>
+    <string name="delete_account_stays_title">What is not deleted</string>
+    <string name="delete_account_stays">• Library, playlists and downloads on this device\n• The messages your friends sent, which stay with them, with the reactions you put on them\n• The anonymous install count, which is not linked to your account</string>
+    <string name="delete_account_final">This cannot be undone. First, Google will ask you to sign in again with this account.</string>
+    <string name="delete_account_drive">Also delete LFly\'s backup on Google Drive</string>
+    <string name="delete_account_drive_note">Turn the sync off on your computer too, or the computer will create the file again.</string>
+    <string name="delete_account_drive_refused">Google Drive did not give access: the backup cannot be deleted from here.</string>
+    <string name="delete_account_word">DELETE</string>
+    <string name="delete_account_type">Type %1$s to confirm</string>
+    <string name="delete_account_confirm">Delete</string>
+    <string name="delete_account_running">Deleting your account</string>
+    <string name="delete_account_step_identity">Confirm the sign-in with Google…</string>
+    <string name="delete_account_step_silence">Closing the chat…</string>
+    <string name="delete_account_step_drive">Deleting the Drive backup…</string>
+    <string name="delete_account_step_messages">Deleting your messages…</string>
+    <string name="delete_account_step_profile">Deleting your profile and what you share…</string>
+    <string name="delete_account_step_sign_in">Deleting the LFly sign-in…</string>
+    <string name="delete_account_failed_title">Account not deleted</string>
+    <string name="delete_account_continue">Continue</string>
+    <string name="delete_account_retry">Try again</string>
+    <string name="delete_account_error_offline">The server is not answering. Check your connection.</string>
+    <string name="delete_account_error_wrong_account">You chose another Google account. To delete this account, sign in with the same one.</string>
+    <string name="delete_account_error_drive">Google Drive cannot be reached, so the backup was not deleted and the deletion stopped. Try again, or untick Drive.</string>
+    <string name="delete_account_error_old_sign_in">Google wants a more recent sign-in. Try again and sign in once more.</string>
+    <string name="delete_account_error_refused">The server refused part of the deletion.</string>
+    <string name="delete_account_error_other">Something went wrong.</string>
+    <string name="delete_account_partly">Part of your data is already deleted, but the account still exists and the chat stays closed. Continue to finish: it picks up where it stopped.</string>
+    <string name="delete_account_untouched">Nothing in your account was deleted.</string>
+    <string name="delete_account_done_title">Account deleted</string>
+    <string name="delete_account_done_body">Your LFly account and its data have been deleted. The music on this device is still here.</string>
+    <string name="delete_account_gone_elsewhere">This LFly account was deleted from another device.</string>
+    <string name="delete_account_deleted_friend">Deleted account</string>
+    <string name="delete_account_deleted_friend_note">This account was deleted: it can no longer receive messages.</string>
+    <string name="legal_terms">Terms and conditions</string>
+    <string name="legal_privacy">Privacy policy</string>
+</resources>

@@ -1,5 +1,7 @@
 package org.sonora.android.ui.collection
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,6 +49,7 @@ fun PlaylistEditDialog(
     var description by remember(playlist.id) { mutableStateOf(playlist.description ?: "") }
     var coverUrl by remember(playlist.id) { mutableStateOf(playlist.coverUrl ?: "") }
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(28.dp),
         containerColor = SonoraOpaqueSurfaceCard,
@@ -127,6 +130,7 @@ fun PlaylistDeleteDialog(
 ) {
     val scheme = LocalBackgroundScheme.current
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(28.dp),
         containerColor = SonoraOpaqueSurfaceCard,

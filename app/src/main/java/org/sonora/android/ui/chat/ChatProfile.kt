@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -81,6 +82,9 @@ import org.sonora.android.chat.FriendLink
 import org.sonora.android.chat.LFlyProfile
 import org.sonora.android.chat.ProfileCard
 import org.sonora.android.chat.ProfileStore
+import org.sonora.android.chat.SharedPlaylist
+import org.sonora.android.data.FriendMix
+import org.sonora.android.data.FriendMixes
 import org.sonora.android.data.MusicRepository
 import org.sonora.android.ui.components.LocalBottomChromeInset
 import org.sonora.android.ui.theme.LocalBackgroundScheme
@@ -108,6 +112,9 @@ internal fun ChatProfileScreen(
     onOpenArtist: (TaggedArtist) -> Unit,
     onEdit: () -> Unit,
     modifier: Modifier = Modifier,
+    onPlayList: (List<Track>, Int) -> Unit = { _, _ -> },
+    onSavePlaylist: (SharedPlaylist) -> Unit = {},
+    onSendPlaylist: (String, SharedPlaylist) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val scheme = LocalBackgroundScheme.current
@@ -138,6 +145,11 @@ internal fun ChatProfileScreen(
     val artists = profile?.artists.orEmpty()
 
     var sharingSheet by remember { mutableStateOf(false) }
+    var monthOpen by remember { mutableStateOf(false) }
+    var mixing by remember { mutableStateOf(false) }
+    var mix by remember { mutableStateOf<FriendMix?>(null) }
+    val scope = rememberCoroutineScope()
+    val mixFailed = stringResource(R.string.friend_mix_failed)
     // 0: most played, 1: moments.
     var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
     var takingMoment by remember { mutableStateOf(false) }
@@ -222,7 +234,31 @@ internal fun ChatProfileScreen(
                         ProfileButton(stringResource(R.string.profile_share), Modifier.weight(1f)) { sharingSheet = true }
                     } else if (thread != null) {
                         ProfileButton(stringResource(R.string.profile_message), Modifier.weight(1f), strong = true) { onMessage(thread.friend.id) }
+                        // Made from the songs they already share here.
+                        val theirs = friendCard?.top.orEmpty()
+                        if (theirs.isNotEmpty() && otherUid != null) {
+                            ProfileButton(stringResource(if (mixing) R.string.friend_mix_making else R.string.friend_mix_button), Modifier.weight(1f)) {
+                                if (!mixing) {
+                                    mixing = true
+                                    scope.launch {
+                                        val made = try {
+                                            FriendMixes.get(MusicRepository.getInstance(context), otherUid, theirs) { seed ->
+                                                mixClient.getYouTubeRadio(seed.id, limit = 25).getOrNull().orEmpty()
+                                            }
+                                        } finally {
+                                            mixing = false
+                                        }
+                                        if (made.tracks.isNotEmpty()) mix = made
+                                        else android.widget.Toast.makeText(context, mixFailed, android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        }
                     }
+                }
+                if (own) {
+                    Spacer(Modifier.height(6.dp))
+                    ProfileButton(stringResource(R.string.month_button), Modifier.fillMaxWidth()) { monthOpen = true }
                 }
                 if (!own && thread == null) {
                     Text(
@@ -302,6 +338,27 @@ internal fun ChatProfileScreen(
             onClose = { viewing = null },
         )
     }
+    if (monthOpen) org.sonora.android.ui.recap.MonthRecapDialog(onDismiss = { monthOpen = false }, onPlayList = onPlayList)
+    mix?.let { made ->
+        val title = stringResource(R.string.friend_mix_title, name)
+        val myName = me?.name?.takeIf { it.isNotBlank() } ?: user?.name.orEmpty()
+        val sentTitle = if (myName.isBlank()) stringResource(R.string.friend_mix_button) else stringResource(R.string.friend_mix_sent, myName, name)
+        val playlist = remember(made, title) { SharedPlaylist.of(title, null, made.tracks) }
+        SharedPlaylistSheet(
+            playlist = playlist,
+            from = null,
+            subtitle = when {
+                made.sharedSongs > 0 -> pluralStringResource(R.plurals.friend_mix_shared_songs, made.sharedSongs, made.sharedSongs)
+                made.sharedArtists > 0 -> pluralStringResource(R.plurals.friend_mix_shared_artists, made.sharedArtists, made.sharedArtists)
+                else -> stringResource(R.string.friend_mix_daily)
+            },
+            onDismiss = { mix = null },
+            onPlay = { i -> onPlayList(playlist.tracks, i) },
+            onSave = { onSavePlaylist(playlist) },
+            // In the chat it carries both names: "Mix with Giulia" would greet Giulia with their own.
+            onSend = thread?.let { t -> { onSendPlaylist(t.friend.id, playlist.copy(name = sentTitle)) } },
+        )
+    }
     if (sharingSheet && own) {
         ShareProfileSheet(
             name = name,
@@ -317,6 +374,9 @@ internal fun ChatProfileScreen(
         )
     }
 }
+
+/** Finds the new songs of a mix with a friend. */
+private val mixClient by lazy { org.sonora.android.api.YouTubeMusicClient() }
 
 /** The two grids of a profile, as Instagram's tabs: most played songs, and moments. */
 @Composable

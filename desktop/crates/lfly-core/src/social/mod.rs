@@ -7,7 +7,11 @@
 
 pub mod auth;
 pub mod chat;
+pub mod delete;
+#[cfg(test)]
+mod delete_tests;
 pub mod e2e;
+pub mod http;
 pub mod media;
 pub mod secret_store;
 pub mod firestore;
@@ -20,6 +24,10 @@ pub const FIREBASE_API_KEY: &str = "AIzaSyCG42luL38U0xSbSbcJ8V3F3V0JYNZ6f2Q";
 pub const GOOGLE_WEB_CLIENT_ID: &str =
     "301589786583-6puupucj29plp9ramifbj7s0rhldrp1s.apps.googleusercontent.com";
 pub const FIREBASE_AUTH_HANDLER_URL: &str = "https://lfly-c6a50.firebaseapp.com/__/auth/handler";
+
+/// The error of an account that no longer exists, or is being deleted from another device: the
+/// window then forgets it (`SocialClient::left_elsewhere`) instead of writing it anew.
+pub const ACCOUNT_GONE: &str = "LFly: account gone";
 
 /// A Jam document older than this is treated as stale (host disconnected without ending cleanly).
 pub const JAM_STALE_MS: i64 = 90_000;
@@ -174,6 +182,9 @@ pub struct ChatFriend {
     pub photo_url: Option<String>,
     pub username: Option<String>,
     pub added_at_ms: i64,
+    /// Their profile no longer exists: the account was deleted.
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

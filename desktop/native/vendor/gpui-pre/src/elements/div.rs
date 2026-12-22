@@ -3511,9 +3511,34 @@ impl Interactivity {
                         false
                     };
 
-                if is_group_hovered {
-                    style.refine(&group_hover.style);
+                // LFly patch: a group hover fades as an own hover does (`HoverFade`): background,
+                // text colour, opacity, and a `.invisible()` revealed by it (which stays drawn
+                // while it fades out; the pointer is outside the group by then, so it cannot be
+                // clicked). The rest switches at once.
+                let fades = fades_on_hover(&group_hover.style) && !cx.reduce_motion();
+                match (fades, element_state.as_deref_mut()) {
+                    (true, Some(state)) => {
+                        let fade = next_fade(state.group_fade, is_group_hovered, hitbox.is_some());
+                        if hitbox.is_some() {
+                            state.group_fade = Some(fade);
+                        }
+                        let amount = fade.amount();
+                        refine_faded(&mut style, &group_hover.style, is_group_hovered, amount);
+                        if hitbox.is_some() && amount > 0. && amount < 1. {
+                            window.request_animation_frame();
+                        }
+                    }
+                    (_, state) => {
+                        if let (Some(state), true) = (state, hitbox.is_some()) {
+                            state.group_fade = None;
+                        }
+                        if is_group_hovered {
+                            style.refine(&group_hover.style);
+                        }
+                    }
                 }
+            } else if let (Some(state), true) = (element_state.as_deref_mut(), hitbox.is_some()) {
+                state.group_fade = None;
             }
 
             if let Some(hover_style) = self.hover_style.as_ref() {
@@ -3530,34 +3555,17 @@ impl Interactivity {
                     false
                 };
 
-                // LFly patch: the background fades (`HoverFade`); the rest switches at once.
-                let fades = hover_style.background.is_some() && !cx.reduce_motion();
+                // LFly patch: the background, text colour and opacity fade (`HoverFade`); the
+                // rest switches at once.
+                let fades = fades_on_hover(hover_style) && !cx.reduce_motion();
                 match (fades, element_state.as_deref_mut()) {
                     (true, Some(state)) => {
-                        let fade = match state.hover_fade {
-                            None => {
-                                let now = std::time::Instant::now();
-                                HoverFade { hovered: is_hovered, at: now.checked_sub(Duration::from_secs(1)).unwrap_or(now), from: if is_hovered { 1. } else { 0. } }
-                            }
-                            Some(f) if f.hovered != is_hovered && hitbox.is_some() => HoverFade { hovered: is_hovered, at: std::time::Instant::now(), from: f.amount() },
-                            Some(f) => f,
-                        };
+                        let fade = next_fade(state.hover_fade, is_hovered, hitbox.is_some());
                         if hitbox.is_some() {
                             state.hover_fade = Some(fade);
                         }
                         let amount = fade.amount();
-                        if amount >= 1. {
-                            style.refine(hover_style);
-                        } else if amount > 0. {
-                            let base = style.background.clone();
-                            if is_hovered {
-                                style.refine(hover_style);
-                            }
-                            let mut target = Style::default();
-                            target.background = base.clone();
-                            target.refine(hover_style);
-                            style.background = mix_fill(base, target.background, amount);
-                        }
+                        refine_faded(&mut style, hover_style, is_hovered, amount);
                         if hitbox.is_some() && amount > 0. && amount < 1. {
                             window.request_animation_frame();
                         }
@@ -3730,6 +3738,8 @@ pub struct InteractiveElementState {
     long_press_tooltip_active: Option<Rc<Cell<bool>>>,
     /// LFly patch: the hover background's fade (see `hover_amount`).
     hover_fade: Option<HoverFade>,
+    /// LFly patch: the same for a `group_hover` style.
+    group_fade: Option<HoverFade>,
 }
 
 /// LFly patch: a hover background fades in (120 ms) and out (220 ms), easing out, instead of
@@ -3747,6 +3757,91 @@ impl HoverFade {
         let t = (self.at.elapsed().as_secs_f32() / secs).min(1.);
         let e = 1. - (1. - t).powi(3);
         self.from + (to - self.from) * e
+    }
+}
+
+/// LFly patch: what a hover fade can blend: background, text colour, opacity, visibility, and
+/// a position given in pixels (a button rising as it is revealed).
+fn fades_on_hover(hover: &StyleRefinement) -> bool {
+    let i = &hover.inset;
+    hover.background.is_some()
+        || hover.text.color.is_some()
+        || hover.opacity.is_some()
+        || hover.visibility.is_some()
+        || i.top.is_some()
+        || i.bottom.is_some()
+        || i.left.is_some()
+        || i.right.is_some()
+}
+
+/// LFly patch: [a] → [b] by [t] when both are in pixels; else what the style has already.
+fn mix_length(a: crate::Length, b: crate::Length, t: f32) -> Option<crate::Length> {
+    use crate::{AbsoluteLength::Pixels as Px, DefiniteLength::Absolute, Length::Definite};
+    match (a, b) {
+        (Definite(Absolute(Px(x))), Definite(Absolute(Px(y)))) => Some(Definite(Absolute(Px(x + (y - x) * t)))),
+        _ => None,
+    }
+}
+
+/// LFly patch: the fade after [prev] for the pointer's [hovered]; it only turns while the state
+/// can be written (`writes`, the paint passes), so layout and paint agree.
+fn next_fade(prev: Option<HoverFade>, hovered: bool, writes: bool) -> HoverFade {
+    match prev {
+        None => {
+            let now = std::time::Instant::now();
+            HoverFade { hovered, at: now.checked_sub(Duration::from_secs(1)).unwrap_or(now), from: if hovered { 1. } else { 0. } }
+        }
+        Some(f) if f.hovered != hovered && writes => HoverFade { hovered, at: std::time::Instant::now(), from: f.amount() },
+        Some(f) => f,
+    }
+}
+
+/// LFly patch: [hover] applied to [style] by [amount]. What blends (background, text colour,
+/// opacity, a hidden element shown by the hover) goes by [amount]; the rest follows the pointer.
+fn refine_faded(style: &mut Style, hover: &StyleRefinement, hovered: bool, amount: f32) {
+    if amount >= 1. {
+        style.refine(hover);
+        return;
+    }
+    if amount <= 0. && !hovered {
+        return;
+    }
+    let base = style.clone();
+    let mut target = base.clone();
+    target.refine(hover);
+    if hovered {
+        style.refine(hover);
+    }
+    style.background = mix_fill(base.background.clone(), target.background.clone(), amount);
+    if let (Some(a), Some(b)) = (base.text.color, target.text.color) {
+        style.text.color = Some(mix_hsla(a, b, amount));
+    }
+    let (bi, ti) = (&base.inset, &target.inset);
+    for (out, a, b) in [
+        (&mut style.inset.top, bi.top, ti.top),
+        (&mut style.inset.bottom, bi.bottom, ti.bottom),
+        (&mut style.inset.left, bi.left, ti.left),
+        (&mut style.inset.right, bi.right, ti.right),
+    ] {
+        if let Some(v) = mix_length(a, b, amount) {
+            *out = v;
+        }
+    }
+    let shown = |s: &Style| if s.visibility == Visibility::Hidden { 0. } else { s.opacity.unwrap_or(1.) };
+    let (oa, ob) = (shown(&base), shown(&target));
+    if (oa - ob).abs() > f32::EPSILON {
+        style.opacity = Some(oa + (ob - oa) * amount);
+        if amount > 0. {
+            style.visibility = Visibility::Visible;
+        }
+    }
+}
+
+/// LFly patch: [a] → [b] by [t] in straight RGBA (as `mix_fill`).
+fn mix_hsla(a: crate::Hsla, b: crate::Hsla, t: f32) -> crate::Hsla {
+    match mix_fill(Some(crate::Fill::from(a)), Some(crate::Fill::from(b)), t).and_then(|f| f.color()) {
+        Some(c) => c.solid,
+        None => b,
     }
 }
 

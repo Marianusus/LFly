@@ -285,7 +285,8 @@ fun SendTrackToChatSheet(track: Track, onDismiss: () -> Unit) {
     val demo by org.sonora.android.chat.DemoChat.active.collectAsState()
     val signed = remember(user?.uid) { ChatHub.backend(context, user) }
     val backend = demo ?: signed
-    val live by backend.threads.collectAsState()
+    val all by backend.threads.collectAsState()
+    val live = all.filterNot { it.friend.deleted }
     var order by remember { mutableStateOf<List<String>?>(null) }
     if (order == null && live.isNotEmpty()) order = live.map { it.friend.id }
     val threads = live.sortedBy { t -> order?.indexOf(t.friend.id)?.takeIf { it >= 0 } ?: Int.MAX_VALUE }

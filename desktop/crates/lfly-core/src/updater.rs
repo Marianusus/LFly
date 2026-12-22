@@ -123,7 +123,7 @@ fn select_mac_dmg(assets: &[Value], prefer_arm64: bool) -> Option<(String, Strin
 
 fn select_asset(assets: &[Value], platform: Platform) -> Option<(String, String, u64, InstallKind)> {
     match platform {
-        Platform::Windows => find_asset(assets, |n| n.ends_with("-setup.exe") || n.ends_with(".exe"), InstallKind::WindowsSetup),
+        Platform::Windows => find_asset(assets, |n| n.ends_with("-setup.exe"), InstallKind::WindowsSetup),
         Platform::Linux { appimage: true } => find_asset(assets, |n| n.ends_with(".AppImage"), InstallKind::LinuxAppImage),
         Platform::Linux { appimage: false } => find_asset(assets, |n| n == "lfly" || n.ends_with("-linux-x64"), InstallKind::LinuxBinary)
             .or_else(|| find_asset(assets, |n| n.ends_with(".AppImage"), InstallKind::LinuxAppImage)),
@@ -351,6 +351,8 @@ mod tests {
                 "body": "Fix resize e traduzione testi",
                 "html_url": "https://github.com/Marianusus/LFly/releases/tag/desktop-v0.3.0",
                 "assets": [
+                    // Not an installer: never picked.
+                    { "name": "lfly.exe", "browser_download_url": "https://x/bare.exe", "size": 4000 },
                     { "name": "LFly-0.3.0-windows-x64-setup.exe", "browser_download_url": "https://x/win.exe", "size": 5000 },
                     { "name": "LFly-0.3.0-x86_64.AppImage", "browser_download_url": "https://x/linux.AppImage", "size": 6000 },
                     { "name": "LFly-0.3.0-macos-arm64.dmg", "browser_download_url": "https://x/mac.dmg", "size": 7000 }

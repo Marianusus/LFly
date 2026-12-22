@@ -37,6 +37,8 @@ pub struct RightPanel {
     pill_from: f32,
     pill_to: f32,
     pill_at: Instant,
+    /// Which way the body slides in on a tab switch (-1, 0, 1).
+    body_dir: f32,
     /// Floating over the page (a window 900 px wide or less): nearly opaque.
     pub floating: bool,
     /// When the devices' bars started, and whether they dance this frame.
@@ -67,6 +69,7 @@ impl RightPanel {
             cx.observe(&ui, |this, ui, cx| {
                 let to = index(ui.read(cx).panel);
                 if to != this.pill_to {
+                    this.body_dir = (to - this.pill_to).signum();
                     this.pill_from = this.pill_value();
                     this.pill_to = to;
                     this.pill_at = Instant::now();
@@ -79,7 +82,7 @@ impl RightPanel {
             cx.observe(&look, |_, _, cx| cx.notify()),
         ];
         let at = index(ui.read(cx).panel);
-        Self { ui, model, covers, look, core, lyrics, pill_from: at, pill_to: at, pill_at: Instant::now(), floating: false, bars_at: Instant::now(), bars_moving: false, _subs: subs }
+        Self { ui, model, covers, look, core, lyrics, pill_from: at, pill_to: at, pill_at: Instant::now() - crate::motion::ms(10_000), body_dir: 0., floating: false, bars_at: Instant::now(), bars_moving: false, _subs: subs }
     }
 
     fn pill_progress(&self) -> f32 {
@@ -191,6 +194,7 @@ impl RightPanel {
                             .child(art(cover(&t.cover_url), 42., 10.))
                             .child(
                                 div()
+                                    .id("rq-veil")
                                     .absolute()
                                     .inset_0()
                                     .rounded(px(10.))
@@ -478,14 +482,22 @@ impl Render for RightPanel {
                             .group("rp-close")
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |_, _, cx| ui2.update(cx, |u, cx| u.set_panel(None, cx)))
-                            .child(icon("close", 15., s.text2).group_hover("rp-close", |d| d.text_color(s.text))),
+                            .child(icon("close", 15., s.text2).id("rp-close-glyph").group_hover("rp-close", |d| d.text_color(s.text))),
                     ),
             );
 
+        // A tab switch: the new body slides in from the side of its tab and fades (a fade only
+        // under reduce motion).
+        let body_p = (self.pill_at.elapsed().as_secs_f32() * 1000. / crate::motion::STANDARD_MS as f32).min(1.);
+        let body_t = crate::motion::enter(body_p);
+        let body_dx = if crate::motion::reduce(cx) { 0. } else { self.body_dir * crate::motion::TAB_SHIFT * (1. - body_t) };
+        if body_p < 1. && crate::presented(window) {
+            window.request_animation_frame();
+        }
         let body: AnyElement = match panel {
-            Some(SidePanel::Lyrics) => div().flex_1().min_h_0().child(self.lyrics.clone()).into_any_element(),
-            Some(SidePanel::Devices) => div().id("rp-body").flex_1().min_h_0().overflow_y_scroll().px(px(8.)).pb(px(16.)).child(self.devices(&s, cx)).into_any_element(),
-            _ => div().id("rp-body").flex_1().min_h_0().overflow_y_scroll().px(px(8.)).pb(px(16.)).child(self.queue(&s, cx)).into_any_element(),
+            Some(SidePanel::Lyrics) => div().flex_1().min_h_0().relative().left(px(body_dx)).opacity(body_t).child(self.lyrics.clone()).into_any_element(),
+            Some(SidePanel::Devices) => div().id("rp-body").flex_1().min_h_0().relative().left(px(body_dx)).opacity(body_t).overflow_y_scroll().px(px(8.)).pb(px(16.)).child(self.devices(&s, cx)).into_any_element(),
+            _ => div().id("rp-body").flex_1().min_h_0().relative().left(px(body_dx)).opacity(body_t).overflow_y_scroll().px(px(8.)).pb(px(16.)).child(self.queue(&s, cx)).into_any_element(),
         };
 
         div()

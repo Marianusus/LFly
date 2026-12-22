@@ -310,6 +310,12 @@ fun ChatScreen(
                 onOpenFriends = { uid -> go(ChatPlace.Friends(uid)) },
                 onOpenArtist = onOpenArtist,
                 onEdit = { go(ChatPlace.Edit) },
+                onPlayList = onPlayList,
+                onSavePlaylist = onSavePlaylist,
+                onSendPlaylist = { id, playlist ->
+                    backend.send(id, "", playlist = playlist)
+                    go(ChatPlace.Conversation(id))
+                },
             )
 
             is ChatPlace.Person -> ChatProfileScreen(

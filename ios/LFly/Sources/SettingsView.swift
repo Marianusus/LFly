@@ -704,7 +704,7 @@ private struct AppearanceSettings: View {
             SettingsGroup(header: L10n.t("Aspetto"), footer: "Canvas Liquid Glass e animazioni") {
                 ForEach(Array(PhoneTheme.Mode.allCases.enumerated()), id: \.element) { i, mode in
                     if i > 0 { SettingsDivider() }
-                    SettingsChoice(title: mode.title, subtitle: mode.subtitle, selected: theme.mode == mode, action: { theme.mode = mode }) {
+                    SettingsChoice(title: mode.title, subtitle: mode.subtitle, selected: theme.mode == mode, action: { withAnimation(theme.fade(Motion.smooth)) { theme.mode = mode } }) {
                         preview(mode)
                     }
                 }
@@ -744,21 +744,24 @@ private struct AppearanceSettings: View {
                     HStack(spacing: 12) {
                         ForEach(PhoneTheme.accents) { swatch in
                             let on = theme.resolvedUserAccent == swatch.rgb
-                            Button { theme.userAccent = swatch.rgb } label: {
+                            Button { withAnimation(theme.fade(Motion.smooth)) { theme.userAccent = swatch.rgb } } label: {
                                 Circle()
                                     .fill(swatch.rgb.color)
                                     .padding(5)
-                                    .overlay(Circle().strokeBorder(on ? theme.ink : .clear, lineWidth: 2))
+                                    .overlay(Circle().strokeBorder(theme.ink, lineWidth: 2).opacity(on ? 1 : 0).scaleEffect(on || theme.motionReduced ? 1 : 0.8))
                                     .overlay {
                                         if on {
                                             Image(systemName: "checkmark")
                                                 .font(.system(size: 16, weight: .bold))
                                                 .foregroundStyle(swatch.rgb.luma > 0.55 ? .black : .white)
+                                                .transition(theme.transition(.lflyPop))
                                         }
                                     }
+                                    .animation(theme.fade(Motion.snappy), value: on)
                                     .frame(width: 48, height: 48)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PressScale())
+                            .sensoryFeedback(.selection, trigger: on) { _, now in now }
                             .accessibilityLabel(swatch.nameKey)
                             .accessibilityAddTraits(on ? .isSelected : [])
                         }
@@ -1006,7 +1009,8 @@ private struct DataSettings: View {
     }
 }
 
-private struct ShareSheet: UIViewControllerRepresentable {
+/// The system's share sheet for a file.
+struct ShareSheet: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> UIActivityViewController {
         UIActivityViewController(activityItems: [url], applicationActivities: nil)
@@ -1321,12 +1325,16 @@ private struct SettingsChoice<Leading: View>: View {
                 Spacer(minLength: 8)
                 Image(systemName: "checkmark").font(.system(size: 16, weight: .bold)).foregroundStyle(theme.accent)
                     .opacity(selected ? 1 : 0)
+                    .scaleEffect(selected || theme.motionReduced ? 1 : 0.5)
+                    .lflyBounce(selected)
+                    .animation(theme.fade(Motion.snappy), value: selected)
             }
             .padding(.horizontal, 16).padding(.vertical, 10)
             .frame(minHeight: 50)
             .contentShape(.rect)
         }
         .buttonStyle(RowPress())
+        .sensoryFeedback(.selection, trigger: selected) { _, now in now }
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -1348,7 +1356,10 @@ struct SettingsIconTile: View {
 private struct RowPress: ButtonStyle {
     @Environment(PhoneTheme.self) private var theme
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.background(theme.ink.opacity(configuration.isPressed ? 0.08 : 0))
+        // Lights up at once on touch, then fades out on release.
+        configuration.label
+            .background(theme.ink.opacity(configuration.isPressed ? 0.08 : 0))
+            .animation(configuration.isPressed ? nil : Motion.exit(Motion.standard), value: configuration.isPressed)
     }
 }
 

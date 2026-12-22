@@ -122,50 +122,65 @@ extension ConnectModel {
 /// The devices sheet: who is in sight; a tap follows one as a remote.
 struct DevicesView: View {
     @Environment(ConnectModel.self) private var connect
+    @Environment(PhoneTheme.self) private var theme
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         @Bindable var connect = connect
         NavigationStack {
             List {
-                if let f = connect.following {
-                    Section("Controlli") { RemoteView(peer: f) }
-                }
-                Section {
-                    NavigationLink { PartyView() } label: {
-                        Label("LFly Party", systemImage: "party.popper.fill")
+                Group {
+                    if let f = connect.following {
+                        Section("Controlli") { RemoteView(peer: f) }
                     }
-                }
-                Section {
-                    if connect.peers.isEmpty {
-                        Label("Cerco telefoni e computer con LFly sulla stessa Wi-Fi…", systemImage: "wifi")
-                            .foregroundStyle(.secondary)
+                    Section {
+                        NavigationLink { PartyView() } label: {
+                            Label("LFly Party", systemImage: "party.popper.fill")
+                        }
                     }
-                    ForEach(connect.peers, id: \.id) { p in
-                        Button {
-                            if connect.following?.id == p.id { connect.disconnect() } else { connect.follow(p) }
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: p.kind == "phone" ? "iphone" : p.kind == "watch" ? "applewatch" : "laptopcomputer")
-                                    .frame(width: 28)
-                                VStack(alignment: .leading) {
-                                    Text(p.name)
-                                    if p.sameAccount {
-                                        Text("Stesso account: la libreria è la stessa").font(.caption).foregroundStyle(.secondary)
+                    Section {
+                        if connect.peers.isEmpty {
+                            Label("Cerco telefoni e computer con LFly sulla stessa Wi-Fi…", systemImage: "wifi")
+                                .foregroundStyle(.secondary)
+                                .symbolEffect(.variableColor.iterative, isActive: !theme.motionReduced)
+                        }
+                        ForEach(connect.peers, id: \.id) { p in
+                            Button {
+                                if connect.following?.id == p.id { connect.disconnect() } else { connect.follow(p) }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: p.kind == "phone" ? "iphone" : p.kind == "watch" ? "applewatch" : "laptopcomputer")
+                                        .frame(width: 28)
+                                    VStack(alignment: .leading) {
+                                        Text(p.name)
+                                        if p.sameAccount {
+                                            Text("Stesso account: la libreria è la stessa").font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    if connect.following?.id == p.id {
+                                        Image(systemName: "checkmark").foregroundStyle(.tint)
+                                            .transition(theme.transition(.lflyPop))
                                     }
                                 }
-                                Spacer()
-                                if connect.following?.id == p.id { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                                .contentShape(.rect)
                             }
+                            .buttonStyle(PressScale(scale: Motion.rowPressScale))
+                            .transition(theme.transition(.lflyLift))
                         }
-                        .buttonStyle(.plain)
+                    } header: {
+                        Text("Dispositivi")
+                    } footer: {
+                        Text("Tocca un dispositivo per comandarlo da qui. Con lo stesso account YouTube Music, preferiti, playlist e cronologia restano uguali da soli.")
                     }
-                } header: {
-                    Text("Dispositivi")
-                } footer: {
-                    Text("Tocca un dispositivo per comandarlo da qui. Con lo stesso account YouTube Music, preferiti, playlist e cronologia restano uguali da soli.")
                 }
+                .listRowBackground(theme.glassTint)
             }
+            .phonePage()
+            .tint(theme.accent)
+            .animation(theme.fade(Motion.smooth), value: connect.peers.map(\.id))
+            .animation(theme.fade(Motion.bouncy), value: connect.following?.id)
+            .sensoryFeedback(.selection, trigger: connect.following?.id)
             .navigationTitle("LFly Connect")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fine") { dismiss() } } }
@@ -184,7 +199,11 @@ struct DevicesView: View {
 /// The followed device's song and controls.
 struct RemoteView: View {
     @Environment(ConnectModel.self) private var connect
+    @Environment(PhoneTheme.self) private var theme
     let peer: Peer
+    @State private var prevTaps = 0
+    @State private var nextTaps = 0
+    @State private var playTaps = 0
 
     var body: some View {
         VStack(spacing: 14) {
@@ -196,18 +215,28 @@ struct RemoteView: View {
                 }
                 Spacer()
             }
+            // The remote's song changes: cover and title crossfade.
+            .id(connect.remote?.track?.coverUrl ?? connect.remote?.track?.title)
+            .transition(.opacity)
+            .animation(theme.fade(Motion.crossfade), value: connect.remote?.track?.title)
             HStack(spacing: 40) {
-                Button { connect.command("previous") } label: { Image(systemName: "backward.fill") }
+                Button { prevTaps += 1; connect.command("previous") } label: {
+                    Image(systemName: "backward.fill").lflyBounce(prevTaps)
+                }
                     .accessibilityLabel("Brano precedente")
-                Button { connect.command("toggle") } label: {
+                Button { playTaps += 1; connect.command("toggle") } label: {
                     Image(systemName: connect.remote?.playing == true ? "pause.fill" : "play.fill").font(.largeTitle)
+                        .lflySymbolReplace()
                 }
                 .accessibilityLabel(connect.remote?.playing == true ? "Pausa" : "Riproduci")
-                Button { connect.command("next") } label: { Image(systemName: "forward.fill") }
+                Button { nextTaps += 1; connect.command("next") } label: {
+                    Image(systemName: "forward.fill").lflyBounce(nextTaps)
+                }
                     .accessibilityLabel("Brano successivo")
             }
             .font(.title2)
-            .buttonStyle(.plain)
+            .buttonStyle(PressScale(scale: Motion.glyphPressScale))
+            .sensoryFeedback(.impact(weight: .light), trigger: prevTaps + nextTaps + playTaps)
             if let v = connect.remote?.volume {
                 HStack {
                     Image(systemName: "speaker.fill").foregroundStyle(.secondary)

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Il tuo mese", the mix with a friend, and the home-screen widgets. -->
+<resources>
+    <string name="month_title">Luna ta: %1$s</string>
+    <string name="month_button">Luna ta</string>
+    <string name="month_context">Luna ta</string>
+    <string name="month_minutes_label">minute de muzică</string>
+    <string name="month_counted_from">Numărate din %1$s</string>
+    <string name="month_songs">melodii</string>
+    <string name="month_artists">artiști</string>
+    <string name="month_busiest">ziua cu cea mai multă muzică</string>
+    <string name="month_top_songs">Melodiile tale</string>
+    <string name="month_top_artists">Artiștii tăi</string>
+    <string name="month_days">Zi de zi</string>
+    <string name="month_share">Distribuie</string>
+    <string name="month_post">Pune la Momente</string>
+    <string name="month_posted">Adăugat la Momentele tale</string>
+    <string name="month_failed">Nu a reușit. Încearcă din nou.</string>
+    <string name="month_close">Închide</string>
+    <string name="month_empty">Ascultă puțină muzică: aici vei găsi melodiile și artiștii lunii tale.</string>
+    <string name="friend_mix_button">Mix împreună</string>
+    <string name="friend_mix_making">Creez mixul…</string>
+    <string name="friend_mix_title">Mix cu %1$s</string>
+    <string name="friend_mix_daily">Se schimbă în fiecare zi</string>
+    <string name="friend_mix_send">Trimite în chat</string>
+    <string name="friend_mix_failed">Mixul nu a reușit. Încearcă din nou.</string>
+    <string name="widget_player">Se redă acum</string>
+    <string name="widget_player_about">Melodia pe care o asculți, cu comenzi și inimă</string>
+    <string name="widget_recent">Ascultate recent</string>
+    <string name="widget_recent_about">Ultimele tale melodii, pornite cu o atingere</string>
+    <string name="widget_empty">Atinge pentru a deschide LFly</string>
+    <string name="widget_previous">Anterioara</string>
+    <string name="widget_play">Redă</string>
+    <string name="widget_pause">Pauză</string>
+    <string name="widget_next">Următoarea</string>
+    <string name="widget_play_song">Redă %1$s</string>
+    <plurals name="month_minutes">
+        <item quantity="one">%s minut</item>
+        <item quantity="few">%s minute</item>
+        <item quantity="other">%s de minute</item>
+    </plurals>
+    <plurals name="month_plays">
+        <item quantity="one">%d ascultare</item>
+        <item quantity="few">%d ascultări</item>
+        <item quantity="other">%d de ascultări</item>
+    </plurals>
+    <plurals name="friend_mix_shared_songs">
+        <item quantity="one">%d melodie în comun</item>
+        <item quantity="few">%d melodii în comun</item>
+        <item quantity="other">%d de melodii în comun</item>
+    </plurals>
+    <plurals name="friend_mix_shared_artists">
+        <item quantity="one">%d artist în comun</item>
+        <item quantity="few">%d artiști în comun</item>
+        <item quantity="other">%d de artiști în comun</item>
+    </plurals>
+    <string name="friend_mix_sent">Mix de la %1$s și %2$s</string>
+    <string name="recognize_song">Ce melodie e asta?</string>
+    <string name="recognize_with">cu Google</string>
+    <string name="recognize_missing">Pentru a recunoaște o melodie ai nevoie de aplicația Google sau de Shazam.</string>
+</resources>

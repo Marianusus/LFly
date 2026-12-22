@@ -1,5 +1,7 @@
 package org.sonora.android.ui
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.animation.core.tween
 import org.sonora.android.ui.components.SongMenuItems
 import org.sonora.android.ui.components.LFlyMenuItem
@@ -39,7 +41,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Album
-import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreHoriz
@@ -668,11 +669,11 @@ private fun TopSongRow(
                             .clip(RoundedCornerShape(6.dp))
                             .background(Color.Black.copy(alpha = 0.45f))
                     )
-                    Icon(
-                        imageVector = Icons.Default.Equalizer,
-                        contentDescription = stringResource(R.string.artist_content_description_playing),
-                        tint = if (isPlaying) Color.White else TextSecondary,
-                        modifier = Modifier.size(22.dp)
+                    val playingDescription = stringResource(R.string.artist_content_description_playing)
+                    org.sonora.android.ui.components.AnimatedPlayingBars(
+                        isPlaying = isPlaying,
+                        barColor = if (isPlaying) Color.White else TextSecondary,
+                        modifier = Modifier.semantics { contentDescription = playingDescription }
                     )
                 }
             }

@@ -183,6 +183,17 @@ impl PlayerModel {
         self.state.as_ref().is_some_and(|s| s.playing)
     }
 
+    /// The song asked for here waits for an output device: shown paused, it starts by itself.
+    pub fn waiting(&self) -> bool {
+        self.remote.is_none() && self.core.player.waiting_for_output()
+    }
+
+    /// Something plays, or would the moment there is an output device: what must be silent
+    /// (the sleep timer, the Console) pauses it then too.
+    pub fn wants_play(&self) -> bool {
+        self.playing() || self.waiting()
+    }
+
     pub fn duration_ms(&self) -> u64 {
         let d = self.state.as_ref().map_or(0, |s| s.duration_ms);
         let d = if d > 0 { d } else { self.current().map_or(0, |t| t.duration_ms) };

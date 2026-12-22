@@ -2,5 +2,41 @@
   "firestore": {
     "database": "(default)",
     "rules": "firestore.rules"
+  },
+  "hosting": {
+    "public": "public",
+    "ignore": [
+      "**/.*"
+    ],
+    "rewrites": [
+      {
+        "source": "/privacy",
+        "destination": "/privacy.html"
+      },
+      {
+        "source": "/termini",
+        "destination": "/termini.html"
+      },
+      {
+        "source": "/terms",
+        "destination": "/termini.html"
+      },
+      {
+        "source": "/cookie",
+        "destination": "/cookie.html"
+      },
+      {
+        "source": "/cookies",
+        "destination": "/cookie.html"
+      },
+      {
+        "source": "/elimina-account",
+        "destination": "/elimina-account.html"
+      },
+      {
+        "source": "/delete-account",
+        "destination": "/elimina-account.html"
+      }
+    ]
   }
 }

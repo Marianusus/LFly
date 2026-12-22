@@ -2,9 +2,12 @@
 # Tauri app's CI never builds GPUI; it shares the crates under ../crates.
 [package]
 name = "lfly-native"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
+
+[build-dependencies]
+embed-resource = "3"
 
 [dev-dependencies]
 gpui-pre = { version = "=0.3.12", features = ["test-support"] }

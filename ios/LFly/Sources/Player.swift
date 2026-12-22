@@ -13,6 +13,9 @@ final class Player {
     private(set) var index: Int = 0
     private(set) var isPlaying = false
     private(set) var isLoading = false
+    /// AVPlayer itself is playing. `isPlaying` is what the listener asked for: it stays true through
+    /// a phone call, headphones pulled out or a stall.
+    private(set) var isSounding = false
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
     private(set) var lyrics: SongLyrics?
@@ -71,6 +74,9 @@ final class Player {
     private var partyDrift: SyncEngine.DriftAction = .none
 
     var current: Song? { queue.indices.contains(index) ? queue[index] : nil }
+
+    /// The current song is really being heard now (what "Il tuo mese" counts).
+    var isHeard: Bool { isPlaying && !isLoading && isSounding }
 
     let launchMuted: Bool
 
@@ -859,6 +865,8 @@ final class Player {
 
     /// Loading follows AVPlayer: spinning while it waits for data, not once it plays or pauses.
     private func controlChanged() {
+        let sounding = avPlayer.timeControlStatus == .playing
+        if isSounding != sounding { isSounding = sounding }
         guard avPlayer.currentItem != nil else { return }
         let waiting = avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
         if isLoading != waiting {

@@ -69,15 +69,15 @@ const TABS: [(Section, &str); 8] = [
 
 /// The colours of the shared pieces (apply.ts): cards, fills, the separator.
 #[derive(Clone, Copy)]
-struct Ink {
+pub(crate) struct Ink {
     s_text: Hsla,
-    text2: Hsla,
+    pub(crate) text2: Hsla,
     accent: Hsla,
     on_accent: Hsla,
     card: Hsla,
-    fill: Hsla,
+    pub(crate) fill: Hsla,
     fill2: Hsla,
-    border: Hsla,
+    pub(crate) border: Hsla,
     sep: Hsla,
     surface3: Hsla,
     bg: Hsla,
@@ -85,7 +85,7 @@ struct Ink {
 }
 
 impl Ink {
-    fn of(s: &Scheme) -> Self {
+    pub(crate) fn of(s: &Scheme) -> Self {
         let light = s.light;
         Self {
             s_text: s.text,
@@ -118,6 +118,12 @@ pub struct SettingsPage {
     model: Entity<PlayerModel>,
     covers: Entity<Covers>,
     pub section: Section,
+    /// Which way the last section switch went, for the body's slide.
+    sec_dir: f32,
+    /// When the section last changed, for its body coming in.
+    sec_switched: crate::motion::Landed,
+    /// The pill under the chosen section tab, sliding between them.
+    tabs_pill: crate::pill::Pill,
     pub page_width: f32,
     playback: lfly_core::settings::Playback,
     glass_bounds: SliderBounds,
@@ -205,12 +211,15 @@ impl SettingsPage {
                 Ok("sound") => Section::Sound,
                 Ok("lyrics") => Section::Lyrics,
                 Ok("devices") => Section::Devices,
-                Ok("account") => Section::Account,
+                Ok("account" | "delete-account") => Section::Account,
                 Ok("storage") => Section::Storage,
                 Ok("about") => Section::About,
                 _ => Section::Appearance,
             },
             page_width: 800.,
+            sec_dir: 0.,
+            sec_switched: Default::default(),
+            tabs_pill: crate::pill::Pill::new(),
             playback: lfly_core::settings::playback(),
             glass_bounds: SliderBounds::default(),
             bass_bounds: SliderBounds::default(),
@@ -309,35 +318,63 @@ fn label(title: &str, caption: Option<String>, i: &Ink) -> Div {
 }
 
 /// `.lfly-switch`: 38 x 22, the accent when on, an 18 px white knob.
-fn switch(id: impl Into<ElementId>, on: bool, disabled: bool, i: &Ink, f: impl Fn(&mut App) + 'static) -> Stateful<Div> {
+/// The knob glides across and the track takes the accent on a spring; a switch drawn for the
+/// first time stands still.
+pub(crate) fn switch(id: impl Into<ElementId>, on: bool, disabled: bool, i: &Ink, f: impl Fn(&mut App) + 'static) -> impl IntoElement {
+    let id: ElementId = id.into();
+    let (off_bg, on_bg) = (i.fill2, i.accent);
     div()
-        .id(id)
+        .id(id.clone())
         .relative()
         .w(px(38.))
         .h(px(22.))
         .flex_none()
         .rounded_full()
-        .bg(if on { i.accent } else { i.fill2 })
         .border_1()
         .border_color(i.border.opacity(0.5))
         .when(disabled, |d| d.opacity(0.4))
         .when(!disabled, |d| d.cursor_pointer().on_click(move |_, _, cx| f(cx)))
-        .child(
-            div()
-                .absolute()
-                .top(px(1.))
-                .left(px(if on { 17. } else { 1. }))
-                .size(px(18.))
-                .rounded_full()
-                .bg(white())
-                .shadow(vec![BoxShadow { color: black().opacity(0.25), offset: point(px(0.), px(2.)), blur_radius: px(5.), spread_radius: px(0.), inset: false }]),
-        )
+        .with_spring(id, SpringAnimation::new(crate::motion::SNAPPY).to(on), move |d, p| {
+            d.bg(p.interpolate_clamped(off_bg, on_bg)).child(
+                div()
+                    .absolute()
+                    .top(px(1.))
+                    .left(px(p.interpolate(1., 17.)))
+                    .size(px(18.))
+                    .rounded_full()
+                    .bg(white())
+                    .shadow(vec![BoxShadow { color: black().opacity(0.25), offset: point(px(0.), px(2.)), blur_radius: px(5.), spread_radius: px(0.), inset: false }]),
+            )
+        })
 }
 
 /// `.lfly-seg`: the chosen one raised on surface-3.
 fn seg<T: Clone + PartialEq + 'static>(id: &str, value: &T, options: &[(T, &str)], i: &Ink, pick: impl Fn(T, &mut App) + 'static) -> Div {
+    seg_on(id, value, options, i, pick, None)
+}
+
+/// [seg], the chosen one raised by its own fill fading in, or on [pill] (the pill and its drawn
+/// element), which slides between the options.
+fn seg_on<T: Clone + PartialEq + 'static>(
+    id: &str,
+    value: &T,
+    options: &[(T, &str)],
+    i: &Ink,
+    pick: impl Fn(T, &mut App) + 'static,
+    pill: Option<(&crate::pill::Pill, Option<AnyElement>)>,
+) -> Div {
     let pick = std::rc::Rc::new(pick);
+    let (marks, pill_el) = match pill {
+        Some((p, el)) => (Some(p), el),
+        None => (None, None),
+    };
+    // No pill drawn (none, or its rows not measured yet): the chosen one has its own fill.
+    let own_fill = pill_el.is_none();
+    let raised = vec![BoxShadow { color: black().opacity(0.18), offset: point(px(0.), px(1.)), blur_radius: px(3.), spread_radius: px(0.), inset: false }];
     div()
+        .relative()
+        .when_some(marks, |d, p| d.child(p.origin()))
+        .children(pill_el)
         .flex()
         .flex_wrap()
         .flex_shrink(1.)
@@ -352,8 +389,20 @@ fn seg<T: Clone + PartialEq + 'static>(id: &str, value: &T, options: &[(T, &str)
         .children(options.iter().enumerate().map(|(k, (v, text))| {
             let on = v == value;
             let (v, pick) = (v.clone(), pick.clone());
+            let key = format!("{id}-{k}");
+            // It fades in when this option is chosen, not when the page or section is drawn.
+            let since = crate::motion::changed_since(crate::motion::key_of(&format!("seg-{key}")), on as u64, crate::motion::MICRO_MS);
             div()
-                .id(SharedString::from(format!("{id}-{k}")))
+                .id(SharedString::from(key.clone()))
+                .relative()
+                .when_some(marks, |d, p| d.child(p.mark(key.clone())))
+                // Without the pill, the chosen one's raised fill (fading in on a change) under its label.
+                .when(on && own_fill, |d| {
+                    let fill = div().absolute().inset_0().rounded(px(7.)).bg(i.surface3);
+                    // Under a pill still to come it stands still and looks like the pill (a ring, no shadow).
+                    let fill = if marks.is_some() { fill.border_1().border_color(i.border.opacity(0.35)) } else { fill.shadow(raised.clone()) };
+                    d.child(crate::motion::fade_since(fill, SharedString::from(format!("{key}-on")), since.filter(|_| marks.is_none()), crate::motion::MICRO_MS))
+                })
                 .min_h(px(26.))
                 .px(px(12.))
                 .flex()
@@ -362,13 +411,10 @@ fn seg<T: Clone + PartialEq + 'static>(id: &str, value: &T, options: &[(T, &str)
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .text_color(if on { i.s_text } else { i.text2 })
-                .when(on, |d| {
-                    d.bg(i.surface3).shadow(vec![BoxShadow { color: black().opacity(0.18), offset: point(px(0.), px(1.)), blur_radius: px(3.), spread_radius: px(0.), inset: false }])
-                })
                 .when(!on, |d| d.hover(|d| d.text_color(i.s_text)))
                 .on_click(move |_, _, cx| pick(v.clone(), cx))
                 // Labels may come marked (t) from a const: shown in the window's language.
-                .child(tr(text).to_string())
+                .child(div().relative().child(tr(text).to_string()))
         }))
 }
 
@@ -1728,7 +1774,8 @@ impl SettingsPage {
                 i,
             ));
             if !st.configured && active {
-                g = g.child(foot(tr("Manca il client OAuth di LFly: salva il file JSON del client \"App desktop\" del progetto Google Cloud di LFly come ~/.config/lfly/google-oauth.json."), i));
+                let path = if cfg!(windows) { r"%APPDATA%\lfly\google-oauth.json" } else { "~/.config/lfly/google-oauth.json" };
+                g = g.child(foot(&trf("Manca il client OAuth di LFly: salva il file JSON del client \"App desktop\" del progetto Google Cloud di LFly come {0}.", &[&path]), i));
             }
         }
         if !active {
@@ -1832,10 +1879,15 @@ impl SettingsPage {
     /// The phone's Spotify row: connect, import the library, disconnect.
     fn social_account_group(&mut self, i: &Ink, cx: &mut Context<Self>) -> AnyElement {
         let social = crate::social::SocialModel::entity(cx);
-        let (user, signing_in) = {
+        let (user, signing_in, unfinished) = {
             let s = social.read(cx);
-            (s.user.clone(), s.signing_in)
+            (s.user.clone(), s.signing_in, s.deletion_pending)
         };
+        let legal = row()
+            .child(label(tr("Termini e privacy"), None, i))
+            .child(button("social-terms", tr("Termini"), false, false, i).on_click(|_, _, cx| cx.open_url("https://lfly-c6a50.web.app/termini")))
+            .child(button("social-privacy", tr("Privacy"), false, false, i).on_click(|_, _, cx| cx.open_url("https://lfly-c6a50.web.app/privacy")))
+            .into_any_element();
         let foot = tr("Sincronizza chat 1-a-1, stato \"In ascolto ora\" e Chat Jam tra telefono e computer con il tuo account Google.");
         match user {
             Some(who) => {
@@ -1849,7 +1901,15 @@ impl SettingsPage {
                 } else {
                     format!("{} · {}", who.email, trf("Codice: {0}", &[&code]))
                 };
-                let mut rows = vec![row()
+                let look = self.look.clone();
+                let delete = row()
+                    .child(label(tr("Elimina account"), unfinished.then(|| tr("L'eliminazione è rimasta a metà: continua per finirla.").into()), i))
+                    .child(
+                        button("social-delete", if unfinished { tr("Continua") } else { tr("Elimina…") }, false, false, i)
+                            .on_click(move |_, window, cx| crate::delete_account::open(look.clone(), window, cx)),
+                    )
+                    .into_any_element();
+                let rows = vec![row()
                     .child(
                         div()
                             .size(px(48.))
@@ -1877,8 +1937,7 @@ impl SettingsPage {
                             cx.notify();
                         });
                     }))
-                    .into_any_element()];
-                let _ = &mut rows;
+                    .into_any_element(), legal, delete];
                 group(tr("Account LFly"), Some(foot), i).child(list(rows, i)).into_any_element()
             }
             None => {
@@ -1897,7 +1956,7 @@ impl SettingsPage {
                             .child(button("social-in", tr("Accedi"), true, signing_in || !available, i).on_click(move |_, _, cx| {
                                 social.update(cx, |s, cx| s.sign_in(cx));
                             }))
-                            .into_any_element()],
+                            .into_any_element(), legal],
                         i,
                     ))
                     .into_any_element()
@@ -2076,14 +2135,48 @@ impl Render for SettingsPage {
             Section::About => self.about(&i, cx),
         };
         let me = cx.entity().downgrade();
-        let tabs = seg("tabs", &self.section, &TABS, &i, move |v, cx| {
-            let _ = me.update(cx, |this, cx| {
-                this.section = v;
-                this.confirm = None;
-                this.refresh(cx);
-                cx.notify();
-            });
-        });
+        let tab_ix = |sec: &Section| TABS.iter().position(|(v, _)| v == sec).unwrap_or(0);
+        let sec_ix = tab_ix(&self.section);
+        let reduce = crate::motion::reduce(cx);
+        let pill_look = crate::pill::PillLook {
+            fill: i.surface3,
+            ring: i.border.opacity(0.35),
+            glass: white().opacity(if i.light { 0.5 } else { 0.1 }),
+            glass_rim: white().opacity(if i.light { 0.7 } else { 0.22 }),
+            radius: 7.,
+        };
+        let pill_el = self.tabs_pill.render(Some(&format!("tabs-{sec_ix}")), &pill_look, reduce, window);
+        let tabs = seg_on(
+            "tabs",
+            &self.section,
+            &TABS,
+            &i,
+            move |v, cx| {
+                let _ = me.update(cx, |this, cx| {
+                    let (from, to) = (tab_ix(&this.section), tab_ix(&v));
+                    this.sec_dir = (to as f32 - from as f32).signum();
+                    if from != to {
+                        this.sec_switched.now();
+                    }
+                    this.section = v;
+                    this.confirm = None;
+                    this.refresh(cx);
+                    cx.notify();
+                });
+            },
+            Some((&self.tabs_pill, pill_el)),
+        );
+        // A new section slides in from the side of its tab (a fade only under reduce motion).
+        let sec_dx = if reduce { 0. } else { self.sec_dir * crate::motion::TAB_SHIFT };
+        let body = div().children(body);
+        let body = if self.sec_switched.fresh(0) {
+            body.with_animation(("set-sec", self.sec_switched.generation), crate::motion::entering(crate::motion::STANDARD_MS), move |d, t| {
+                d.opacity(t).relative().left(px(sec_dx * (1. - t)))
+            })
+            .into_any_element()
+        } else {
+            body.into_any_element()
+        };
         let _ = i.light;
         div()
             .id("settings")
@@ -2100,7 +2193,7 @@ impl Render for SettingsPage {
                     .text_color(i.s_text)
                     .child(div().mt(px(4.)).mb(px(18.)).text_size(px(32.)).line_height(px(35.)).font_weight(FontWeight::BOLD).child(tr("Impostazioni")))
                     .child(div().mb(px(8.)).w_full().flex().child(tabs))
-                    .children(body),
+                    .child(body),
             )
     }
 }

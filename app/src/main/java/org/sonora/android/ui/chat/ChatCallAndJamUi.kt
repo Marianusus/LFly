@@ -1,5 +1,17 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import org.sonora.android.ui.theme.pressScale
+import org.sonora.android.ui.theme.MotionTokens
+import org.sonora.android.ui.theme.MotionSpecs
+import org.sonora.android.ui.theme.Durations
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedContent
+import org.sonora.android.ui.theme.rememberContinuousFloat
 import android.Manifest
 import android.content.pm.PackageManager
 import android.widget.Toast
@@ -132,11 +144,11 @@ internal fun ChatJamBanner(
 
     val track = if (inThisJam) activeSession.track else activePreview?.track
     val gradient = rememberArtworkGradient(track?.artworkUrl, ChatPink)
-    val pulse = rememberInfiniteTransition(label = "jamPulse")
-    val dotAlpha by pulse.animateFloat(
+    val dotAlpha by rememberContinuousFloat(
         initialValue = 0.4f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        still = 1f,
         label = "jamDot"
     )
 
@@ -831,18 +843,13 @@ private fun FullScreenVoiceCallDialog(
 ) {
     val activeTrack = jamSession.track ?: currentTrack
     val gradient = rememberArtworkGradient(activeTrack?.artworkUrl, ChatPurple)
-    val ripple = rememberInfiniteTransition(label = "callRipple")
-    val ringScale by ripple.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.28f,
+    // The ring ripples only while continuous motion is allowed; otherwise it is not drawn.
+    val ripple = rememberContinuousFloat(
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(1_500), RepeatMode.Restart),
-        label = "ringScale"
-    )
-    val ringAlpha by ripple.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(1_500), RepeatMode.Restart),
-        label = "ringAlpha"
+        still = 1f,
+        label = "callRipple"
     )
 
     Dialog(
@@ -897,9 +904,12 @@ private fun FullScreenVoiceCallDialog(
                     modifier = Modifier
                         .size(126.dp)
                         .graphicsLayer {
-                            scaleX = ringScale
-                            scaleY = ringScale
-                            alpha = ringAlpha
+                            // Read in the layer (draw phase): the State object changes when
+                            // continuous motion is switched on or off.
+                            val t = ripple.value
+                            scaleX = 1f + 0.28f * t
+                            scaleY = 1f + 0.28f * t
+                            alpha = 0.45f * (1f - t)
                         }
                         .clip(CircleShape)
                         .border(2.dp, if (callState.status == ChatCallStatus.CONNECTED) JamGreen else ChatPink, CircleShape)
@@ -915,18 +925,27 @@ private fun FullScreenVoiceCallDialog(
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(6.dp))
-            val statusLabel = when (callState.status) {
-                ChatCallStatus.OUTGOING -> stringResource(R.string.chat_call_ringing)
-                ChatCallStatus.CONNECTING -> stringResource(R.string.chat_call_connecting)
-                ChatCallStatus.CONNECTED -> VoiceNotePlayer.formatDuration(elapsedSec * 1000L)
-                else -> ""
+            // Ringing -> connecting -> the timer: each status rises in; the timer ticks in place.
+            val statusTx = rememberMotionTransitions()
+            AnimatedContent(
+                targetState = callState.status,
+                transitionSpec = { statusTx.roll(up = true) },
+                label = "callStatus"
+            ) { status ->
+                // Each side of the roll shows the label of its own status.
+                val statusLabel = when (status) {
+                    ChatCallStatus.OUTGOING -> stringResource(R.string.chat_call_ringing)
+                    ChatCallStatus.CONNECTING -> stringResource(R.string.chat_call_connecting)
+                    ChatCallStatus.CONNECTED -> VoiceNotePlayer.formatDuration(elapsedSec * 1000L)
+                    else -> ""
+                }
+                Text(
+                    text = statusLabel,
+                    color = if (status == ChatCallStatus.CONNECTED) JamGreen else Color.White.copy(alpha = 0.72f),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium
+                )
             }
-            Text(
-                text = statusLabel,
-                color = if (callState.status == ChatCallStatus.CONNECTED) JamGreen else Color.White.copy(alpha = 0.72f),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium
-            )
 
             Spacer(Modifier.height(28.dp))
 
@@ -1075,19 +1094,40 @@ private fun CallControlCircle(
     active: Boolean,
     onClick: () -> Unit,
 ) {
+    // Toggling cross-fades the fill and the glyph; the circle sinks under the finger.
+    val fill by animateColorAsState(
+        targetValue = if (active) Color.White else Color.White.copy(alpha = 0.16f),
+        animationSpec = MotionSpecs.enter(Durations.MICRO),
+        label = "callControlFill"
+    )
+    val glyph by animateColorAsState(
+        targetValue = if (active) Color(0xFF141418) else Color.White,
+        animationSpec = MotionSpecs.enter(Durations.MICRO),
+        label = "callControlGlyph"
+    )
+    val interaction = remember { MutableInteractionSource() }
+    val haptics = rememberLFlyHaptics()
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(54.dp)
+                .pressScale(interaction, MotionTokens.CONTROL_PRESS_SCALE)
                 .clip(CircleShape)
-                .background(if (active) Color.White else Color.White.copy(alpha = 0.16f))
-                .clickable(onClick = onClick)
+                .background(fill)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = LocalIndication.current,
+                    onClick = {
+                        haptics.play(if (active) Haptic.ToggleOff else Haptic.ToggleOn)
+                        onClick()
+                    }
+                )
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (active) Color(0xFF141418) else Color.White,
+                tint = glyph,
                 modifier = Modifier.size(24.dp)
             )
         }
@@ -1106,11 +1146,11 @@ fun MiniPlayerJamLine(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val pulse = rememberInfiniteTransition(label = "miniJamPulse")
-    val dotAlpha by pulse.animateFloat(
+    val dotAlpha by rememberContinuousFloat(
         initialValue = 0.45f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
+        still = 1f,
         label = "miniJamDot"
     )
     Row(
@@ -1180,11 +1220,11 @@ fun MiniPlayerJamBadge(
 /** Tiny pulsing live dot placed on the corner of the MiniPlayer artwork during an active Jam. */
 @Composable
 fun MiniPlayerJamCornerDot(modifier: Modifier = Modifier) {
-    val pulse = rememberInfiniteTransition(label = "artJamDot")
-    val alpha by pulse.animateFloat(
+    val alpha by rememberContinuousFloat(
         initialValue = 0.45f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
+        still = 1f,
         label = "artDotAlpha"
     )
     Box(

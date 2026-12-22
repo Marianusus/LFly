@@ -1,5 +1,6 @@
 package org.sonora.android.ui.variants.gemini
 
+import org.sonora.android.ui.theme.rememberInstantImage
 import org.sonora.android.playback.writeMusicVolume
 import org.sonora.android.playback.readMusicVolume
 import org.sonora.android.playback.musicMaxVolume
@@ -781,7 +782,7 @@ private fun GeminiSwipeableArtwork(
         val peekProgress = (abs(dragX.value) / (widthPx * 0.45f)).coerceIn(0f, 1f)
         if (peekTrack != null && !peekTrack.artworkUrl.isNullOrBlank() && peekProgress > 0.05f) {
             AsyncImage(
-                model = peekTrack.artworkUrl,
+                model = rememberInstantImage(peekTrack.artworkUrl),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -798,7 +799,7 @@ private fun GeminiSwipeableArtwork(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (!url.isNullOrBlank()) {
                     AsyncImage(
-                        model = url,
+                        model = rememberInstantImage(url),
                         contentDescription = title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -955,7 +956,7 @@ internal fun GeminiPlayerCompactHeader(
         ) {
             if (!track.artworkUrl.isNullOrBlank()) {
                 AsyncImage(
-                    model = track.artworkUrl,
+                    model = rememberInstantImage(track.artworkUrl),
                     contentDescription = track.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

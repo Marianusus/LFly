@@ -1,19 +1,20 @@
 import SwiftUI
 
-/// Home screen: collapsing large title + Connect & Settings avatar, "Scelte per te" with mood
-/// chips & snapping tall cards, "Ascoltati di recente" (RIPRENDI hero + recent rail), "Fatti per te"
-/// local taste mixes, LFly DJ Liquid Glass card, "Brani per te" flat hairline list, "Classifiche"
-/// (Country vs Europa via core.charts(country:)), and YTM shelves.
+/// Home as on the phone (HomeScreen.kt): the large title "Home" with the account, "Scelte per te" with
+/// mood chips, "Ascoltati di recente" (the first tile resumes), "Fatti per te" as a grid of mixes, the
+/// DJ card, "Il tuo mese", "Brani per te" and "Classifiche".
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
+    @Environment(ListeningLog.self) private var listening
     @Environment(DjModel.self) private var dj
+    @Environment(Account.self) private var account
     @Environment(L10n.self) private var l10n
     @Environment(PhoneTheme.self) private var theme
 
-    var onDevices: (() -> Void)? = nil
     var onSettings: (() -> Void)? = nil
+    var onSearch: (() -> Void)? = nil
 
     enum Mood: String, CaseIterable, Identifiable {
         case all = "Tutto"
@@ -36,82 +37,90 @@ struct HomeView: View {
     @State private var chartTab: ChartTab = .country
     @State private var mood: Mood = .all
     @State private var failed: String?
-    @State private var localDevices = false
     @State private var localSettings = false
-    @State private var scrollOffset: CGFloat = 0
-
-    private var greeting: String {
-        switch Calendar.current.component(.hour, from: .now) {
-        case 5...11: L10n.t("Buongiorno")
-        case 12...17: L10n.t("Buon pomeriggio")
-        default: L10n.t("Buonasera")
-        }
-    }
+    /// 0 at the top, 1 once the large title has given way to the small one.
+    @State private var collapse: CGFloat = 0
+    @State private var allSongs = false
+    /// The mixes are built once per change of favourites/history (not on every render, which reshuffled them).
+    @State private var mixes: [LocalMix] = []
+    /// "Il tuo mese", once the month has something to tell.
+    @State private var monthRecap: MonthRecap?
+    /// First-load stagger.
+    @State private var revealed = false
+    @Namespace private var chipsNS
 
     var body: some View {
         ZStack(alignment: .top) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Phone.sectionGap) {
                     headerSection
+                        .lflyReveal(0, revealed: revealed)
 
-                    if !topPicksItems.isEmpty {
+                    if !picks.isEmpty {
                         topPicksSection
+                            .lflyReveal(0, revealed: revealed)
+                    } else if isLoadingFirst {
+                        ProgressView().tint(theme.accent).frame(maxWidth: .infinity).padding(.top, 20)
+                            .transition(.opacity)
                     }
 
-                    if !library.history.isEmpty {
+                    if !recent.isEmpty {
                         recentlyPlayedSection
+                            .lflyReveal(1, revealed: revealed)
                     }
 
-                    if !localMixes.isEmpty {
+                    if !madeForYou.isEmpty {
                         madeForYouSection
+                            .lflyReveal(2, revealed: revealed)
                     }
 
                     djCard
+                        .lflyReveal(3, revealed: revealed)
+
+                    if let monthRecap {
+                        HomeMonthCard(recap: monthRecap)
+                            .lflyReveal(4, revealed: revealed)
+                    }
 
                     if !songsForYou.isEmpty {
                         songsForYouSection
+                            .lflyReveal(5, revealed: revealed)
                     }
 
                     if charts != nil || chartsLoading {
                         chartsSection
+                            .lflyReveal(6, revealed: revealed)
                     }
 
-                    ForEach(Array(shelves.enumerated()), id: \.offset) { _, shelf in
-                        HomeRail(shelf: shelf)
-                    }
-
-                    if shelves.isEmpty {
-                        if let failed {
-                            VStack(spacing: 8) {
-                                Image(systemName: "wifi.exclamationmark").font(.title).foregroundStyle(theme.ink)
-                                Text(L10n.t("Home non disponibile")).font(.headline).foregroundStyle(theme.ink)
-                                Text(failed).font(.footnote).foregroundStyle(theme.secondaryInk).multilineTextAlignment(.center)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(16)
-                            .phoneGlass(radius: 24)
-                            .padding(.horizontal, Phone.gutter)
-                        } else {
-                            ProgressView().tint(theme.accent).frame(maxWidth: .infinity).padding(.top, 20)
-                        }
+                    if picks.isEmpty, recent.isEmpty, songsForYou.isEmpty, charts == nil, !chartsLoading, !isLoadingFirst {
+                        emptyCard
+                            .transition(theme.transition(.lflyAppear))
                     }
                 }
+                .animation(theme.fade(Motion.smooth), value: failed)
                 .padding(.bottom, 20)
             }
             .scrollIndicators(.hidden)
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in
-                scrollOffset = y
+            .onScrollGeometryChange(for: CGFloat.self) { [reduced = theme.motionReduced] g in
+                let raw = min(max((g.contentOffset.y + g.contentInsets.top) / 50, 0), 1)
+                return reduced ? (raw > 0.35 ? 1 : 0) : raw
+            } action: { _, c in
+                collapse = c
             }
             .refreshable { await loadAll() }
 
-            if scrollOffset > 52 {
-                compactStickyHeader
-                    .transition(.opacity)
-            }
+            compactTitle
         }
+        .onAppear { revealed = true }
+        .task(id: mixesKey) { mixes = buildLocalMixes() }
+        .task(id: listening.revision) { monthRecap = await listening.store.homeRecap() }
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(for: Item.self) { ItemDestination(item: $0) }
-        .sheet(isPresented: $localDevices) { DevicesView() }
+        .navigationDestination(for: LocalMix.self) { mix in
+            LocalSongsView(title: mix.title, subtitle: L10n.t("Fatti per te"), coverUrl: mix.songs.first?.coverUrl, onSave: {
+                library.createPlaylist(mix.title, songs: mix.songs)
+            }, songs: { _ in mix.songs })
+        }
         .sheet(isPresented: $localSettings) { NavigationStack { SettingsView() } }
         .task { if shelves.isEmpty { await loadHome() } }
         .task(id: l10n.chartCountry) { await loadCharts() }
@@ -120,68 +129,90 @@ struct HomeView: View {
     // MARK: Header
 
     private var headerSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(greeting)
-                        .font(.system(size: 34, weight: .bold))
-                        .tracking(-0.7)
-                        .foregroundStyle(theme.ink)
-                        .lineLimit(2)
-                    Text(L10n.t("Continua ad ascoltare, continua a migliorare -Miau"))
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(theme.secondaryInk)
-                        .lineLimit(2)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                TopHeaderActions(
-                    onDevices: { if let onDevices { onDevices() } else { localDevices = true } },
-                    onSettings: { if let onSettings { onSettings() } else { localSettings = true } }
-                )
-            }
-            .padding(.horizontal, Phone.gutter)
-            .padding(.top, 12)
-            .opacity(max(0, 1 - Double(scrollOffset) / 68.0))
-
-            if player.current == nil, let last = library.history.first {
-                HomeHero(song: last) { player.play(library.history, from: 0) }
-            }
-        }
-    }
-
-    private var compactStickyHeader: some View {
-        HStack {
+        HStack(spacing: 12) {
             Text(L10n.t("Home"))
-                .font(.system(size: 17, weight: .bold))
+                .font(.system(size: 34, weight: .bold))
+                .tracking(-0.4)
                 .foregroundStyle(theme.ink)
-            Spacer()
-            TopHeaderActions(
-                onDevices: { if let onDevices { onDevices() } else { localDevices = true } },
-                onSettings: { if let onSettings { onSettings() } else { localSettings = true } }
-            )
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            Button { if let onSettings { onSettings() } else { localSettings = true } } label: {
+                ZStack {
+                    Circle().fill(theme.glassTint)
+                    if let avatar = account.profile?.avatarUrl {
+                        Artwork(url: avatar, radius: 17)
+                    } else {
+                        Image(systemName: "person.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(theme.secondaryInk)
+                    }
+                }
+                .frame(width: 34, height: 34)
+                .clipShape(.circle)
+                .frame(width: 48, height: 48)
+                .contentShape(.circle)
+            }
+            .buttonStyle(PressScale(scale: Motion.glyphPressScale))
+            .accessibilityLabel(L10n.t("Account"))
         }
         .padding(.horizontal, Phone.gutter)
-        .padding(.vertical, 8)
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .bottom) { Divider().overlay(theme.glassBorder) }
+        .padding(.top, 12)
+        .opacity(max(0, 1 - collapse * 1.15))
+        .offset(y: -collapse * 6)
+    }
+
+    /// The large title's small form, centred over a fading scrim so nothing slides bare under the clock.
+    private var compactTitle: some View {
+        let top = theme.gradient.first ?? .black
+        return Text(L10n.t("Home"))
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(theme.ink)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 6)
+            .padding(.bottom, 14)
+            .background {
+                LinearGradient(stops: [.init(color: top, location: 0), .init(color: top.opacity(0.92), location: 0.7),
+                                       .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea(edges: .top)
+            }
+            .opacity(collapse)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     // MARK: "Scelte per te" + Mood Chips + Snapping Tall Cards
 
-    private var topPicksItems: [Item] {
-        let all = shelves.flatMap(\.items).filter { $0.kind != .artist }
-        if mood == .all { return Array(all.prefix(12)) }
-        let keyword = mood.rawValue.lowercased()
-        let matched = all.filter {
-            $0.title.localizedCaseInsensitiveContains(keyword)
-                || ($0.subtitle?.localizedCaseInsensitiveContains(keyword) ?? false)
+    /// Albums and playlists of YouTube Music's home, each once.
+    private var collections: [Item] {
+        var seen = Set<String>()
+        return shelves.flatMap(\.items).filter { ($0.kind == .album || $0.kind == .playlist) && seen.insert($0.id).inserted }
+    }
+
+    private var isLoadingFirst: Bool { shelves.isEmpty && failed == nil }
+
+    /// Three from YouTube Music, completed by the listener's mixes; a mood fills the row with its own.
+    private var picks: [TopPick] {
+        let all = collections
+        guard mood == .all else {
+            let keyword = mood.rawValue.lowercased()
+            let matched = all.filter {
+                $0.title.localizedCaseInsensitiveContains(keyword)
+                    || ($0.subtitle?.localizedCaseInsensitiveContains(keyword) ?? false)
+            }
+            if !matched.isEmpty { return matched.prefix(10).map(TopPick.item) }
+            // Deterministic rotation by mood so every chip surfaces fresh picks even when titles lack English/Italian tags
+            let offset = (Mood.allCases.firstIndex(of: mood) ?? 0) * 2
+            guard !all.isEmpty else { return [] }
+            return (0..<min(8, all.count)).map { TopPick.item(all[($0 + offset) % all.count]) }
         }
-        if !matched.isEmpty { return Array(matched.prefix(10)) }
-        // Deterministic rotation by mood so every chip surfaces fresh picks even when titles lack English/Italian tags
-        let offset = (Mood.allCases.firstIndex(of: mood) ?? 0) * 2
-        guard !all.isEmpty else { return [] }
-        return (0..<min(8, all.count)).map { all[($0 + offset) % all.count] }
+        let fromYouTube = all.prefix(3).map(TopPick.item)
+        return fromYouTube + mixes.prefix(3 - fromYouTube.count).map(TopPick.mix)
+    }
+
+    /// The mixes the picks above do not already show.
+    private var madeForYou: [LocalMix] {
+        let shown = Set(picks.map(\.id))
+        return mixes.filter { !shown.contains(TopPick.mix($0).id) }
     }
 
     private var topPicksSection: some View {
@@ -193,27 +224,36 @@ struct HomeView: View {
                     ForEach(Mood.allCases) { m in
                         let on = mood == m
                         Button {
-                            withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.18)) { mood = m }
+                            withAnimation(theme.fade(Motion.snappy)) { mood = m }
                         } label: {
                             Text(L10n.t(m.rawValue))
-                                .font(.system(size: 13.5, weight: on ? .semibold : .medium))
-                                .foregroundStyle(on ? theme.onAccent : theme.ink)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(on ? (theme.isLight ? .white : RGB(0x10, 0x10, 0x12).color) : theme.ink)
                                 .padding(.horizontal, 14)
-                                .frame(height: 34)
-                                .background(on ? theme.accent : theme.glassTint, in: .capsule)
-                                .overlay(Capsule().strokeBorder(on ? Color.clear : theme.glassBorder, lineWidth: 1))
+                                .frame(height: 36)
+                                .background { SlidingChipBackground(on: on, id: "mood", namespace: chipsNS, place: m.rawValue, fill: theme.ink) }
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressScale())
                     }
                 }
                 .padding(.horizontal, Phone.gutter)
             }
             .scrollIndicators(.hidden)
+            .sensoryFeedback(.selection, trigger: mood)
 
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(Array(topPicksItems.enumerated()), id: \.offset) { _, item in
-                        TopPickTallCard(item: item, siblings: topPicksItems)
+                    // Keyed by item (not position) so a mood change visibly reshuffles the cards.
+                    let picks = picks
+                    let restScale = theme.motionReduced ? 1 : Motion.enterScale
+                    ForEach(stableEntries(picks) { $0.id }) { entry in
+                        TopPickCard(pick: entry.value, mood: mood == .all ? nil : L10n.t(mood.rawValue))
+                            .containerRelativeFrame(.horizontal) { w, _ in (w - Phone.gutter * 2) * 0.86 }
+                            .transition(theme.transition(.lflyAppear))
+                            .scrollTransition(.interactive, axis: .horizontal) { c, phase in
+                                c.scaleEffect(phase.isIdentity ? 1 : restScale)
+                                    .opacity(phase.isIdentity ? 1 : 0.8)
+                            }
                     }
                 }
                 .scrollTargetLayout()
@@ -226,35 +266,30 @@ struct HomeView: View {
 
     // MARK: "Ascoltati di recente"
 
+    private var recent: [Song] {
+        var seen = Set<String>()
+        return Array(library.history.filter { !player.dislikedIds.contains($0.id) && seen.insert($0.id).inserted }.prefix(12))
+    }
+
     private var recentlyPlayedSection: some View {
-        let recent = Array(library.history.prefix(12))
+        let recent = recent
         return VStack(alignment: .leading, spacing: 12) {
-            PhoneSectionHeader(
-                title: L10n.t("Ascoltati di recente"),
-                subtitle: L10n.t("In base ai tuoi ascolti recenti"),
-                action: recent.count > 1 ? (L10n.t("Riproduci tutto"), { player.play(recent) }) : nil
-            )
+            PhoneSectionHeader(title: L10n.t("Ascoltati di recente"))
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 12) {
-                    ForEach(Array(recent.enumerated()), id: \.offset) { idx, song in
+                    ForEach(Array(recent.enumerated()), id: \.element.id) { idx, song in
                         Button { player.play(recent, from: idx) } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Artwork(url: song.coverUrl, radius: 14)
-                                    .frame(width: 132, height: 132)
-                                    .overlay(alignment: .bottomTrailing) {
-                                        if player.current?.id == song.id {
-                                            AnimatedPlayingBars(color: .white, isPlaying: player.isPlaying)
-                                                .padding(8)
-                                                .background(theme.accent, in: .circle)
-                                                .padding(8)
-                                        }
-                                    }
-                                Text(song.title).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(theme.ink).lineLimit(1)
-                                Text(song.artist).font(.system(size: 12)).foregroundStyle(theme.secondaryInk).lineLimit(1)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Artwork(url: song.coverUrl, radius: 16)
+                                    .frame(width: 148, height: 148)
+                                    .overlay(alignment: .bottomLeading) { recentBadge(song, first: idx == 0) }
+                                    .padding(.bottom, 8)
+                                Text(song.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.ink).lineLimit(1)
+                                Text(song.artist).font(.system(size: 13)).foregroundStyle(theme.secondaryInk).lineLimit(1)
                             }
-                            .frame(width: 132, alignment: .leading)
+                            .frame(width: 148, alignment: .leading)
                         }
-                        .buttonStyle(PressScale(scale: 0.96))
+                        .buttonStyle(PressScale())
                         .songMenu(song)
                     }
                 }
@@ -264,106 +299,95 @@ struct HomeView: View {
         }
     }
 
-    // MARK: "Fatti per te" (Local Taste Mixes)
-
-    private struct LocalMix: Identifiable {
-        let id: String
-        let eyebrow: String
-        let title: String
-        let songs: [Song]
-        let tint: Color
+    /// The playing bars on the current song, or "RIPRENDI" on the last one when nothing plays.
+    @ViewBuilder private func recentBadge(_ song: Song, first: Bool) -> some View {
+        if player.current?.id == song.id {
+            AnimatedPlayingBars(isPlaying: player.isPlaying)
+                .padding(5)
+                .background(.black.opacity(0.55), in: .circle)
+                .padding(8)
+        } else if first, player.current == nil {
+            HStack(spacing: 4) {
+                Image(systemName: "play.fill").font(.system(size: 10))
+                Text(L10n.t("RIPRENDI")).font(.system(size: 11, weight: .bold)).lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .padding(.leading, 8).padding(.trailing, 10).padding(.vertical, 5)
+            .background(.black.opacity(0.55), in: .capsule)
+            .padding(8)
+        }
     }
 
-    private var localMixes: [LocalMix] {
+    // MARK: "Fatti per te" (Local Taste Mixes)
+
+    /// Rebuild the mixes when favourites, history or the app language change (the shuffle happens once per change).
+    private var mixesKey: String { "\(l10n.effectiveCode)|\(library.favorites.count)|\(library.history.count)|\(library.history.first?.id ?? "")" }
+
+    private func buildLocalMixes() -> [LocalMix] {
         var out: [LocalMix] = []
         if !library.favorites.isEmpty {
             out.append(LocalMix(
                 id: "mix_favorites",
-                eyebrow: L10n.t("IL TUO MIX"),
                 title: L10n.t("Brani preferiti"),
-                songs: Array(library.favorites.shuffled().prefix(25)),
-                tint: theme.accent
+                songs: Array(library.favorites.shuffled().prefix(25))
             ))
         }
         if library.history.count >= 4 {
             out.append(LocalMix(
                 id: "mix_discovery",
-                eyebrow: L10n.t("SCELTO PER TE"),
                 title: L10n.t("Scelte rapide"),
-                songs: Array((library.history.suffix(12) + library.favorites.prefix(8)).uniquedById().prefix(25)),
-                tint: Color(red: 0.30, green: 0.49, blue: 1.0)
+                songs: Array((library.history.suffix(12) + library.favorites.prefix(8)).uniquedById().prefix(25))
             ))
         }
         let artistGroups = Dictionary(grouping: library.history + library.favorites) { $0.artist }
             .filter { !$0.key.isEmpty && $0.value.count >= 2 }
             .sorted { $0.value.count > $1.value.count }
             .prefix(3)
-        let hues: [Color] = [
-            Color(red: 0.65, green: 0.25, blue: 0.85),
-            Color(red: 0.95, green: 0.42, blue: 0.20),
-            Color(red: 0.08, green: 0.72, blue: 0.65)
-        ]
         for (idx, group) in artistGroups.enumerated() {
             out.append(LocalMix(
                 id: "mix_artist_\(idx)",
-                eyebrow: L10n.t("IL TUO MIX"),
                 title: "Mix · \(group.key)",
-                songs: group.value.uniquedById(),
-                tint: hues[idx % hues.count]
+                songs: group.value.uniquedById()
             ))
         }
         return out
     }
 
+    /// Every mix as a large square, two per row, no sideways scrolling.
     private var madeForYouSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            PhoneSectionHeader(
-                title: L10n.t("Fatti per te"),
-                subtitle: L10n.t("Generati dai tuoi ascolti. Salvali in libreria quando vuoi.")
-            )
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: 14) {
-                    ForEach(localMixes) { mix in
-                        VStack(alignment: .leading, spacing: 8) {
-                            ZStack(alignment: .bottomLeading) {
-                                Artwork(url: mix.songs.first?.coverUrl, radius: 18)
-                                    .frame(width: 172, height: 172)
-                                LinearGradient(
-                                    colors: [.clear, mix.tint.opacity(0.68), .black.opacity(0.84)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                                .clipShape(.rect(cornerRadius: 18))
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(mix.eyebrow)
-                                        .font(.system(size: 10, weight: .black))
-                                        .tracking(0.8)
-                                        .foregroundStyle(.white.opacity(0.85))
-                                    Text(mix.title)
-                                        .font(.system(size: 16, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(2)
-                                    Text(L10n.tf("%d brani", mix.songs.count))
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.white.opacity(0.75))
+            PhoneSectionHeader(title: L10n.t("Fatti per te"))
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                ForEach(madeForYou) { mix in
+                    NavigationLink(value: mix) {
+                        Color.clear
+                            .aspectRatio(1, contentMode: .fit)
+                            .overlay { Artwork(url: mix.songs.first?.coverUrl, radius: 0) }
+                            .overlay {
+                                LinearGradient(stops: [.init(color: .clear, location: 0.45), .init(color: .black.opacity(0.72), location: 1)],
+                                               startPoint: .top, endPoint: .bottom)
+                            }
+                            .overlay(alignment: .bottomLeading) {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Text(mix.title).font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
+                                        .lineLimit(2).multilineTextAlignment(.leading)
+                                    Text(L10n.tf("%d brani", mix.songs.count)).font(.system(size: 12)).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
                                 }
                                 .padding(12)
                             }
-                            .onTapGesture { player.play(mix.songs) }
-                            .contextMenu {
-                                Button { player.play(mix.songs) } label: { Label(L10n.t("Riproduci"), systemImage: "play.fill") }
-                                Button { library.createPlaylist(mix.title, songs: mix.songs) } label: {
-                                    Label(L10n.t("Salva nella libreria"), systemImage: "plus.circle")
-                                }
-                            }
+                            .clipShape(.rect(cornerRadius: 20))
+                            .contentShape(.rect(cornerRadius: 20))
+                    }
+                    .buttonStyle(PressScale())
+                    .contextMenu {
+                        Button { player.play(mix.songs) } label: { Label(L10n.t("Riproduci"), systemImage: "play.fill") }
+                        Button { library.createPlaylist(mix.title, songs: mix.songs) } label: {
+                            Label(L10n.t("Salva nella libreria"), systemImage: "plus.circle")
                         }
-                        .frame(width: 172)
                     }
                 }
-                .padding(.horizontal, Phone.gutter)
             }
-            .scrollIndicators(.hidden)
+            .padding(.horizontal, Phone.gutter)
         }
     }
 
@@ -371,10 +395,10 @@ struct HomeView: View {
 
     private var djCard: some View {
         let running = dj.isActive || dj.isBuilding
-        let eyebrow = dj.isActive ? djBlockLabel(dj.blockKind) : nil
+        let eyebrow = dj.isActive && dj.caption != nil ? djBlockLabel(dj.blockKind) : nil
         let caption: String = {
             if dj.isBuilding { return L10n.t("Il DJ sta preparando la selezione…") }
-            if dj.isActive { return dj.caption ?? eyebrow ?? L10n.t("La tua musica, scelta e presentata per te") }
+            if dj.isActive { return dj.caption ?? djBlockLabel(dj.blockKind) }
             return L10n.t("La tua musica, scelta e presentata per te")
         }()
 
@@ -384,13 +408,22 @@ struct HomeView: View {
         } label: {
             HStack(spacing: 14) {
                 ZStack {
+                    if dj.isActive && player.isPlaying && !theme.motionReduced {
+                        // A soft breathing ring while the DJ plays (stops when paused or reduced).
+                        Circle().stroke(theme.accent, lineWidth: 2).frame(width: 48, height: 48)
+                            .phaseAnimator([false, true]) { ring, on in
+                                ring.scaleEffect(on ? Motion.breatheScale : 1).opacity(on ? 0 : 0.5)
+                            } animation: { _ in Motion.breathe }
+                    }
                     Circle().fill(theme.accent).frame(width: 48, height: 48)
                     if dj.isActive && player.isPlaying {
                         AnimatedPlayingBars(color: theme.onAccent, isPlaying: true)
+                            .transition(theme.transition(.lflyPop))
                     } else {
                         Image(systemName: "headphones")
                             .font(.system(size: 20, weight: .semibold))
                             .foregroundStyle(theme.onAccent)
+                            .transition(theme.transition(.lflyPop))
                     }
                 }
 
@@ -403,16 +436,20 @@ struct HomeView: View {
                                 .tracking(0.8)
                                 .foregroundStyle(theme.secondaryInk)
                                 .lineLimit(1)
+                                .contentTransition(.opacity)
                         }
+                        .transition(theme.transition(.lflyEdge(.top)))
                     }
                     Text(L10n.t("DJ"))
                         .font(.system(size: 22, weight: .bold))
+                        .tracking(-0.4)
                         .foregroundStyle(theme.ink)
                     Text(caption)
-                        .font(.system(size: 13.5))
+                        .font(.system(size: 14))
                         .foregroundStyle(theme.secondaryInk)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
+                        .contentTransition(.opacity)
                 }
 
                 Spacer(minLength: 4)
@@ -420,15 +457,21 @@ struct HomeView: View {
                 ZStack {
                     if dj.isBuilding {
                         ProgressView().tint(theme.accent)
+                            .transition(theme.transition(.lflyPop))
                     } else {
                         Image(systemName: dj.isActive ? "stop.fill" : "play.fill")
                             .font(.system(size: 18, weight: .bold))
                             .foregroundStyle(theme.ink)
+                            .lflySymbolReplace()
+                            .transition(theme.transition(.lflyPop))
                     }
                 }
-                .frame(width: 46, height: 46)
+                .frame(width: 48, height: 48)
                 .phoneGlassCircle(interactive: true)
             }
+            .animation(theme.fade(Motion.smooth), value: running)
+            .animation(theme.fade(Motion.smooth), value: dj.isActive && player.isPlaying)
+            .animation(theme.fade(Motion.crossfade), value: caption)
             .padding(14)
             .phoneGlass(radius: 24, interactive: true)
             .padding(.horizontal, Phone.gutter)
@@ -452,33 +495,37 @@ struct HomeView: View {
 
     // MARK: "Brani per te" (Flat Hairline List)
 
+    /// Songs the row above does not already show: five at first, ten when opened.
     private var songsForYou: [Song] {
+        let shown = Set(recent.map(\.id))
         let shelfSongs = shelves.flatMap { $0.items.compactMap(\.song) }
-        let combined = (library.favorites.prefix(4) + library.history.prefix(6) + shelfSongs).uniquedById()
-        return Array(combined.prefix(6))
+        return Array((library.favorites.prefix(4) + shelfSongs).uniquedById()
+            .filter { !shown.contains($0.id) && !player.dislikedIds.contains($0.id) }.prefix(10))
     }
 
     private var songsForYouSection: some View {
         let list = songsForYou
-        return VStack(alignment: .leading, spacing: 12) {
-            PhoneSectionHeader(
-                title: L10n.t("Brani per te"),
-                subtitle: L10n.t("Mix e brani scelti dai tuoi ascolti"),
-                action: list.count > 1 ? (L10n.t("Riproduci tutto"), { player.play(list) }) : nil
-            )
-            LazyVStack(spacing: 0) {
-                ForEach(Array(list.enumerated()), id: \.offset) { idx, song in
-                    Button { player.play(list, from: idx) } label: {
-                        SongRow(song: song)
-                            .padding(.horizontal, Phone.gutter)
-                            .padding(.vertical, 8)
+        let shown = allSongs ? list : Array(list.prefix(5))
+        return VStack(alignment: .leading, spacing: 4) {
+            PhoneSectionHeader(title: L10n.t("Brani per te"))
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(shown.enumerated()), id: \.element.id) { idx, song in
+                    HomeSongRow(song: song) { player.play(list, from: idx) }
+                    if idx < shown.count - 1 { HomeHairline(inset: 52 + 12) }
+                }
+                if list.count > 5 {
+                    Button { withAnimation(theme.fade(Motion.smooth)) { allSongs.toggle() } } label: {
+                        Text(allSongs ? L10n.t("Mostra meno") : L10n.t("Mostra altri"))
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                            .frame(minHeight: 48)
+                            .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    if idx < list.count - 1 {
-                        Divider().overlay(theme.glassBorder).padding(.leading, Phone.gutter + 48 + 12)
-                    }
+                    .padding(.top, 4)
                 }
             }
+            .padding(.horizontal, Phone.gutter)
         }
     }
 
@@ -488,78 +535,54 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 12) {
             PhoneSectionHeader(title: L10n.t("Classifiche"))
 
-            HStack(spacing: 8) {
-                chartPill(.country, title: l10n.chartCountryName)
-                chartPill(.europe, title: L10n.t("Europa"))
+            if charts.map({ !$0.songs.isEmpty && !$0.europe.isEmpty }) ?? false {
+                chartTabs.padding(.horizontal, Phone.gutter)
             }
-            .padding(.horizontal, Phone.gutter)
 
             if chartsLoading && charts == nil {
                 ProgressView().tint(theme.accent).frame(maxWidth: .infinity).padding(.vertical, 20)
+                    .transition(.opacity)
             } else if let charts {
-                if chartTab == .country {
+                if charts.europe.isEmpty || (chartTab == .country && !charts.songs.isEmpty) {
                     let top = Array(charts.songs.prefix(5))
-                    LazyVStack(spacing: 0) {
+                    VStack(spacing: 0) {
                         ForEach(Array(top.enumerated()), id: \.offset) { idx, song in
-                            Button { player.play(charts.songs, from: idx) } label: {
-                                HStack(spacing: 12) {
-                                    Text("\(idx + 1)")
-                                        .font(.system(size: 16, weight: .bold))
-                                        .monospacedDigit()
-                                        .foregroundStyle(idx == 0 ? theme.accent : theme.secondaryInk)
-                                        .frame(width: 24)
-                                    Artwork(url: song.coverUrl, radius: 6).frame(width: 48, height: 48)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(song.title)
-                                            .font(.system(size: 15, weight: .semibold))
-                                            .foregroundStyle(player.current?.id == song.id ? theme.accent : theme.ink)
-                                            .lineLimit(1)
-                                        Text(song.artist)
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(theme.secondaryInk)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                }
-                                .padding(.horizontal, Phone.gutter)
-                                .padding(.vertical, 8)
-                                .contentShape(.rect)
-                            }
-                            .buttonStyle(.plain)
-                            .songMenu(song)
-                            if idx < top.count - 1 {
-                                Divider().overlay(theme.glassBorder).padding(.leading, Phone.gutter + 24 + 12 + 48 + 12)
-                            }
+                            HomeSongRow(song: song, rank: idx + 1) { player.play(charts.songs, from: idx) }
+                            if idx < top.count - 1 { HomeHairline(inset: 28 + 52 + 12) }
                         }
                     }
+                    .padding(.horizontal, Phone.gutter)
+                    .transition(theme.transition(.opacity.combined(with: .offset(x: -Motion.slideOffset))))
                 } else {
                     ScrollView(.horizontal) {
                         LazyHStack(alignment: .top, spacing: 12) {
                             ForEach(Array(charts.europe.enumerated()), id: \.offset) { _, entry in
                                 if let topSong = entry.songs.first {
                                     Button { player.play(entry.songs) } label: {
-                                        VStack(alignment: .leading, spacing: 6) {
+                                        VStack(alignment: .leading, spacing: 2) {
                                             ZStack(alignment: .topLeading) {
-                                                Artwork(url: topSong.coverUrl, radius: 16)
-                                                    .frame(width: 152, height: 152)
+                                                Artwork(url: topSong.coverUrl, radius: Phone.cardRadius)
+                                                    .frame(width: 160, height: 160)
                                                 Text("\(entry.flag) \(entry.name)")
                                                     .font(.system(size: 11, weight: .bold))
                                                     .foregroundStyle(.white)
                                                     .padding(.horizontal, 8)
                                                     .padding(.vertical, 4)
-                                                    .background(.black.opacity(0.65), in: .capsule)
+                                                    .background(.black.opacity(0.5), in: .capsule)
                                                     .padding(8)
                                             }
+                                            .padding(.bottom, 6)
                                             Text(topSong.title)
-                                                .font(.system(size: 14, weight: .semibold))
+                                                .font(.system(size: 15, weight: .semibold))
                                                 .foregroundStyle(theme.ink)
-                                                .lineLimit(1)
+                                                .lineLimit(2)
+                                                .multilineTextAlignment(.leading)
                                             Text(topSong.artist)
                                                 .font(.system(size: 12))
                                                 .foregroundStyle(theme.secondaryInk)
                                                 .lineLimit(1)
                                         }
-                                        .frame(width: 152, alignment: .leading)
+                                        .frame(width: 160, alignment: .leading)
                                     }
                                     .buttonStyle(PressScale(scale: 0.96))
                                     .songMenu(topSong)
@@ -569,25 +592,63 @@ struct HomeView: View {
                         .padding(.horizontal, Phone.gutter)
                     }
                     .scrollIndicators(.hidden)
+                    .transition(theme.transition(.opacity.combined(with: .offset(x: Motion.slideOffset))))
                 }
             }
         }
+        .animation(theme.fade(Motion.smooth), value: charts == nil)
+        .sensoryFeedback(.selection, trigger: chartTab)
     }
 
-    private func chartPill(_ target: ChartTab, title: String) -> some View {
-        let on = chartTab == target
-        return Button {
-            withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.18)) { chartTab = target }
-        } label: {
-            Text(title)
-                .font(.system(size: 14, weight: on ? .semibold : .medium))
-                .foregroundStyle(on ? theme.onAccent : theme.ink)
-                .padding(.horizontal, 16)
-                .frame(height: 36)
-                .background(on ? theme.accent : theme.glassTint, in: .capsule)
-                .overlay(Capsule().strokeBorder(on ? Color.clear : theme.glassBorder, lineWidth: 1))
+    /// The phone's segmented control: one track, the chosen half filled with the accent.
+    private var chartTabs: some View {
+        HStack(spacing: 0) {
+            ForEach(ChartTab.allCases) { t in
+                let on = chartTab == t
+                Button { withAnimation(theme.fade(Motion.snappy)) { chartTab = t } } label: {
+                    Text(t == .country ? l10n.chartCountryName : L10n.t("Europa"))
+                        .font(.system(size: 14, weight: on ? .bold : .medium))
+                        .foregroundStyle(on ? theme.onAccent : theme.secondaryInk)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background {
+                            if on {
+                                Capsule().fill(theme.accent)
+                                    .matchedGeometryEffect(id: theme.motionReduced ? "chart-\(t.rawValue)" : "chart", in: chipsNS)
+                            }
+                        }
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
         }
-        .buttonStyle(.plain)
+        .padding(4)
+        .frame(height: 44)
+        .background(theme.ink.opacity(0.10), in: .capsule)
+    }
+
+    private var emptyCard: some View {
+        VStack(spacing: 0) {
+            Image(systemName: failed == nil ? "music.note" : "wifi.exclamationmark").font(.system(size: 28)).foregroundStyle(theme.secondaryInk)
+                .padding(.bottom, 10)
+            Text(L10n.t("La tua musica inizia qui")).font(.system(size: 18, weight: .bold)).foregroundStyle(theme.ink)
+                .padding(.bottom, 4)
+            Text(failed ?? L10n.t("Cerca un brano o esplora le classifiche per iniziare."))
+                .font(.system(size: 14)).foregroundStyle(theme.secondaryInk)
+            if let onSearch {
+                Button(action: onSearch) {
+                    Text(L10n.t("Cerca musica")).font(.system(size: 15, weight: .semibold)).foregroundStyle(theme.onAccent)
+                        .padding(.horizontal, 24).frame(height: 48).background(theme.accent, in: .capsule)
+                }
+                .buttonStyle(PressScale())
+                .padding(.top, 14)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(16)
+        .phoneGlass(radius: 24)
+        .padding(.horizontal, Phone.gutter)
     }
 
     // MARK: Loaders
@@ -610,152 +671,140 @@ struct HomeView: View {
     private func loadCharts() async {
         chartsLoading = true
         defer { chartsLoading = false }
-        charts = try? await model.core.charts(country: l10n.chartCountry)
+        let found = await CountryCharts.load(model.core, country: l10n.chartCountry)
+        if !Task.isCancelled { charts = found }
     }
 }
 
-private struct TopPickTallCard: View {
-    @Environment(Player.self) private var player
+/// One of the mixes made from the listener's own songs.
+struct LocalMix: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let songs: [Song]
+
+    static func == (a: LocalMix, b: LocalMix) -> Bool { a.id == b.id && a.songs.map(\.id) == b.songs.map(\.id) }
+    func hash(into h: inout Hasher) { h.combine(id) }
+}
+
+/// One card of "Scelte per te": a mix, or an album or playlist of YouTube Music.
+private enum TopPick: Identifiable {
+    case mix(LocalMix)
+    case item(Item)
+
+    var id: String {
+        switch self {
+        case .mix(let m): m.id
+        case .item(let i): "yt_\(i.id)"
+        }
+    }
+}
+
+/// A tall card tinted by its cover: what it is, the cover, the name and who it is by.
+private struct TopPickCard: View {
     @Environment(PhoneTheme.self) private var theme
-    let item: Item
-    let siblings: [Item]
-    @State private var topColor: Color = RGB(0x22, 0x22, 0x2A).color
+    let pick: TopPick
+    let mood: String?
+    @State private var colors: [Color] = [RGB(0x22, 0x22, 0x2A).color, RGB(0x12, 0x12, 0x16).color]
 
     var body: some View {
         Group {
-            if item.kind == .song, let song = item.song {
-                Button {
-                    let songs = siblings.compactMap(\.song)
-                    let idx = songs.firstIndex { $0.id == song.id } ?? 0
-                    player.play(songs.isEmpty ? [song] : songs, from: idx)
-                } label: { cardBody }
-                .songMenu(song)
-            } else {
-                NavigationLink(value: item) { cardBody }
+            switch pick {
+            case .mix(let mix):
+                NavigationLink(value: mix) {
+                    card(eyebrow: L10n.t("IL TUO MIX"), title: mix.title, subtitle: mix.songs.prefix(3).map(\.artist).joined(separator: ", "),
+                         cover: mix.songs.first?.coverUrl)
+                }
+            case .item(let item):
+                NavigationLink(value: item) {
+                    let kind = item.kind == .album ? L10n.t("Album") : L10n.t("Playlist")
+                    card(eyebrow: [kind, mood].compactMap { $0 }.joined(separator: " · ").uppercased(), title: item.title,
+                         subtitle: item.subtitle ?? "", cover: item.coverUrl)
+                }
             }
         }
-        .buttonStyle(PressScale(scale: 0.96))
-        .task(id: item.coverUrl) {
-            let g = await ArtworkCache.shared.gradient(item.coverUrl)
-            topColor = g.top
+        .buttonStyle(PressScale())
+        .task(id: pick.id) {
+            let url: String? = switch pick {
+            case .mix(let m): m.songs.first?.coverUrl
+            case .item(let i): i.coverUrl
+            }
+            let started = Date.now
+            let g = await ArtworkCache.shared.gradient(url)
+            // Cached colours (scrolling back) apply at once; a fresh one from the network fades in.
+            let fresh = Date.now.timeIntervalSince(started) > Motion.micro / 2
+            withAnimation(fresh ? theme.fade(Motion.smooth) : nil) { colors = [g.top, g.top.mixed(with: .black, 0.45)] }
         }
     }
 
-    private var cardBody: some View {
-        ZStack(alignment: .bottomLeading) {
-            LinearGradient(
-                colors: [topColor, topColor.mixed(with: .black, 0.45)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            VStack(alignment: .leading, spacing: 10) {
-                Artwork(url: item.coverUrl, radius: 14)
-                    .frame(width: 184, height: 184)
-                    .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.title)
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    if let sub = item.subtitle {
-                        Text(sub)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(Color.white.opacity(0.75))
-                            .lineLimit(1)
-                    }
-                }
-            }
-            .padding(14)
+    private func card(eyebrow: String, title: String, subtitle: String, cover: String?) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(eyebrow).font(.system(size: 11, weight: .bold)).tracking(0.8).foregroundStyle(.white.opacity(0.78)).lineLimit(1)
+                .padding(.bottom, 10)
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay { Artwork(url: cover, radius: 16) }
+                .padding(.bottom, 12)
+            Text(title).font(.system(size: 20, weight: .bold)).foregroundStyle(.white).lineLimit(1)
+            Text(subtitle.isEmpty ? " " : subtitle).font(.system(size: 14)).foregroundStyle(.white.opacity(0.72)).lineLimit(1)
         }
-        .frame(width: 212, height: 266)
-        .clipShape(.rect(cornerRadius: 22))
-        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+        .padding(16)
+        .background(LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom))
+        .clipShape(.rect(cornerRadius: 28))
+        .contentShape(.rect(cornerRadius: 28))
     }
 }
 
-/// The phone's hero: a glass card with the cover, a dot and "RIPRENDI", title and artist, and play.
-private struct HomeHero: View {
+/// A plain song row of Home, with its place in a chart when it has one.
+private struct HomeSongRow: View {
+    @Environment(Player.self) private var player
     @Environment(PhoneTheme.self) private var theme
     let song: Song
+    var rank: Int?
     let play: () -> Void
 
     var body: some View {
+        let current = player.current?.id == song.id
         Button(action: play) {
-            HStack(spacing: 14) {
-                Artwork(url: song.coverUrl, radius: Phone.cardRadius).frame(width: 104, height: 104)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Circle().fill(theme.accent).frame(width: 6, height: 6)
-                        Text(L10n.t("RIPRENDI")).font(.system(size: 11, weight: .black)).tracking(0.7).foregroundStyle(theme.accent)
-                    }
-                    Text(song.title).font(.system(size: 21, weight: .bold)).foregroundStyle(theme.ink).lineLimit(2)
-                    Text(song.artist).font(.system(size: 14)).foregroundStyle(theme.secondaryInk).lineLimit(1)
+            HStack(spacing: 0) {
+                if let rank {
+                    Text("\(rank)").font(.system(size: 14, weight: .black)).monospacedDigit()
+                        .foregroundStyle(current ? theme.ink : theme.secondaryInk)
+                        .frame(width: 28, alignment: .leading)
                 }
-                Spacer(minLength: 0)
-                Image(systemName: "play.fill")
-                    .font(.system(size: 20))
-                    .foregroundStyle(theme.onAccent)
-                    .frame(width: 48, height: 48)
-                    .background(theme.accent, in: .circle)
+                Artwork(url: song.coverUrl, radius: 12)
+                    .frame(width: 52, height: 52)
+                    .overlay {
+                        if current, rank == nil {
+                            RoundedRectangle(cornerRadius: 12).fill(.black.opacity(0.45))
+                                .overlay { AnimatedPlayingBars(isPlaying: player.isPlaying) }
+                        }
+                    }
+                    .padding(.trailing, 12)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(song.title).font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(current && rank == nil ? theme.accent : theme.ink).lineLimit(1)
+                    Text(song.artist).font(.system(size: rank == nil ? 13 : 12)).foregroundStyle(theme.secondaryInk).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if rank != nil {
+                    Image(systemName: current ? "waveform" : "play.fill").font(.system(size: 14))
+                        .foregroundStyle(current ? theme.accent : theme.secondaryInk)
+                }
             }
-            .padding(12)
-            .phoneGlass(radius: 24, interactive: true)
+            .padding(.vertical, rank == nil ? 4 : 8)
             .contentShape(.rect)
         }
-        .buttonStyle(PressScale(scale: 0.96))
-        .padding(.horizontal, Phone.gutter)
-        .accessibilityLabel(L10n.tf("Riprendi %@ di %@", song.title, song.artist))
+        .buttonStyle(PressScale(scale: Motion.rowPressScale))
+        .songMenu(song)
     }
 }
 
-/// A YouTube Music shelf as the phone's rail: header, then 160 pt cards.
-private struct HomeRail: View {
-    @Environment(Player.self) private var player
-    let shelf: Shelf
+private struct HomeHairline: View {
+    @Environment(PhoneTheme.self) private var theme
+    let inset: CGFloat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            let songs = shelf.items.compactMap(\.song)
-            PhoneSectionHeader(title: shelf.title, action: songs.count > 1 ? (L10n.t("Riproduci tutto"), { player.play(songs) }) : nil)
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 12) {
-                    ForEach(Array(shelf.items.enumerated()), id: \.offset) { _, item in
-                        ItemLink(item: item, siblings: shelf.items)
-                    }
-                }
-                .padding(.horizontal, Phone.gutter)
-            }
-            .scrollIndicators(.hidden)
-        }
-    }
-}
-
-/// Opens what a card stands for: a song plays (with its shelf as the queue), the rest opens.
-struct ItemLink: View {
-    @Environment(Player.self) private var player
-    let item: Item
-    var siblings: [Item] = []
-
-    var body: some View {
-        switch item.kind {
-        case .song:
-            Button {
-                let songs = siblings.compactMap(\.song)
-                let start = songs.firstIndex { $0.id == item.id } ?? 0
-                player.play(songs.isEmpty ? [item.song].compactMap { $0 } : songs, from: start)
-            } label: { ItemCard(item: item) }
-            .buttonStyle(PressScale(scale: 0.96))
-            .modifier(OptionalSongMenu(song: item.song))
-        case .album, .playlist, .artist:
-            NavigationLink(value: item) { ItemCard(item: item) }.buttonStyle(PressScale(scale: 0.96))
-        }
-    }
-}
-
-private struct OptionalSongMenu: ViewModifier {
-    let song: Song?
-    func body(content: Content) -> some View {
-        if let song { content.songMenu(song) } else { content }
+        Rectangle().fill(theme.ink.opacity(0.12)).frame(height: 0.5).padding(.leading, inset)
     }
 }
 

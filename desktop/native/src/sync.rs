@@ -171,6 +171,11 @@ impl SyncModel {
         self.service.is_some()
     }
 
+    /// Google Drive, when connected here: for deleting the backup kept there.
+    pub fn connected_drive(&self) -> Option<Arc<Drive>> {
+        self.service.as_ref().filter(|_| self.drive.signed_in).map(|s| s.drive.clone())
+    }
+
     /// The switch of "Sulla stessa rete Wi-Fi" (drive.svelte.ts `setLocal`).
     pub fn set_local(&mut self, on: bool, cx: &mut Context<Self>) {
         let Some(s) = self.service.clone() else { return };

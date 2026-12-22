@@ -102,7 +102,7 @@ impl AccountModel {
                     Ok(None) => {}
                     Err(e) => {
                         log::warn!("YouTube Music sign-in: {e}");
-                        crate::toast::Toasts::say(crate::i18n::tr("YouTube Music non accetta l'accesso"), cx);
+                        crate::web_runtime::sign_in_failed(&e, crate::i18n::tr("YouTube Music non accetta l'accesso"), cx);
                     }
                 }
                 cx.notify();

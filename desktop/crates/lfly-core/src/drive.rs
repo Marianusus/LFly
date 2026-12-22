@@ -136,6 +136,8 @@ pub struct Drive {
     token: Mutex<Option<(String, SystemTime)>>,
     /// One sync at a time.
     running: Mutex<()>,
+    /// Where Drive is (a server of their own in the tests).
+    api: String,
     /// The latest [Drive::changed], so that only the last of a burst of edits syncs.
     pending: AtomicU64,
 }
@@ -171,6 +173,7 @@ impl Drive {
             listener: Box::new(listener),
             token: Mutex::new(None),
             running: Mutex::new(()),
+            api: "https://www.googleapis.com".into(),
             pending: AtomicU64::new(0),
         }
     }
@@ -224,7 +227,7 @@ impl Drive {
     async fn find(&self, token: &str) -> Result<Option<String>, String> {
         let r: Value = self
             .http
-            .get("https://www.googleapis.com/drive/v3/files")
+            .get(format!("{}/drive/v3/files", self.api))
             .bearer_auth(token)
             .query(&[("spaces", "appDataFolder"), ("q", &format!("name = '{FILE_NAME}' and trashed = false")), ("fields", "files(id,modifiedTime)"), ("orderBy", "modifiedTime desc")])
             .send()
@@ -439,6 +442,26 @@ impl Drive {
         Ok(())
     }
 
+    /// Deletes the library kept on Drive (the one on this computer stays) and disconnects, or the
+    /// next sync would upload it again. After an error it is still connected: ask again.
+    pub async fn delete_backup(&self) -> Result<(), String> {
+        {
+            // Held to the end: a sync waiting for its turn then finds no account.
+            let _one = self.running.lock().await;
+            let token = self.access_token().await?;
+            // More than one, when two devices made theirs at the same moment.
+            while let Some(id) = self.find(&token).await? {
+                let r = self.http.delete(format!("{}/drive/v3/files/{id}", self.api)).bearer_auth(&token).send().await.map_err(|e| e.to_string())?;
+                if r.status().as_u16() != 404 {
+                    r.error_for_status().map_err(|e| e.to_string())?;
+                }
+            }
+            self.sign_out().await?;
+        }
+        (self.listener)(Event::Status(self.status().await));
+        Ok(())
+    }
+
     /// Syncs at start, every few minutes, while it is on. Never returns: spawn it.
     pub async fn run(self: Arc<Self>) {
         tokio::time::sleep(Duration::from_secs(4)).await;
@@ -503,6 +526,58 @@ mod tests {
         // The JSON as the console downloads it.
         std::fs::write(tmp.join("google-oauth.json"), r#"{"installed":{"client_id":"x","client_secret":"y"}}"#).unwrap();
         assert!(drive.status().await.configured);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// Drive with [files] of ours, on 127.0.0.1; `works` false: it answers 503.
+    fn fake(files: usize, works: bool) -> (String, Arc<std::sync::Mutex<usize>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        let left = Arc::new(std::sync::Mutex::new(files));
+        let shared = left.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let mut left = shared.lock().unwrap();
+                let (status, body) = match String::from_utf8_lossy(&buf[..n]).split_whitespace().next() {
+                    _ if !works => ("503 X", String::new()),
+                    Some("DELETE") => {
+                        *left -= 1;
+                        ("204 X", String::new())
+                    }
+                    _ if *left > 0 => ("200 OK", r#"{"files":[{"id":"a"}]}"#.into()),
+                    _ => ("200 OK", r#"{"files":[]}"#.into()),
+                };
+                let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        (api, left)
+    }
+
+    #[tokio::test]
+    async fn the_backup_is_deleted_or_the_error_said() {
+        let tmp = std::env::temp_dir().join(format!("lfly-drive-delete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let connected = |api: String| {
+            let mut d = Drive::at(tmp.clone(), tmp.clone(), |_| {});
+            d.api = api;
+            // Access without a refresh token: nothing here can ask Google.
+            d.token = Mutex::new(Some(("t".into(), SystemTime::now() + Duration::from_secs(60))));
+            d.state = Mutex::new(Saved { enabled: true, ..Default::default() });
+            d
+        };
+        let (api, _) = fake(1, false);
+        let d = connected(api);
+        assert!(d.delete_backup().await.is_err());
+        assert!(d.state.lock().await.enabled, "still connected");
+        let (api, left) = fake(2, true);
+        let d = connected(api);
+        d.delete_backup().await.unwrap();
+        assert_eq!(*left.lock().unwrap(), 0);
+        assert!(!d.state.lock().await.enabled);
+        assert!(d.sync().await.is_err(), "disconnected");
         std::fs::remove_dir_all(&tmp).ok();
     }
 }

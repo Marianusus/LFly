@@ -23,6 +23,20 @@ class LocalChatStoreTest {
     }
 
     @Test
+    fun resetForgetsFriendsAndTakesANewCode() {
+        val file = folder.newFile("chat.json")
+        val store = LocalChatStore.at(file)
+        val code = store.myCode.value
+        store.send(store.addLocal("Ana", "k7m2qx9p").id, "ciao")
+        store.reset()
+        assertTrue(store.threads.value.isEmpty())
+        assertTrue(store.myCode.value.isNotBlank() && store.myCode.value != code)
+        val reloaded = LocalChatStore.at(file)
+        assertTrue(reloaded.threads.value.isEmpty())
+        assertEquals(store.myCode.value, reloaded.myCode.value)
+    }
+
+    @Test
     fun messagesAreKeptAndReloaded() {
         val file = folder.newFile("chat.json")
         val store = LocalChatStore.at(file)

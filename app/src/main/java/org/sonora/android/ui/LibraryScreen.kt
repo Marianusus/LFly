@@ -53,6 +53,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DownloadDone
@@ -119,6 +120,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 import org.sonora.android.R
+import org.sonora.android.api.ArtistCredit
 import org.sonora.android.api.SpotifyPlaylistImporter
 import org.sonora.android.api.Track
 import org.sonora.android.api.YouTubePlaylistImporter
@@ -138,6 +140,7 @@ import org.sonora.android.ui.collection.formatCollectionDuration
 import org.sonora.android.ui.collection.joinCollectionMeta
 import org.sonora.android.ui.components.DownloadMenuEntry
 import org.sonora.android.ui.components.ImportDialog
+import org.sonora.android.ui.components.PhrasePlaylistSheet
 import org.sonora.android.ui.components.LocalBottomChromeInset
 import org.sonora.android.ui.components.SourceSwitchMenuItems
 import org.sonora.android.ui.components.TrackSourceActions
@@ -146,6 +149,9 @@ import org.sonora.android.ui.components.stableTrackKeys
 import org.sonora.android.ui.home.HomeDimens
 import org.sonora.android.ui.home.homeLiquidGlass
 import org.sonora.android.ui.player.v2.rememberArtworkGradient
+import org.sonora.android.ui.stats.LibraryStatsCard
+import org.sonora.android.ui.stats.StatsPage
+import org.sonora.android.ui.stats.rememberLifetimeStats
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 import org.sonora.android.ui.theme.LocalMotionPreferences
 import org.sonora.android.ui.theme.SonoraAmoledBlack
@@ -171,6 +177,7 @@ private enum class LibraryCollection(val titleRes: Int, val subtitleRes: Int) {
 private sealed interface LibrarySubPage {
     data class Tracks(val collection: LibraryCollection) : LibrarySubPage
     data object Artists : LibrarySubPage
+    data object Stats : LibrarySubPage
 }
 
 private enum class LibrarySort(val labelRes: Int) {
@@ -248,6 +255,10 @@ fun LibraryScreen(
     downloadedTracks: List<Track> = emptyList(),
     savedMixes: List<Mix> = emptyList(),
     onMixClick: (Mix) -> Unit = {},
+    /** The playlist made from a phrase: played from a song, or saved. */
+    onPlaySongs: (name: String, songs: List<Track>, index: Int) -> Unit = { _, _, _ -> },
+    onSaveSongs: (name: String, songs: List<Track>) -> Unit = { _, _ -> },
+    onOpenArtist: (ArtistCredit) -> Unit = {},
     /** The account button: opens Settings, which are no longer a tab of the bar. */
     onOpenAccount: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -260,6 +271,7 @@ fun LibraryScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var showImportDialog by remember { mutableStateOf(false) }
+    var showPhraseSheet by rememberSaveable { mutableStateOf(false) }
     var addMenuOpen by remember { mutableStateOf(false) }
     var subPage by remember { mutableStateOf<LibrarySubPage?>(null) }
 
@@ -319,6 +331,10 @@ fun LibraryScreen(
         if (trimmedQuery.isEmpty()) emptyList()
         else followedArtists.filter { it.name.contains(trimmedQuery, ignoreCase = true) }
     }
+
+    // Read only by the last items of the list, so a new play never recomposes the whole Library.
+    val lifetimeStats = rememberLifetimeStats()
+    val hasStats by remember { derivedStateOf { lifetimeStats.value != null } }
 
     // Soft ambient top glow extracted from the user's most recent song or playlist cover.
     val ambientArtwork = remember(favorites, history, allShelf) {
@@ -409,6 +425,16 @@ fun LibraryScreen(
                 )
             }
 
+            LibrarySubPage.Stats -> {
+                StatsPage(
+                    lifetime = lifetimeStats,
+                    currentTrackId = currentTrackId,
+                    onBack = { subPage = null },
+                    onPlaySongs = onPlaySongs,
+                    onOpenArtist = onOpenArtist,
+                )
+            }
+
             null -> {
                 val accounts by remember(context) {
                     org.sonora.android.auth.GoogleAccountStore.getInstance(context).state
@@ -458,6 +484,10 @@ fun LibraryScreen(
                                 onCreatePlaylist = {
                                     addMenuOpen = false
                                     showCreateDialog = true
+                                },
+                                onPlaylistFromPhrase = {
+                                    addMenuOpen = false
+                                    showPhraseSheet = true
                                 },
                                 onImportPlaylist = {
                                     addMenuOpen = false
@@ -801,6 +831,24 @@ fun LibraryScreen(
                                 )
                             }
                         }
+
+                        // 6. The songs played most, over all the time LFly has counted.
+                        if (!isSearching && hasStats) {
+                            item(key = "lib_stats_title") {
+                                LibrarySectionTitle(
+                                    title = stringResource(R.string.stats_title),
+                                    onClick = { subPage = LibrarySubPage.Stats },
+                                )
+                            }
+                            item(key = "lib_stats") {
+                                LibraryStatsCard(
+                                    lifetime = lifetimeStats,
+                                    currentTrackId = currentTrackId,
+                                    onOpen = { subPage = LibrarySubPage.Stats },
+                                    onPlaySongs = onPlaySongs,
+                                )
+                            }
+                        }
                     }
 
                     // Floating Liquid Glass Compact Title Pill on Scroll
@@ -881,6 +929,14 @@ fun LibraryScreen(
             )
         }
 
+        if (showPhraseSheet) {
+            PhrasePlaylistSheet(
+                onDismiss = { showPhraseSheet = false },
+                onPlay = onPlaySongs,
+                onSave = onSaveSongs,
+            )
+        }
+
         // Unified Import Dialog (Spotify / YouTube Music)
         if (showImportDialog) {
             val repository = MusicRepository.getInstance(context)
@@ -923,6 +979,7 @@ private fun LiquidGlassLibraryHeader(
     onOpenAddMenu: () -> Unit,
     onDismissAddMenu: () -> Unit,
     onCreatePlaylist: () -> Unit,
+    onPlaylistFromPhrase: () -> Unit,
     onImportPlaylist: () -> Unit,
     onOpenAccount: (() -> Unit)?,
 ) {
@@ -1003,6 +1060,11 @@ private fun LiquidGlassLibraryHeader(
                         text = { Text(stringResource(R.string.library_new_playlist_dialog_title)) },
                         leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
                         onClick = onCreatePlaylist
+                    )
+                    LFlyMenuItem(
+                        text = { Text(stringResource(R.string.phrase_playlist_title)) },
+                        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                        onClick = onPlaylistFromPhrase
                     )
                     LFlyMenuItem(
                         text = { Text(stringResource(R.string.library_import_playlist_content_description)) },

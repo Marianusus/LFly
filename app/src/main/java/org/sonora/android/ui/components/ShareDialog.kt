@@ -1,5 +1,7 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import android.content.Context
 import android.content.Intent
 import androidx.annotation.StringRes
@@ -101,6 +103,7 @@ fun ShareTrackDialog(
             shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.cardColors(containerColor = org.sonora.android.ui.theme.SonoraOpaqueSurfaceCard),
             modifier = Modifier
+                .dialogEnter()
                 .fillMaxWidth()
                 .padding(16.dp)
         ) {

@@ -4926,6 +4926,13 @@ impl Window {
     pub fn paint_glass(&mut self, bounds: Bounds<Pixels>, style: GlassStyle) {
         self.invalidator.debug_assert_paint();
         let opacity = self.element_opacity();
+        // LFly patch: a glass fading with its parent fades its backdrop too (less blur, bend,
+        // dispersion and saturation), instead of a hard blurred rectangle on its first and last
+        // frame. CPU-side only: the shaders are unchanged.
+        if opacity <= 0.001 {
+            return;
+        }
+        let fade = opacity.clamp(0., 1.);
         let scale = self.scale_factor();
         let pointer = style.pointer.unwrap_or(point(0.5, 0.0));
         let glass = Glass {
@@ -4934,11 +4941,11 @@ impl Window {
             bounds: self.snap_bounds(bounds),
             content_mask: self.snapped_content_mask(),
             corner_radius: style.corner_radius.scale(scale),
-            blur: style.blur.scale(scale),
-            saturation: style.saturation,
+            blur: (style.blur * fade).scale(scale),
+            saturation: 1. + (style.saturation - 1.) * fade,
             refraction_height: style.refraction_height.scale(scale),
-            refraction_amount: style.refraction_amount.scale(scale),
-            dispersion: style.dispersion,
+            refraction_amount: (style.refraction_amount * fade).scale(scale),
+            dispersion: style.dispersion * fade,
             light_angle: style.light_angle,
             pointer_x: pointer.x,
             pointer_y: pointer.y,

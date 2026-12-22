@@ -13,7 +13,7 @@ fn block(w: impl Into<Length>, h: f32, radius: f32, s: &Scheme) -> Div {
 
 /// [el] breathing between 55% and 100% every 1.4 s, at 30 fps at most (still when motion is
 /// reduced).
-fn breathe(id: &'static str, el: Div, cx: &App) -> AnyElement {
+pub(crate) fn breathe(id: &'static str, el: Div, cx: &App) -> AnyElement {
     if crate::prefs::Prefs::reduce_motion(cx) {
         return el.into_any_element();
     }

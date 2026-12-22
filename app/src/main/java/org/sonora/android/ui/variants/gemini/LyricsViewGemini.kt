@@ -1,5 +1,8 @@
 package org.sonora.android.ui.variants.gemini
 
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import org.sonora.android.ui.LyricsBodyState
+import androidx.compose.animation.AnimatedContent
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
@@ -356,8 +359,22 @@ internal fun LyricsViewGemini(
 
         // Full-bleed borderless lyrics body
         Box(modifier = Modifier.weight(1f)) {
-            when {
-                isLoading -> {
+            // Loading -> lyrics (or the empty note) cross-fade instead of cutting.
+            val lyricsTx = rememberMotionTransitions()
+            val bodyState = when {
+                isLoading -> LyricsBodyState.LOADING
+                lyrics == null || (lyrics.lines.isEmpty() && lyrics.plainLyrics.isNullOrBlank()) -> LyricsBodyState.EMPTY
+                lyrics.hasSynced -> LyricsBodyState.SYNCED
+                else -> LyricsBodyState.PLAIN
+            }
+            AnimatedContent(
+                targetState = bodyState,
+                transitionSpec = { lyricsTx.state() },
+                modifier = Modifier.fillMaxSize(),
+                label = "geminiLyricsBody",
+            ) { state ->
+            when (state) {
+                LyricsBodyState.LOADING -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(
@@ -379,7 +396,7 @@ internal fun LyricsViewGemini(
                     }
                 }
 
-                lyrics == null || (lyrics.lines.isEmpty() && lyrics.plainLyrics.isNullOrBlank()) -> {
+                LyricsBodyState.EMPTY -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -418,7 +435,8 @@ internal fun LyricsViewGemini(
                     }
                 }
 
-                lyrics.hasSynced -> {
+                LyricsBodyState.SYNCED -> {
+                    if (lyrics == null) return@AnimatedContent
                     GeminiSyncedLyricsList(
                         lyrics = lyrics,
                         position = effectivePosition,
@@ -430,9 +448,11 @@ internal fun LyricsViewGemini(
                     )
                 }
 
-                else -> {
+                LyricsBodyState.PLAIN -> {
+                    if (lyrics == null) return@AnimatedContent
                     GeminiPlainLyricsBody(lyrics = lyrics)
                 }
+            }
             }
         }
 

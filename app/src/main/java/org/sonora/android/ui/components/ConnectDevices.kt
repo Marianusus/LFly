@@ -1,5 +1,7 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import androidx.compose.foundation.layout.height
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.runtime.setValue
@@ -196,6 +198,7 @@ fun ConnectRequestDialog() {
     val request by ConnectManager.request.collectAsStateWithLifecycle()
     val current = request ?: return
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = current.refuse,
         title = { Text(stringResource(R.string.connect_request_title, current.deviceName)) },
         text = {

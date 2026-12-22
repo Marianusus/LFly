@@ -86,13 +86,23 @@ impl Media {
         let Some(c) = guard.as_mut() else { return };
         let song = (now.title.clone(), now.artist.clone(), now.album.clone(), now.cover_url.clone(), now.duration_ms);
         if c.shown.as_ref() != Some(&song) {
-            let _ = c.controls.set_metadata(MediaMetadata {
-                title: now.title.as_deref(),
-                artist: now.artist.as_deref(),
-                album: now.album.as_deref(),
-                cover_url: now.cover_url.as_deref(),
+            // Windows keeps the song before's text for what is missing: empty clears it.
+            let empty = cfg!(windows).then_some("");
+            let metadata = |cover_url| MediaMetadata {
+                title: now.title.as_deref().or(empty),
+                artist: now.artist.as_deref().or(empty),
+                album: now.album.as_deref().or(empty),
+                cover_url,
                 duration: now.duration_ms.filter(|d| *d > 0).map(Duration::from_millis),
-            });
+            };
+            let cover = now.cover_url.as_deref();
+            if let Err(e) = c.controls.set_metadata(metadata(cover)) {
+                log::warn!("Media controls: {e:?}");
+                // A cover Windows refuses stops the rest too: the song without it.
+                if cfg!(windows) && cover.is_some() {
+                    let _ = c.controls.set_metadata(metadata(None));
+                }
+            }
             c.shown = Some(song);
         }
         let progress = now.position_ms.map(|p| MediaPosition(Duration::from_millis(p)));

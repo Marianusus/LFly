@@ -1,5 +1,17 @@
 package org.sonora.android.ui.home
 
+import org.sonora.android.ui.theme.MotionTokens
+import org.sonora.android.ui.theme.MotionSpecs
+import org.sonora.android.ui.theme.Durations
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.runtime.getValue
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,7 +37,6 @@ import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -93,15 +104,38 @@ internal fun HomeMoodChips(
 @Composable
 private fun MoodChip(title: String, isSelected: Boolean, onClick: () -> Unit) {
     val scheme = LocalBackgroundScheme.current
-    val shape = CircleShape
+    // The glass stays put; the selected fill fades over it (never re-render the glass per frame).
+    val fill = animateFloatAsState(
+        targetValue = if (isSelected) 1f else 0f,
+        animationSpec = MotionSpecs.enter(Durations.MICRO),
+        label = "moodChipFill"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (isSelected) homeOnColor(scheme.onBackground) else scheme.onBackground,
+        animationSpec = MotionSpecs.enter(Durations.MICRO),
+        label = "moodChipText"
+    )
+    val fillColor = scheme.onBackground
+    val interaction = remember { MutableInteractionSource() }
+    val haptics = rememberLFlyHaptics()
     Box(
         modifier = Modifier
             .heightIn(min = 36.dp)
-            .then(
-                if (isSelected) Modifier.background(scheme.onBackground, shape)
-                else Modifier.homeLiquidGlass(RoundedCornerShape(50), scheme.glassTint)
+            .pressScale(interaction, MotionTokens.CONTROL_PRESS_SCALE)
+            .homeLiquidGlass(RoundedCornerShape(50), scheme.glassTint)
+            .drawBehind {
+                val a = fill.value
+                if (a > 0f) drawRoundRect(fillColor.copy(alpha = a), cornerRadius = CornerRadius(size.height / 2f))
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                role = Role.Tab,
+                onClick = {
+                    haptics.play(Haptic.Select)
+                    onClick()
+                }
             )
-            .clickable(role = Role.Tab, onClick = onClick)
             .semantics { selected = isSelected }
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
@@ -109,7 +143,7 @@ private fun MoodChip(title: String, isSelected: Boolean, onClick: () -> Unit) {
         Text(
             text = title,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
-            color = if (isSelected) homeOnColor(scheme.onBackground) else scheme.onBackground,
+            color = textColor,
             maxLines = 1
         )
     }
@@ -221,13 +255,13 @@ internal fun SongRow(track: Track, isCurrent: Boolean, isPlaying: Boolean, onCli
                         .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.GraphicEq,
-                        contentDescription = stringResource(
-                            if (isPlaying) R.string.home_playing_content_description else R.string.home_paused_label
-                        ),
-                        tint = scheme.accent,
-                        modifier = Modifier.size(22.dp)
+                    val playingDescription = stringResource(
+                        if (isPlaying) R.string.home_playing_content_description else R.string.home_paused_label
+                    )
+                    org.sonora.android.ui.components.AnimatedPlayingBars(
+                        isPlaying = isPlaying,
+                        barColor = scheme.accent,
+                        modifier = Modifier.semantics { contentDescription = playingDescription }
                     )
                 }
             }

@@ -1,5 +1,7 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import org.sonora.android.ui.theme.Springs
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -477,6 +479,7 @@ internal fun ChatInfoScreen(
     if (naming) {
         var nick by remember { mutableStateOf(friend.name) }
         AlertDialog(
+            modifier = Modifier.dialogEnter(),
             onDismissRequest = { naming = false },
             title = { Text(stringResource(R.string.chat_info_nickname)) },
             text = {
@@ -496,6 +499,7 @@ internal fun ChatInfoScreen(
     }
     if (deleting) {
         AlertDialog(
+            modifier = Modifier.dialogEnter(),
             onDismissRequest = { deleting = false },
             title = { Text(stringResource(R.string.chat_info_delete_title, friend.name)) },
             text = { Text(stringResource(R.string.chat_info_delete_body)) },

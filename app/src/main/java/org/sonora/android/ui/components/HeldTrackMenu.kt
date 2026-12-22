@@ -54,7 +54,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
@@ -202,6 +205,14 @@ fun HeldTrackMenuHost(request: HeldTrackMenuRequest?) {
         label = "heldTrackMenuAlpha"
     )
 
+    // The anchor is in the app window's coordinates and the app window knows the real system bar
+    // insets; the dialog window may start below the status bar and get no insets, so positions
+    // are converted between the two windows.
+    val hostRoot = LocalView.current.rootView
+    val hostDensity = LocalDensity.current
+    val hostSafeTop = WindowInsets.safeDrawing.getTop(hostDensity)
+    val hostSafeBottom = WindowInsets.safeDrawing.getBottom(hostDensity)
+
     Dialog(
         onDismissRequest = dismiss,
         properties = DialogProperties(
@@ -223,44 +234,15 @@ fun HeldTrackMenuHost(request: HeldTrackMenuRequest?) {
             val safeTopDp = safeTopPx / density.density
             val safeBottomDp = safeBottomPx / density.density
 
-            var panelSize by remember { mutableStateOf(IntSize.Zero) }
-
-            val anchorDp = Rect(
-                left = request.anchor.left / density.density,
-                top = request.anchor.top / density.density,
-                right = request.anchor.right / density.density,
-                bottom = request.anchor.bottom / density.density
-            )
-            val screenDp = Size(widthDp, heightDp)
-            val panelDp = Size(
-                panelSize.width / density.density,
-                panelSize.height / density.density
-            )
-            val positionDp = if (panelSize != IntSize.Zero) {
-                calculateHeldMenuPosition(
-                    anchor = anchorDp,
-                    screenSize = screenDp,
-                    menuSize = panelDp,
-                    safeTop = safeTopDp,
-                    safeBottom = safeBottomDp
-                )
-            } else {
-                Offset.Zero
-            }
-            val positionPx = IntOffset(
-                (positionDp.x * density.density).roundToInt(),
-                (positionDp.y * density.density).roundToInt()
-            )
-
-            val availableHeightDp =
-                (heightDp - safeTopDp - safeBottomDp - 16f).coerceAtLeast(160f)
-            // Card (62dp) + 10dp gap.
-            val menuMaxHeight = (availableHeightDp - 72f).coerceAtLeast(92f).dp
-
-            val panelAlpha = if (panelSize == IntSize.Zero) 0f else alpha
+            val dialogView = LocalView.current
+            val gapPx = with(density) { 10.dp.roundToPx() }
+            val edgePx = with(density) { EDGE_MARGIN.dp.roundToPx() }
+            val panelMaxWidthPx = with(density) { 288.dp.roundToPx() }
+            val minMenuPx = with(density) { 220.dp.roundToPx() }
             val menuColors = lflyMenuColors()
-            // Grow from the side of the panel that faces the pressed row.
-            val growsDown = positionDp.y >= anchorDp.top
+            val panelAlpha = alpha
+            // The lifted row rises a touch while the menu grows in.
+            val cardLift = 1f + ((scale - 0.88f) / 0.12f).coerceIn(0f, 1f) * 0.02f
 
             Box(
                 modifier = Modifier
@@ -275,33 +257,106 @@ fun HeldTrackMenuHost(request: HeldTrackMenuRequest?) {
             )
 
             CompositionLocalProvider(LocalLFlyMenuColors provides menuColors) {
-                Column(
-                    modifier = Modifier
-                        .widthIn(max = 288.dp)
-                        .fillMaxWidth()
-                        .offset { positionPx }
-                        .onSizeChanged { panelSize = it }
-                        .pointerInput(Unit) { detectTapGestures(onTap = {}) }
-                        .graphicsLayer {
-                            transformOrigin = TransformOrigin(0.5f, if (growsDown) 0f else 1f)
+                // The lifted row stays exactly where the pressed row is (same width), and the
+                // menu opens above or below it. A menu taller than the free space scrolls
+                // instead of pushing the row away; the row only moves when even a short menu
+                // would not fit (row at the very top or bottom of the screen).
+                Layout(
+                    modifier = Modifier.matchParentSize(),
+                    content = {
+                        Box(Modifier.pointerInput(Unit) { detectTapGestures(onTap = {}) }) {
+                            HeldTrackCard(track = request.track, colors = menuColors)
+                        }
+                        Box(Modifier.pointerInput(Unit) { detectTapGestures(onTap = {}) }) {
+                            HeldMenuPanel(request, heightDp.dp)
+                        }
+                    }
+                ) { measurables, constraints ->
+                    val screenW = constraints.maxWidth
+                    val screenH = constraints.maxHeight
+                    val hostLoc = IntArray(2).also { hostRoot.getLocationOnScreen(it) }
+                    val dialogLoc = IntArray(2).also { dialogView.getLocationOnScreen(it) }
+                    val dx = (hostLoc[0] - dialogLoc[0]).toFloat()
+                    val dy = (hostLoc[1] - dialogLoc[1]).toFloat()
+                    val anchor = request.anchor.translate(dx, dy)
+                    val contentTop = (dy + hostSafeTop + edgePx).coerceAtLeast(edgePx.toFloat())
+                    val contentBottom = minOf(dy + hostRoot.height - hostSafeBottom, screenH.toFloat()) - edgePx
+                    val cardW = anchor.width.roundToInt().coerceIn(1, (screenW - 2 * edgePx).coerceAtLeast(1))
+                    val card = measurables[0].measure(Constraints.fixedWidth(cardW))
+                    val panelW = minOf(panelMaxWidthPx, screenW - 2 * edgePx).coerceAtLeast(1)
+                    val natural = measurables[1].maxIntrinsicHeight(panelW)
+                    val l = heldMenuLayout(
+                        anchorTop = anchor.top,
+                        anchorBottom = anchor.bottom,
+                        cardHeight = card.height.toFloat(),
+                        menuHeight = natural.toFloat(),
+                        contentTop = contentTop,
+                        contentBottom = contentBottom,
+                        gap = gapPx.toFloat(),
+                        minMenu = minMenuPx.toFloat(),
+                    )
+                    val panel = measurables[1].measure(
+                        Constraints(minWidth = panelW, maxWidth = panelW, minHeight = 0, maxHeight = l.menuHeight.roundToInt().coerceAtLeast(0))
+                    )
+                    val cardX = anchor.left.roundToInt().coerceIn(edgePx, (screenW - edgePx - cardW).coerceAtLeast(edgePx))
+                    val panelXRaw = if (anchor.center.x <= screenW / 2f) anchor.left.roundToInt() else anchor.right.roundToInt() - panelW
+                    val panelX = panelXRaw.coerceIn(edgePx, (screenW - edgePx - panelW).coerceAtLeast(edgePx))
+                    val panelY = if (l.below) l.cardTop + card.height + gapPx else l.cardTop - gapPx - panel.height
+                    val originX = ((anchor.center.x - panelX) / panelW).coerceIn(0f, 1f)
+                    layout(screenW, screenH) {
+                        card.placeWithLayer(cardX, l.cardTop.roundToInt()) {
+                            scaleX = cardLift
+                            scaleY = cardLift
+                            this.alpha = panelAlpha
+                        }
+                        panel.placeWithLayer(panelX, panelY.roundToInt()) {
+                            transformOrigin = TransformOrigin(originX, if (l.below) 0f else 1f)
                             scaleX = scale
                             scaleY = scale
                             this.alpha = panelAlpha
                         }
-                ) {
-                    if (!growsDown) {
-                        HeldMenuPanel(request, menuMaxHeight)
-                        Spacer(modifier = Modifier.height(10.dp))
-                        HeldTrackCard(track = request.track, colors = menuColors)
-                    } else {
-                        HeldTrackCard(track = request.track, colors = menuColors)
-                        Spacer(modifier = Modifier.height(10.dp))
-                        HeldMenuPanel(request, menuMaxHeight)
                     }
                 }
             }
         }
     }
+}
+
+/** Where the lifted row and the menu go; see [heldMenuLayout]. */
+data class HeldMenuLayout(val cardTop: Float, val below: Boolean, val menuHeight: Float)
+
+/**
+ * The lifted row is centred on the pressed row; the menu takes the side that fits it (else the
+ * roomier side) and is capped to the free space there, scrolling inside. The row is nudged only
+ * as far as needed to leave at least [minMenu] (or the whole menu, if shorter) for the menu.
+ */
+fun heldMenuLayout(
+    anchorTop: Float,
+    anchorBottom: Float,
+    cardHeight: Float,
+    menuHeight: Float,
+    contentTop: Float,
+    contentBottom: Float,
+    gap: Float,
+    minMenu: Float,
+): HeldMenuLayout {
+    val maxCardTop = (contentBottom - cardHeight).coerceAtLeast(contentTop)
+    val cardTop0 = ((anchorTop + anchorBottom) / 2f - cardHeight / 2f).coerceIn(contentTop, maxCardTop)
+    val spaceBelow = contentBottom - (cardTop0 + cardHeight + gap)
+    val spaceAbove = cardTop0 - gap - contentTop
+    val below = when {
+        menuHeight <= spaceBelow -> true
+        menuHeight <= spaceAbove -> false
+        else -> spaceBelow >= spaceAbove
+    }
+    val need = minOf(menuHeight, minMenu)
+    val cardTop = if (below) {
+        if (spaceBelow < need) (cardTop0 - (need - spaceBelow)).coerceAtLeast(contentTop) else cardTop0
+    } else {
+        if (spaceAbove < need) (cardTop0 + (need - spaceAbove)).coerceAtMost(maxCardTop) else cardTop0
+    }
+    val avail = if (below) contentBottom - (cardTop + cardHeight + gap) else cardTop - gap - contentTop
+    return HeldMenuLayout(cardTop = cardTop, below = below, menuHeight = minOf(menuHeight, avail).coerceAtLeast(0f))
 }
 
 @Composable

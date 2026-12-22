@@ -67,6 +67,7 @@ struct ArtistView: View {
                                             endPoint: .bottom
                                         )
                                     )
+                                    .stretchyHeader(enabled: !theme.motionReduced)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(a.name)
                                         .font(.system(size: 34, weight: .bold))
@@ -109,6 +110,8 @@ struct ArtistView: View {
                                     Image(systemName: following ? "star.fill" : "star")
                                         .font(.system(size: 18, weight: .semibold))
                                         .foregroundStyle(following ? theme.accent : .white)
+                                        .lflySymbolReplace()
+                                        .lflyBounce(following)
                                         .frame(width: 48, height: 48)
                                         .phoneGlassCircle(interactive: true)
                                 }
@@ -180,21 +183,27 @@ struct ArtistView: View {
                         }
                     }
                     .padding(.bottom, 32)
+                    .transition(theme.transition(.lflyLift))
                 }
             }
             .ignoresSafeArea(edges: .top)
             .scrollIndicators(.hidden)
+            .animation(theme.fade(Motion.enter(Motion.emphasized)), value: artist == nil)
         }
         .preferredColorScheme(.dark)
         .overlay {
             if artist == nil {
                 if let failed {
                     ContentUnavailableView(L10n.t("Non si apre"), systemImage: "exclamationmark.triangle", description: Text(failed))
+                        .transition(theme.transition(.lflyAppear))
                 } else {
                     ProgressView().tint(theme.accent)
+                        .transition(.opacity)
                 }
             }
         }
+        .animation(theme.fade(Motion.smooth), value: artist == nil)
+        .animation(theme.fade(Motion.smooth), value: failed)
         .navigationBarTitleDisplayMode(.inline)
         .task {
             do {
@@ -202,7 +211,7 @@ struct ArtistView: View {
                 artist = loaded
                 let grad = await ArtworkCache.shared.gradient(loaded.coverUrl ?? item.coverUrl)
                 let calibrated = Self.artistPageColor(from: grad.top)
-                withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.5)) {
+                withAnimation(theme.motionReduced ? nil : .easeInOut(duration: 0.5)) {
                     pageColor = calibrated
                 }
             } catch {
@@ -253,16 +262,21 @@ struct ArtistView: View {
                                         Spacer()
                                         if player.current?.id == song.id {
                                             AnimatedPlayingBars(color: theme.accent, isPlaying: player.isPlaying)
+                                                .transition(theme.transition(.lflyPop))
                                         }
                                     }
+                                    .animation(theme.fade(Motion.crossfade), value: player.current?.id == song.id)
                                     .padding(.vertical, 5)
                                     .contentShape(.rect)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(PressScale(scale: Motion.rowPressScale))
                                 .songMenu(song)
                             }
                         }
                         .frame(width: 310)
+                        .scrollTransition(.interactive, axis: .horizontal) { [restScale = theme.motionReduced ? 1 : Motion.enterScale] c, phase in
+                            c.scaleEffect(phase.isIdentity ? 1 : restScale, anchor: .leading).opacity(phase.isIdentity ? 1 : 0.7)
+                        }
                     }
                 }
                 .padding(.horizontal, Phone.gutter)
@@ -384,7 +398,7 @@ private struct ArtistAllSongsView: View {
                 Button { player.play(songs, from: idx) } label: {
                     SongRow(song: song)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScale(scale: Motion.rowPressScale))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             }
@@ -409,36 +423,62 @@ struct SongContextButtons: View {
     let song: Song
 
     var body: some View {
-        Button { library.toggleFavorite(song) } label: {
+        let toast = ToastCenter.shared
+        Button {
+            let wasFavorite = library.isFavorite(song)
+            library.toggleFavorite(song)
+            toast.show(wasFavorite ? L10n.t("Tolto dai Mi piace") : L10n.t("Aggiunto ai Mi piace"), icon: wasFavorite ? "heart.slash" : "heart.fill")
+        } label: {
             library.isFavorite(song)
                 ? Label(L10n.t("Togli da Mi piace"), systemImage: "heart.slash")
                 : Label(L10n.t("Mi piace"), systemImage: "heart")
         }
-        Button { player.playNext(song) } label: {
+        Button {
+            player.playNext(song)
+            toast.show(L10n.t("Subito dopo questo brano"), icon: "text.line.first.and.arrowtriangle.forward")
+        } label: {
             Label(L10n.t("Riproduci dopo"), systemImage: "text.line.first.and.arrowtriangle.forward")
         }
-        Button { player.addToQueue(song) } label: {
+        Button {
+            player.addToQueue(song)
+            toast.show(L10n.t("Aggiunto alla coda"), icon: "text.line.last.and.arrowtriangle.forward")
+        } label: {
             Label(L10n.t("Aggiungi alla coda"), systemImage: "text.line.last.and.arrowtriangle.forward")
         }
         if party.inParty && party.allowQueueAdd {
-            Button { party.guestAdd(song, next: false) } label: {
+            Button {
+                party.guestAdd(song, next: false)
+                toast.show(L10n.t("Aggiunto al Party"), icon: "person.3.fill")
+            } label: {
                 Label(L10n.t("Aggiungi al Party"), systemImage: "person.3.fill")
             }
         }
         Menu {
-            Button { library.createPlaylist(song.title, songs: [song]) } label: {
+            Button {
+                library.createPlaylist(song.title, songs: [song])
+                toast.show(L10n.tf("Aggiunto a %@", song.title), icon: "text.badge.plus")
+            } label: {
                 Label(L10n.t("Nuova playlist"), systemImage: "plus")
             }
             ForEach(library.playlists) { p in
-                Button(p.name) { library.add(song, to: p) }
+                Button(p.name) {
+                    library.add(song, to: p)
+                    toast.show(L10n.tf("Aggiunto a %@", p.name), icon: "text.badge.plus")
+                }
             }
         } label: { Label(L10n.t("Aggiungi a una playlist"), systemImage: "text.badge.plus") }
         if library.isDownloaded(song) {
-            Button(role: .destructive) { library.removeDownload(song) } label: {
+            Button(role: .destructive) {
+                library.removeDownload(song)
+                toast.show(L10n.t("Download rimosso"), icon: "trash")
+            } label: {
                 Label(L10n.t("Rimuovi download"), systemImage: "trash")
             }
         } else {
-            Button { library.download(song, core: model.core) } label: {
+            Button {
+                library.download(song, core: model.core)
+                toast.show(L10n.t("Download avviato"), icon: "arrow.down.circle")
+            } label: {
                 Label(L10n.t("Scarica"), systemImage: "arrow.down.circle")
             }
         }

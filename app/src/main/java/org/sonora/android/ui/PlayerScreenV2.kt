@@ -1,5 +1,10 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.Durations
+import org.sonora.android.ui.theme.MotionSpecs
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.animateColorAsState
+import org.sonora.android.ui.theme.rememberInstantImage
 import androidx.compose.ui.unit.Constraints
 import org.sonora.android.ui.theme.rememberHeartPulse
 import androidx.compose.ui.unit.Dp
@@ -457,7 +462,7 @@ fun PlayerScreenV2(
                 ) { artworkUrl ->
                     if (!artworkUrl.isNullOrBlank()) {
                         AsyncImage(
-                            model = artworkUrl,
+                            model = rememberInstantImage(artworkUrl),
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -765,8 +770,11 @@ fun PlayerScreenV2(
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(6f),
-            enter = fadeIn(tween(240)) + slideInVertically(tween(400)) { it / 4 },
-            exit = fadeOut(tween(240)) + slideOutVertically(tween(240)) { it / 4 }
+            // Reduce Motion: the lyrics only fade.
+            enter = if (motion.reduceMotion) fadeIn(MotionSpecs.enter(Durations.MICRO))
+            else fadeIn(tween(240)) + slideInVertically(tween(400)) { it / 4 },
+            exit = if (motion.reduceMotion) fadeOut(MotionSpecs.exit(Durations.MICRO))
+            else fadeOut(tween(240)) + slideOutVertically(tween(240)) { it / 4 }
         ) {
             LyricsView(
                 track = currentTrack,
@@ -870,7 +878,7 @@ private fun HeroCover(
         val progress = (kotlin.math.abs(offset.value) / widthPx).coerceIn(0f, 1f)
         if (peek != null && progress > 0f) {
             AsyncImage(
-                model = peek.artworkUrl,
+                model = rememberInstantImage(peek.artworkUrl),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -905,7 +913,7 @@ private fun HeroCover(
                         )
                     } else {
                         AsyncImage(
-                            model = artworkUrl,
+                            model = rememberInstantImage(artworkUrl),
                             contentDescription = title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -1093,13 +1101,40 @@ private fun SeekSection(
 ) {
     var isUserSeeking by remember { mutableStateOf(false) }
     var seekProgress by remember { mutableFloatStateOf(0f) }
+    // After a release the bar holds where the finger left it until playback gets there (or a
+    // short timeout), instead of snapping back to the old position for a moment.
+    // Tied to the track: a seek near the end must not hold the bar on the next song.
+    var pendingSeekMs by remember(playbackState.currentTrack?.id) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(pendingSeekMs) {
+        if (pendingSeekMs != null) {
+            kotlinx.coroutines.delay(SEEK_HOLD_TIMEOUT_MS)
+            pendingSeekMs = null
+        }
+    }
+    val holdingSeek = pendingSeekMs?.let { kotlin.math.abs(playbackState.positionMs - it) >= SEEK_SETTLE_MS } == true
+    // Once playback got there the hold is over: at 2x it would move past the margin before the
+    // timeout and pull the bar back.
+    LaunchedEffect(holdingSeek, pendingSeekMs) {
+        if (!holdingSeek) pendingSeekMs = null
+    }
+    val showSeek = isUserSeeking || holdingSeek
     val durationMs = playbackState.durationMs.coerceAtLeast(1L)
-    val progress = if (isUserSeeking) {
+    val progress = if (showSeek) {
         seekProgress
     } else {
         (playbackState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     }
-    val shownPositionMs = if (isUserSeeking) (seekProgress * durationMs).toLong() else playbackState.positionMs
+    val shownPositionMs = if (showSeek) (seekProgress * durationMs).toLong() else playbackState.positionMs
+    // The scrubber answers the finger: the track thickens and the time brightens while seeking.
+    val seekSpec = if (LocalMotionPreferences.current.reduceMotion) snap<Float>() else Springs.snappy()
+    val trackScale by animateFloatAsState(if (isUserSeeking) SEEK_ACTIVE_TRACK_SCALE else 1f, seekSpec, label = "seekTrack")
+    val timeScale by animateFloatAsState(if (isUserSeeking) SEEK_ACTIVE_TIME_SCALE else 1f, seekSpec, label = "seekTime")
+    val timeColor by animateColorAsState(
+        if (isUserSeeking) ink else inkSecondary,
+        MotionSpecs.enter(Durations.MICRO),
+        label = "seekTimeColor"
+    )
+    val seekHaptics = rememberLFlyHaptics()
     // The planned transition, as fractions of the song: a bubble where it starts, a tint while it lasts.
     val mix = mixPoint
         ?.takeIf { it.trackId == playbackState.currentTrack?.id && playbackState.durationMs > 0 }
@@ -1111,12 +1146,19 @@ private fun SeekSection(
         Slider(
             value = progress,
             onValueChange = {
+                // A tick as the finger crosses the start of the planned mix.
+                val bubble = mix?.first
+                if (isUserSeeking && bubble != null && (seekProgress - bubble) * (it - bubble) < 0f) {
+                    seekHaptics.play(Haptic.Tick)
+                }
                 isUserSeeking = true
                 seekProgress = it
             },
             onValueChangeFinished = {
                 isUserSeeking = false
-                onSeekTo((seekProgress * durationMs).toLong())
+                val target = (seekProgress * durationMs).toLong()
+                pendingSeekMs = target
+                onSeekTo(target)
             },
             colors = SliderDefaults.colors(
                 thumbColor = Color.Transparent,
@@ -1141,6 +1183,9 @@ private fun SeekSection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp)
+                            .graphicsLayer {
+                                scaleY = trackScale
+                            }
                             .clip(RoundedCornerShape(50))
                             .background(ink.copy(alpha = 0.18f)),
                         contentAlignment = Alignment.CenterStart
@@ -1186,7 +1231,12 @@ private fun SeekSection(
             Text(
                 text = formatPlayerTime(shownPositionMs),
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                color = inkSecondary
+                color = timeColor,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = timeScale
+                    scaleY = timeScale
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
             )
             playbackState.streamProvider?.takeIf { it.isNotBlank() }?.let { provider ->
                 Text(
@@ -1201,11 +1251,24 @@ private fun SeekSection(
             Text(
                 text = formatPlayerTime(playbackState.durationMs),
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                color = inkSecondary
+                color = timeColor,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = timeScale
+                    scaleY = timeScale
+                    transformOrigin = TransformOrigin(1f, 0.5f)
+                }
             )
         }
     }
 }
+
+/** The seek track thickens to this while the finger is on it (6 dp -> 10 dp). */
+private const val SEEK_ACTIVE_TRACK_SCALE = 1.67f
+private const val SEEK_ACTIVE_TIME_SCALE = 1.08f
+/** After a seek, the bar holds the target until playback is this close to it... */
+private const val SEEK_SETTLE_MS = 1500L
+/** ...or this long has passed. */
+private const val SEEK_HOLD_TIMEOUT_MS = 1500L
 
 @Composable
 private fun TransportRow(

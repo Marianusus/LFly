@@ -4,6 +4,10 @@
  */
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.dragLift
+import org.sonora.android.ui.theme.MotionSpecs
+import org.sonora.android.ui.theme.Durations
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -188,7 +192,10 @@ fun BitchordQueueList(
     LaunchedEffect(sections.current?.key) {
         if (sections.current != null) listState.animateScrollToItem(0)
     }
+    val reorderHaptics = org.sonora.android.ui.haptics.rememberLFlyHaptics()
     val reorderState = rememberReorderableLazyListState(listState) { from, to ->
+        // A light tick each time the dragged row passes another.
+        reorderHaptics.play(org.sonora.android.ui.haptics.Haptic.Tick)
         val fromKey = from.key
         val toKey = to.key
         val mapped = when {
@@ -477,11 +484,15 @@ private fun QueuePanelRow(
     val playNowLabel = stringResource(R.string.queue_play_now)
     val removeLabel = stringResource(R.string.queue_remove_from_queue)
     val removeTint = MaterialTheme.colorScheme.error
-    val background = when {
-        isDragging -> Color.White.copy(alpha = 0.09f)
-        isCurrent -> Color.White.copy(alpha = 0.06f)
-        else -> Color.Transparent
-    }
+    val background by animateColorAsState(
+        targetValue = when {
+            isDragging -> Color.White.copy(alpha = 0.09f)
+            isCurrent -> Color.White.copy(alpha = 0.06f)
+            else -> Color.Transparent
+        },
+        animationSpec = MotionSpecs.enter(Durations.MICRO),
+        label = "queueRowBackground"
+    )
 
     val openMenu = {
         if (canRemove && contextMenu != null && anchor.rect != Rect.Zero) {
@@ -503,6 +514,7 @@ private fun QueuePanelRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .dragLift(isDragging)
                 .clip(RoundedCornerShape(8.dp))
                 .background(background)
                 .onGloballyPositioned { coordinates ->

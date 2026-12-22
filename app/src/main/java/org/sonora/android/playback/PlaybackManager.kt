@@ -1382,6 +1382,11 @@ class PlaybackManager private constructor(private val context: Context) {
             if (!playWhenReady) {
                 cancelCrossfade()
                 stallWatchdog?.cancel()
+                // Paused (or headphones unplugged) while a failed stream is being found again:
+                // the retry gets the song ready but must not start it by itself.
+                if (player?.playerError != null && resolutionJob?.isActive == true) {
+                    startPausedRequest = playRequestCounter.get()
+                }
             }
         }
 
@@ -1599,6 +1604,7 @@ class PlaybackManager private constructor(private val context: Context) {
             return
         }
 
+        streamResolver.onListenerRequest(targetTrack)
         executeStreamResolutionAndPlay(targetTrack)
     }
 
@@ -1609,6 +1615,7 @@ class PlaybackManager private constructor(private val context: Context) {
     fun refreshCurrentStream() {
         val track = _playbackState.value.currentTrack ?: return
         Log.i(TAG, "Refreshing current stream for '${track.title}' (source switch)")
+        streamResolver.onListenerRequest(track)
         executeStreamResolutionAndPlay(track, forceRefresh = true, resumePositionMs = 0L)
     }
 
@@ -1656,14 +1663,16 @@ class PlaybackManager private constructor(private val context: Context) {
             return
         }
 
-        if (p.playbackState == Player.STATE_ENDED) {
+        // No stream was found for the song shown: the player still holds the one before it.
+        val holdsAnother = state.error != null && p.currentMediaItem?.mediaId != current.id
+        if (p.playbackState == Player.STATE_ENDED && !holdsAnother) {
             p.seekTo(0L)
             p.play()
             startForegroundPlaybackService()
             return
         }
 
-        val hasError = p.playerError != null
+        val hasError = p.playerError != null || holdsAnother
         val noMediaItems = p.mediaItemCount == 0
         val isIdle = p.playbackState == Player.STATE_IDLE
 
@@ -1748,7 +1757,7 @@ class PlaybackManager private constructor(private val context: Context) {
                 val candidateIdx = shuffledIndices[shufflePointer]
                 val candidateTrack = queue.getOrNull(candidateIdx)
                 if (candidateTrack != null && !musicRepository.isDisliked(candidateTrack.id)) {
-                    playFromQueueIndex(candidateIdx)
+                    playFromQueueIndex(candidateIdx, picked = false)
                     return
                 }
                 attempts++
@@ -1764,9 +1773,9 @@ class PlaybackManager private constructor(private val context: Context) {
             nextIndex++
         }
         if (nextIndex < queue.size) {
-            playFromQueueIndex(nextIndex)
+            playFromQueueIndex(nextIndex, picked = false)
         } else if (state.repeatMode == RepeatMode.ALL) {
-            playFromQueueIndex(0)
+            playFromQueueIndex(0, picked = false)
         } else if (autoplayActive(state) && state.currentTrack != null) {
             triggerAutoplay(state.currentTrack, playImmediately = true)
         }
@@ -2076,7 +2085,7 @@ class PlaybackManager private constructor(private val context: Context) {
         }
 
         if (isRemovingCurrent) {
-            playFromQueueIndex(playIndex)
+            playFromQueueIndex(playIndex, picked = false)
         } else {
             prefetchNextTrack()
             checkAndTriggerAutoplayIfNeeded()
@@ -2212,7 +2221,11 @@ class PlaybackManager private constructor(private val context: Context) {
         return true
     }
 
-    fun playFromQueueIndex(index: Int, resumePositionMs: Long = 0L) {
+    /**
+     * [picked] when the listener chose this very song: then a search for it that failed is made
+     * again, while a song the player merely comes to is skipped if it has just failed.
+     */
+    fun playFromQueueIndex(index: Int, resumePositionMs: Long = 0L, picked: Boolean = true) {
         val state = _playbackState.value
         if (index !in state.queue.indices) return
         if (connectSkipHandler?.invoke(index) == true) return
@@ -2238,6 +2251,8 @@ class PlaybackManager private constructor(private val context: Context) {
             )
         }
 
+        // What a Party host plays is not a choice made here.
+        if (picked && !partyApplyingRemote) streamResolver.onListenerRequest(target)
         executeStreamResolutionAndPlay(target, resumePositionMs = resumePositionMs)
     }
 
@@ -2400,9 +2415,11 @@ class PlaybackManager private constructor(private val context: Context) {
                     val failureQueue = failureState.queue
                     val canAdvance = failureState.currentIndex in 0 until failureQueue.size - 1
                     when {
+                        // The host owns the queue: "next" from here would skip the song for everyone.
+                        partyGuestMode -> Unit
                         canAdvance -> playNext()
                         failureState.repeatMode == RepeatMode.ALL && failureQueue.isNotEmpty() ->
-                            playFromQueueIndex(0)
+                            playFromQueueIndex(0, picked = false)
                         autoplayActive(failureState) && failureState.currentTrack != null ->
                             triggerAutoplay(failureState.currentTrack, playImmediately = true)
                         else -> {
@@ -2885,6 +2902,9 @@ class PlaybackManager private constructor(private val context: Context) {
                 return
             }
 
+            // Asked four times a second near the end of a song: after a failure there is nothing to repeat.
+            if (streamResolver.hasJustFailed(nextTrack)) return
+
             val job = managerScope.launch(Dispatchers.IO) {
                 try {
                     // Pre-fetch album artwork bytes into memory cache for instant notification artwork
@@ -2990,6 +3010,7 @@ class PlaybackManager private constructor(private val context: Context) {
     private fun handlePlaybackError(error: PlaybackException) {
         val state = _playbackState.value
         val currentTrack = state.currentTrack
+        val paused = player?.playWhenReady == false
 
         // Drop any corrupted/partial cached fragment for the failing URL so the retry
         // re-downloads clean bytes from upstream instead of re-serving the same segment.
@@ -3007,6 +3028,8 @@ class PlaybackManager private constructor(private val context: Context) {
                 TAG,
                 "Retrying track playback (attempt $retryCount) for ${currentTrack.title} at ${resumeMs}ms: ${error.errorCodeName}"
             )
+            // A paused song whose stream fails (an expired link) is made ready again, still paused.
+            if (paused) startPausedRequest = playRequestCounter.get() + 1
             executeStreamResolutionAndPlay(currentTrack, forceRefresh = true, resumePositionMs = resumeMs)
             return
         }
@@ -3034,8 +3057,10 @@ class PlaybackManager private constructor(private val context: Context) {
         val queue = state.queue
         val canAdvance = state.currentIndex in 0 until queue.size - 1
         when {
+            // The listener paused: stay here instead of starting the next song.
+            paused -> _playbackState.update { it.copy(isPlaying = false) }
             canAdvance -> playNext()
-            state.repeatMode == RepeatMode.ALL && queue.isNotEmpty() -> playFromQueueIndex(0)
+            state.repeatMode == RepeatMode.ALL && queue.isNotEmpty() -> playFromQueueIndex(0, picked = false)
             autoplayActive(state) && currentTrack != null ->
                 triggerAutoplay(currentTrack, playImmediately = true)
             else -> _playbackState.update { it.copy(isPlaying = false, positionMs = 0L) }

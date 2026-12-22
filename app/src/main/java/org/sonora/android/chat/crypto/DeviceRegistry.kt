@@ -28,6 +28,7 @@ class DeviceRegistry(context: Context, private val uid: String) {
     private var deviceId: String? = null
     private var keys: E2eCodec.DeviceKeys? = null
     private var published = false
+    private var stopped = false
 
     /** uid -> (deviceId -> public keys), as last read from Firestore; absent until first read. */
     private val devices = mutableMapOf<String, Map<String, E2eCodec.DevicePublic>>()
@@ -77,6 +78,8 @@ class DeviceRegistry(context: Context, private val uid: String) {
         return runCatching {
             val ref = db.collection("users").document(uid).collection("devices").document(id)
             val existing = runCatching { ref.get().await() }.getOrNull()
+            // The account may have been closed, or deleted, during the read.
+            check(!stopped) { "stopped" }
             if (existing?.getString("x25519") != pub.x25519 || existing.getString("ed25519") != pub.ed25519) {
                 ref.set(
                     mapOf(
@@ -168,6 +171,7 @@ class DeviceRegistry(context: Context, private val uid: String) {
     }
 
     fun stop() {
+        stopped = true
         listeners.values.forEach { it.remove() }
         listeners.clear()
     }

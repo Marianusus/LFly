@@ -73,9 +73,21 @@ impl WindowsDispatcher {
     fn dispatch_on_threadpool_after(&self, runnable: RunnableVariant, duration: Duration) {
         let context = runnable.into_raw().as_ptr() as *mut c_void;
 
+        // LFly patch: thread pool timers expire on the system tick (15.6 ms by default), so a
+        // 33 ms animation timer took about 47 ms. Short timers raise the resolution while armed;
+        // `run_short_timer_callback` lowers it again.
+        let short = duration < Duration::from_millis(100);
+        let callback: unsafe extern "system" fn(_, _, _) = if short {
+            run_short_timer_callback
+        } else {
+            run_timer_callback
+        };
+
         unsafe {
-            if let Ok(timer) = CreateThreadpoolTimer(Some(run_timer_callback), Some(context), None)
-            {
+            if let Ok(timer) = CreateThreadpoolTimer(Some(callback), Some(context), None) {
+                if short {
+                    timeBeginPeriod(1);
+                }
                 // Negative FILETIME expresses a relative delay in 100ns ticks
                 let ticks = (duration.as_nanos() / 100).min(i64::MAX as u128) as i64;
                 let due = (-ticks) as u64;
@@ -178,6 +190,18 @@ unsafe extern "system" fn run_work_callback(
 ) {
     let runnable = unsafe { RunnableVariant::from_raw(NonNull::new_unchecked(context as *mut ())) };
     WindowsDispatcher::execute_runnable(runnable);
+}
+
+// LFly patch: see `dispatch_on_threadpool_after`.
+unsafe extern "system" fn run_short_timer_callback(
+    instance: PTP_CALLBACK_INSTANCE,
+    context: *mut c_void,
+    timer: PTP_TIMER,
+) {
+    unsafe {
+        timeEndPeriod(1);
+        run_timer_callback(instance, context, timer);
+    }
 }
 
 unsafe extern "system" fn run_timer_callback(

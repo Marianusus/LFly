@@ -1,5 +1,7 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import androidx.compose.animation.AnimatedContent
 import android.content.Context
 import androidx.compose.material.icons.filled.MusicNote
 import android.graphics.Bitmap
@@ -265,22 +267,40 @@ internal fun qrBitmap(text: String, size: Int = 640): ImageBitmap? = runCatching
 fun ChatTabBadge(tab: NavigationTab, modifier: Modifier = Modifier) {
     if (tab != NavigationTab.CHAT) return
     val unread by ChatHub.unread.collectAsState()
-    if (unread <= 0) return
-    Box(
+    val tx = rememberMotionTransitions()
+    // While the badge pops out it keeps its last count rather than showing 0.
+    val lastCount = remember { intArrayOf(1) }
+    if (unread > 0) lastCount[0] = unread
+    androidx.compose.animation.AnimatedVisibility(
+        visible = unread > 0,
+        enter = tx.popIn(),
+        exit = tx.popOut(),
         modifier = modifier
-            .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
-            .clip(CircleShape)
-            .background(Color(0xFFFF3040))
-            .padding(horizontal = 4.dp),
-        contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = if (unread > 9) "9+" else unread.toString(),
-            color = Color.White,
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
-            fontWeight = FontWeight.Bold
-        )
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+                .clip(CircleShape)
+                .background(Color(0xFFFF3040))
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            // The count rolls like an odometer: up when more arrive, down as they are read.
+            AnimatedContent(
+                targetState = lastCount[0],
+                transitionSpec = { tx.roll(up = targetState > initialState) },
+                contentKey = { if (it > 9) 10 else it },
+                label = "chatUnreadCount"
+            ) { count ->
+                Text(
+                    text = if (count > 9) "9+" else count.toString(),
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
     }
 }
 
@@ -303,10 +323,16 @@ internal fun presenceText(p: org.sonora.android.chat.Presence?, now: Long): Stri
 internal fun PresenceBadge(p: org.sonora.android.chat.Presence?, now: Long, size: Dp, modifier: Modifier = Modifier) {
     val online = p?.online(now) == true
     val music = p?.listening(now) == true
-    if (!online && !music) return
     val scheme = LocalBackgroundScheme.current
-    Box(
+    // The dot pops in when a friend comes online (and out when they leave).
+    androidx.compose.animation.AnimatedVisibility(
+        visible = online || music,
+        enter = rememberMotionTransitions().popIn(),
+        exit = rememberMotionTransitions().popOut(),
         modifier = modifier
+    ) {
+    Box(
+        modifier = Modifier
             .size(size)
             .clip(CircleShape)
             .background(scheme.gradient.last())
@@ -323,6 +349,7 @@ internal fun PresenceBadge(p: org.sonora.android.chat.Presence?, now: Long, size
                 modifier = Modifier.size(size * 0.55f)
             )
         }
+    }
     }
 }
 
