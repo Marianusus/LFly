@@ -363,10 +363,10 @@ final class Library {
     // MARK: Playlists
 
     @discardableResult
-    func createPlaylist(_ name: String, songs: [Song] = []) -> LocalPlaylist {
+    func createPlaylist(_ name: String, songs: [Song] = [], coverUrl: String? = nil) -> LocalPlaylist {
         let p = LocalPlaylist(id: UUID().uuidString, name: name.isEmpty ? "La mia playlist" : name, songs: songs)
         playlists.insert(p, at: 0)
-        savePlaylists()
+        savePlaylists(coverOf: coverUrl.map { [p.id: $0] } ?? [:])
         return p
     }
 
@@ -426,7 +426,8 @@ final class Library {
         savePlaylists()
     }
 
-    private func savePlaylists() {
+    /// [coverOf]: covers to write for new playlists. This app does not show them, the phone does.
+    private func savePlaylists(coverOf: [String: String] = [:]) {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         // Fields of the phone's Playlist this app does not edit are kept from the file.
         let old = Dictionary((read("playlists.json") ?? []).compactMap { p in (p["id"] as? String).map { ($0, p) } }, uniquingKeysWith: { a, _ in a })
@@ -436,6 +437,7 @@ final class Library {
             o["name"] = p.name
             o["tracks"] = p.songs.map(Self.json)
             o["updatedAt"] = now
+            if let cover = coverOf[p.id] { o["coverUrl"] = cover }
             return o
         }
         write("playlists.json", list)

@@ -14,6 +14,7 @@ def inline(s):
     s = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
     s = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", s)
     s = re.sub(r"(https?://[^\s<)]+[^\s<).,:])", r'<a href="\1">\1</a>', s)
+    s = re.sub(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+", r'<a href="mailto:\g<0>">\g<0></a>', s)
     return s
 
 def body(md):

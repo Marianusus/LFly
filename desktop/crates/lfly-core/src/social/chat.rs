@@ -399,9 +399,8 @@ impl SocialClient {
         if there || !self.had_profile().await { Ok(()) } else { Err(ACCOUNT_GONE.into()) }
     }
 
-    /// The friend code is saved here once the profile has been seen or made.
     async fn had_profile(&self) -> bool {
-        self.account.lock().await.as_ref().is_some_and(|a| !a.friend_code.is_empty())
+        self.account.lock().await.as_ref().is_some_and(|a| a.profile_seen)
     }
 
     /// After [ACCOUNT_GONE]: forgets the account here, writing nothing. True when the account is
@@ -446,6 +445,7 @@ impl SocialClient {
             guard.as_ref().and_then(|a| a.photo_url.clone())
         };
 
+        let mut profile_seen = existing_user.is_some();
         if let Some(ref doc) = existing_user {
             if let Some(n) = doc.get_str("name").filter(|s| !s.trim().is_empty()) {
                 display_name = n;
@@ -471,7 +471,7 @@ impl SocialClient {
                 &["updatedAt"],
                 Some(false),
             );
-            let _ = firestore::commit(&self.http, &token, vec![write]).await;
+            profile_seen = firestore::commit(&self.http, &token, vec![write]).await.is_ok();
         }
 
         // Read or create private friend code (`users/{uid}/private/meta` + `codes/{code}`).
@@ -555,6 +555,7 @@ impl SocialClient {
                 acc.display_name = display_name.clone();
                 acc.photo_url = photo_url.clone();
                 acc.friend_code = code.clone();
+                acc.profile_seen = profile_seen;
                 let _ = self.keep(acc);
                 SocialUser {
                     uid: acc.uid.clone(),

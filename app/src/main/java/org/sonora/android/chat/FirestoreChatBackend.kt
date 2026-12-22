@@ -8,6 +8,7 @@ import com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
@@ -112,8 +113,9 @@ class FirestoreChatBackend(
         scope.launch {
             e2e.load()
             val profile = runCatching { ensureProfile() }.onFailure { Log.w(TAG, "profile: ${it.message}") }
-            // Without a profile there is nothing to add keys or friends to.
-            if (profile.exceptionOrNull() is ProfileMissing) return@launch
+            // Without a profile there is nothing to add keys or friends to (nor once stopped, which
+            // runCatching above does not let through).
+            if (stopped || profile.exceptionOrNull() is ProfileMissing) return@launch
             e2e.ensurePublished()
             handOverLocal()
         }
@@ -171,7 +173,7 @@ class FirestoreChatBackend(
             if (existingPrivate.isNullOrBlank()) {
                 privateMetaRef.set(mapOf("code" to existing), SetOptions.merge()).await()
             }
-            userRef.set(base, SetOptions.merge()).await()
+            saveBase(userRef, doc.exists(), base)
             AccountDeletions.profileSeen(context, me.uid)
             return
         }
@@ -183,7 +185,7 @@ class FirestoreChatBackend(
             if (!taken) {
                 codeRef.set(mapOf("uid" to me.uid)).await()
                 privateMetaRef.set(mapOf("code" to code), SetOptions.merge()).await()
-                userRef.set(base, SetOptions.merge()).await()
+                saveBase(userRef, doc.exists(), base)
                 AccountDeletions.profileSeen(context, me.uid)
                 _myCode.value = code
                 return
@@ -191,6 +193,24 @@ class FirestoreChatBackend(
             code = LocalChatStore.newFriendCode()
         }
         error("No free friend code")
+    }
+
+    /**
+     * A profile that exists is only updated: [exists] may be this phone's old copy, and writing it
+     * whole would bring back an account deleted from another device while this phone was offline.
+     */
+    private suspend fun saveBase(ref: com.google.firebase.firestore.DocumentReference, exists: Boolean, base: Map<String, Any?>) {
+        if (!exists) {
+            ref.set(base, SetOptions.merge()).await()
+            return
+        }
+        try {
+            ref.update(base).await()
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code != FirebaseFirestoreException.Code.NOT_FOUND) throw e
+            AccountDeletions.goneElsewhere(context, me.uid)
+            throw ProfileMissing("the account was deleted", e)
+        }
     }
 
     /** Friends added and messages written before signing in go to the server, then leave the phone. */
@@ -219,6 +239,7 @@ class FirestoreChatBackend(
         val chatId = chatIdWith(me.uid, uid)
         val ref = db.collection("chats").document(chatId)
         val exists = runCatching { ref.get().await().exists() }.getOrDefault(false)
+        check(!stopped) { "signed out" }
         if (!exists) {
             ref.set(
                 mapOf(

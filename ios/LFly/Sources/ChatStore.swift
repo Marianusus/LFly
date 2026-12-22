@@ -87,6 +87,8 @@ struct ChatMoment: Identifiable, Codable, Equatable {
     var songTitle: String?
     var songArtist: String?
     var createdAtMs: Int64
+    /// The song, to play it from the moment.
+    var track: Song? = nil
 }
 
 struct ChatMessage: Identifiable, Codable, Equatable {
@@ -94,7 +96,8 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     let fromUid: String
     var text: String
     var track: Song?
-    var playlistTitle: String?
+    /// A playlist sent in the chat, with its songs.
+    var playlist: SharedPlaylist?
     var imageDataUri: String?
     var replyToText: String?
     var reactions: [String: String]
@@ -279,33 +282,12 @@ final class ChatStore {
             favoriteArtists: ["Fred again.."]
         )
 
-        let demoTrack1 = Song(
-            id: "yt_dQw4w9WgXcQ",
-            title: "Instant Crush",
-            artist: "Daft Punk, Julian Casablancas",
-            album: "Random Access Memories",
-            durationMs: 337_000,
-            coverUrl: nil,
-            isVideo: false,
-            raw: "{}"
-        )
-        let demoTrack2 = Song(
-            id: "yt_pAgnJDJN4VA",
-            title: "Midnight City",
-            artist: "M83",
-            album: "Hurry Up, We're Dreaming",
-            durationMs: 243_000,
-            coverUrl: nil,
-            isVideo: false,
-            raw: "{}"
-        )
-
         let m1 = ChatMessage(
             id: "dm1",
             fromUid: peer1.id,
             text: "Hai sentito come suona questo pezzo con l'equalizzatore attivo?",
-            track: demoTrack1,
-            playlistTitle: nil,
+            track: DemoFriends.songs[0],
+            playlist: nil,
             imageDataUri: nil,
             replyToText: nil,
             reactions: [myProfile.id: "🔥"],
@@ -317,8 +299,8 @@ final class ChatStore {
             id: "dm2",
             fromUid: myProfile.id,
             text: "Sì! Pulitissimo, ti mando quello che sto ascoltando ora.",
-            track: demoTrack2,
-            playlistTitle: nil,
+            track: DemoFriends.songs[1],
+            playlist: nil,
             imageDataUri: nil,
             replyToText: "Hai sentito come suona questo pezzo con l'equalizzatore attivo?",
             reactions: [peer1.id: "❤️"],
@@ -331,7 +313,7 @@ final class ChatStore {
             fromUid: peer1.id,
             text: "Apriamo una Jam insieme stasera?",
             track: nil,
-            playlistTitle: "Notturna Liquid Glass",
+            playlist: DemoFriends.night,
             imageDataUri: nil,
             replyToText: nil,
             reactions: [:],
@@ -364,7 +346,7 @@ final class ChatStore {
                         fromUid: peer2.id,
                         text: "Ti ho condiviso la playlist del weekend",
                         track: nil,
-                        playlistTitle: "Weekend Synth",
+                        playlist: DemoFriends.weekend,
                         imageDataUri: nil,
                         replyToText: nil,
                         reactions: [:],
@@ -424,7 +406,8 @@ final class ChatStore {
                 caption: "Luci dalla finestra mentre gira Daft Punk",
                 songTitle: "Instant Crush",
                 songArtist: "Daft Punk",
-                createdAtMs: now - 1_800_000
+                createdAtMs: now - 1_800_000,
+                track: DemoFriends.songs[0]
             ),
             ChatMoment(
                 id: "mom-2",
@@ -434,7 +417,8 @@ final class ChatStore {
                 caption: "Sessione notturna su LFly",
                 songTitle: "Midnight City",
                 songArtist: "M83",
-                createdAtMs: now - 5_400_000
+                createdAtMs: now - 5_400_000,
+                track: DemoFriends.songs[1]
             ),
         ]
 
@@ -480,11 +464,11 @@ final class ChatStore {
         threadId: String,
         text: String,
         track: Song? = nil,
-        playlistTitle: String? = nil,
+        playlist: SharedPlaylist? = nil,
         replyTo: ChatMessage? = nil
     ) {
         let trimmed = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4000))
-        guard !trimmed.isEmpty || track != nil || playlistTitle != nil else { return }
+        guard !trimmed.isEmpty || track != nil || playlist != nil else { return }
 
         let msgId = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let now = Self.nowMs()
@@ -494,9 +478,9 @@ final class ChatStore {
         let msg = ChatMessage(
             id: msgId,
             fromUid: myProfile.id,
-            text: trimmed.isEmpty ? (track?.title ?? playlistTitle ?? "") : trimmed,
+            text: trimmed,
             track: track,
-            playlistTitle: playlistTitle,
+            playlist: playlist,
             imageDataUri: nil,
             replyToText: replyTo?.text,
             reactions: [:],
@@ -518,7 +502,7 @@ final class ChatStore {
                 messageId: msgId,
                 text: trimmed,
                 track: track,
-                playlistTitle: playlistTitle,
+                playlist: playlist,
                 replyTo: replyTo
             )
         }
@@ -592,7 +576,8 @@ final class ChatStore {
             caption: cleanCaption,
             songTitle: track?.title,
             songArtist: track?.artist,
-            createdAtMs: Self.nowMs()
+            createdAtMs: Self.nowMs(),
+            track: track
         )
         moments.insert(moment, at: 0)
 
@@ -617,7 +602,8 @@ final class ChatStore {
             caption: cleanCaption,
             songTitle: track?.title,
             songArtist: track?.artist,
-            createdAtMs: Self.nowMs()
+            createdAtMs: Self.nowMs(),
+            track: track
         ), at: 0)
         return true
     }
@@ -783,6 +769,7 @@ final class ChatStore {
         )
         authSession = session
         Self.saveAuthSession(session)
+        FriendMixes.shared.clear()
         isSignedIn = true
         isDemoMode = false
         myProfile.name = name
@@ -791,6 +778,7 @@ final class ChatStore {
     }
 
     func signOut() {
+        FriendMixes.shared.clear()
         authSession = nil
         deviceIdentity = nil
         devicePublished = false
@@ -803,6 +791,75 @@ final class ChatStore {
         notes = []
         moments = []
         activeJam = nil
+    }
+
+    // MARK: A friend's profile
+
+    // Each throws when the server cannot be reached, and gives nil when there is nothing to see:
+    // not shared, or not with this listener.
+
+    func profile(of uid: String) async throws -> FriendProfile? {
+        if isDemoMode {
+            if let stranger = DemoFriends.strangers[uid] { return stranger }
+            return threads.first { $0.peer.id == uid }.map { t in
+                FriendProfile(
+                    uid: uid, name: t.peer.name, username: t.peer.username, bio: t.peer.bio, photoUrl: t.peer.avatarUrl,
+                    artists: t.peer.favoriteArtists.map { TaggedArtist(id: "demo-\($0)", name: $0, image: nil) }
+                )
+            }
+        }
+        return try await sharedDoc("users/\(uid)").map { FriendProfile(uid: uid, from: $0.plain) }
+    }
+
+    /// A friend's most played songs and numbers; nil when they do not share their listening.
+    func card(of uid: String) async throws -> ProfileCard? {
+        if isDemoMode { return DemoFriends.cards[uid] }
+        return try await sharedDoc("users/\(uid)/shared/card").map { ProfileCard(from: $0.plain) }
+    }
+
+    /// A friend's friends; nil when they do not show them.
+    func friends(of uid: String) async throws -> [FriendEntry]? {
+        if isDemoMode { return DemoFriends.friendLists[uid] }
+        return try await sharedDoc("users/\(uid)/shared/friends").flatMap { FriendEntry.list(from: $0.plain) }
+    }
+
+    func listening(of uid: String) async throws -> NowListening? {
+        if isDemoMode { return DemoFriends.listening(uid, nowMs: Self.nowMs()) }
+        guard let doc = try await sharedDoc("users/\(uid)/shared/now"),
+              let track = (doc.plain["track"] as? [String: Any]).flatMap(ChatWire.track(from:)) else { return nil }
+        return NowListening(track: track, playing: doc.plain["playing"] as? Bool ?? false, atMs: doc.timestampMs("at") ?? 0)
+    }
+
+    /// Someone's moments, newest first; nil when they cannot be seen (not a friend).
+    func moments(of uid: String, name: String) async throws -> [ChatMoment]? {
+        if isDemoMode {
+            return threads.contains { $0.peer.id == uid } ? moments.filter { $0.userId == uid } : nil
+        }
+        let session = try await validSession()
+        let query: [String: Any] = [
+            "from": [["collectionId": "moments"]],
+            "orderBy": [["field": ["fieldPath": "at"], "direction": "DESCENDING"]],
+            "limit": 60,
+        ]
+        let docs: [FsDoc]
+        do {
+            docs = try await fsRunQuery(token: session.idToken, parentRelPath: "users/\(uid)", structuredQuery: query)
+        } catch let error as NSError where error.domain == "Firestore" && error.code == 403 {
+            return nil
+        }
+        return docs.compactMap { doc in
+            guard let image = doc.str("image"), ChatWire.isJpeg(image) else { return nil }
+            let track = doc.map("track").flatMap(Self.trackFromFsMap)
+            return ChatMoment(
+                id: doc.id, userId: uid, userName: name, imageDataUri: image, caption: doc.str("caption") ?? "",
+                songTitle: track?.title, songArtist: track?.artist,
+                createdAtMs: doc.timestampMs("at") ?? Self.nowMs(), track: track
+            )
+        }
+    }
+
+    private func sharedDoc(_ path: String) async throws -> FsDoc? {
+        try await fsGetDoc(token: try await validSession().idToken, relPath: path)
     }
 
     // MARK: Firestore REST Sync & E2E
@@ -943,7 +1000,7 @@ final class ChatStore {
 
                 let nickname = doc.map("names")?[peerUid].flatMap { $0["stringValue"] as? String }
                 let peerName = nickname ?? peerDoc?.str("name") ?? "Amico"
-                let peerAvatar = peerDoc?.str("photoCustom") ?? peerDoc?.str("photo")
+                let peerAvatar = ChatWire.photo(custom: peerDoc?.str("photoCustom"), google: peerDoc?.str("photo"))
                 let presState = presDoc?.str("state") ?? "away"
                 let presAt = presDoc?.timestampMs("at") ?? 0
                 let isOnline = (presState == "app" || presState == "music") && (Self.nowMs() - presAt < 300_000)
@@ -1028,7 +1085,7 @@ final class ChatStore {
             let sentAt = doc.timestampMs("sentAt") ?? Self.nowMs()
             var text = doc.str("text") ?? ""
             var track = doc.map("track").flatMap(Self.trackFromFsMap)
-            var playlistTitle = doc.map("playlist")?["name"].flatMap { $0["stringValue"] as? String }
+            var playlist = doc.map("playlist").flatMap { SharedPlaylist(from: $0.mapValues(Self.fsToPlain)) }
             var imageUri = doc.str("image")
             var replyText = doc.map("replyTo")?["text"].flatMap { $0["stringValue"] as? String }
             var isE2e = false
@@ -1054,7 +1111,7 @@ final class ChatStore {
                             track = Self.trackFromPlain(tObj)
                         }
                         if let pObj = secret["playlist"] as? [String: Any] {
-                            playlistTitle = pObj["name"] as? String
+                            playlist = SharedPlaylist(from: pObj)
                         }
                         imageUri = secret["image"] as? String
                         if let rObj = secret["replyTo"] as? [String: Any] {
@@ -1081,7 +1138,7 @@ final class ChatStore {
                 fromUid: from,
                 text: text,
                 track: track,
-                playlistTitle: playlistTitle,
+                playlist: playlist,
                 imageDataUri: imageUri,
                 replyToText: replyText,
                 reactions: reactions,
@@ -1098,7 +1155,7 @@ final class ChatStore {
         messageId: String,
         text: String,
         track: Song?,
-        playlistTitle: String?,
+        playlist: SharedPlaylist?,
         replyTo: ChatMessage?
     ) async {
         do {
@@ -1108,7 +1165,7 @@ final class ChatStore {
 
             var plainPayload: [String: Any] = ["text": text]
             if let track { plainPayload["track"] = Self.trackToPlain(track) }
-            if let playlistTitle { plainPayload["playlist"] = ["name": playlistTitle, "tracks": []] }
+            if let playlist { plainPayload["playlist"] = playlist.plain }
             if let replyTo {
                 plainPayload["replyTo"] = [
                     "id": replyTo.id,
@@ -1263,6 +1320,7 @@ final class ChatStore {
             self.fields = json["fields"] as? [String: [String: Any]] ?? [:]
         }
 
+        var plain: [String: Any] { fields.mapValues(ChatStore.fsToPlain) }
         func str(_ key: String) -> String? { fields[key]?["stringValue"] as? String }
         func map(_ key: String) -> [String: [String: Any]]? {
             (fields[key]?["mapValue"] as? [String: Any])?["fields"] as? [String: [String: Any]]
@@ -1356,10 +1414,11 @@ final class ChatStore {
         return w
     }
 
-    private static func plainToFs(_ v: Any) -> [String: Any] {
+    static func plainToFs(_ v: Any) -> [String: Any] {
         switch v {
         case is NSNull: return ["nullValue": NSNull()]
-        case let b as Bool: return fsBool(b)
+        // Not `as Bool` first: a number that is 1, such as the envelope's version, would pass for
+        // true, and the server refuses the message.
         case let n as NSNumber:
             if CFGetTypeID(n) == CFBooleanGetTypeID() { return fsBool(n.boolValue) }
             if floor(n.doubleValue) == n.doubleValue { return fsInt(n.int64Value) }
@@ -1371,7 +1430,7 @@ final class ChatStore {
         }
     }
 
-    private static func fsToPlain(_ v: [String: Any]) -> Any {
+    static func fsToPlain(_ v: [String: Any]) -> Any {
         if let s = v["stringValue"] as? String { return s }
         if let b = v["booleanValue"] as? Bool { return b }
         if let s = v["integerValue"] as? String, let i = Int64(s) { return i }
@@ -1398,34 +1457,9 @@ final class ChatStore {
         return f2.date(from: ts).map { Int64($0.timeIntervalSince1970 * 1000) }
     }
 
-    private static func trackToPlain(_ t: Song) -> [String: Any] {
-        var o: [String: Any] = [
-            "id": t.id,
-            "title": t.title,
-            "artist": t.artist,
-            "durationMs": max(0, t.durationMs),
-            "provider": "YouTube",
-            "isVideo": t.isVideo,
-        ]
-        if let album = t.album { o["album"] = album }
-        if let cover = t.coverUrl, cover.hasPrefix("http") { o["coverUrl"] = cover }
-        return o
-    }
+    private static func trackToPlain(_ t: Song) -> [String: Any] { ChatWire.track(t) }
 
-    private static func trackFromPlain(_ o: [String: Any]) -> Song? {
-        guard let id = o["id"] as? String, let title = o["title"] as? String else { return nil }
-        let raw = (try? JSONSerialization.data(withJSONObject: o)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        return Song(
-            id: id,
-            title: title,
-            artist: o["artist"] as? String ?? "",
-            album: o["album"] as? String,
-            durationMs: (o["durationMs"] as? NSNumber)?.int64Value ?? 0,
-            coverUrl: o["coverUrl"] as? String,
-            isVideo: o["isVideo"] as? Bool ?? false,
-            raw: raw
-        )
-    }
+    private static func trackFromPlain(_ o: [String: Any]) -> Song? { ChatWire.track(from: o) }
 
     private static func trackFromFsMap(_ m: [String: [String: Any]]) -> Song? {
         let plain = m.mapValues(fsToPlain)

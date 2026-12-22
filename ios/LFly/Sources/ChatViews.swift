@@ -21,6 +21,8 @@ struct ChatInboxView: View {
     @State private var myNoteComposerOpen = false
     @State private var viewingNote: ChatNote?
     @State private var infoThread: ChatThread?
+    /// `-friend <uid>` opens a friend's profile at launch.
+    @State private var selectedProfile: String? = UserDefaults.standard.string(forKey: "friend")
 
     init(conversationOpen: Binding<Bool> = .constant(false)) {
         _conversationOpen = conversationOpen
@@ -43,6 +45,7 @@ struct ChatInboxView: View {
                 || t.lastText.localizedCaseInsensitiveContains(q)
                 || t.messages.contains {
                     $0.text.localizedCaseInsensitiveContains(q) || ($0.track?.title.localizedCaseInsensitiveContains(q) ?? false)
+                        || ($0.playlist?.name.localizedCaseInsensitiveContains(q) ?? false)
                 }
         }
     }
@@ -68,18 +71,22 @@ struct ChatInboxView: View {
         .scrollIndicators(.hidden)
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(item: $selectedThreadId) { tid in
-            ChatConversationView(threadId: tid)
-                .onAppear { conversationOpen = true }
-                .onDisappear { conversationOpen = false }
+            ChatConversationView(threadId: tid, conversationOpen: $conversationOpen)
+        }
+        .navigationDestination(item: $selectedProfile) { uid in
+            FriendProfileView(uid: uid, conversationOpen: $conversationOpen)
         }
         .sheet(isPresented: $addFriendOpen) { AddFriendSheet() }
         .sheet(isPresented: $profileOpen) { NavigationStack { ChatProfileView() } }
         .sheet(isPresented: $myNoteComposerOpen) { NoteComposerSheet() }
-        .sheet(item: $infoThread) { ChatInfoSheet(thread: $0) }
+        .sheet(item: $infoThread) { ChatInfoSheet(thread: $0) { selectedProfile = $0 } }
         .sheet(item: $viewingNote) { note in
             NoteViewerSheet(note: note) { threadId in
                 viewingNote = nil
                 selectedThreadId = threadId
+            } onOpenProfile: { uid in
+                viewingNote = nil
+                selectedProfile = uid
             }
         }
         .task {
@@ -344,7 +351,7 @@ struct ChatInboxView: View {
         }
         let body = if !last.text.isEmpty { last.text }
             else if last.imageDataUri != nil { L10n.t("📷 Foto") }
-            else if let name = last.playlistTitle, !name.isEmpty { "🎵 \(name)" }
+            else if let playlist = last.playlist { "🎵 \(playlist.name)" }
             else { last.track.map { "♪ \($0.title)" } ?? thread.lastText }
         let mine = last.fromUid == chat.myProfile.id || last.fromUid == "me"
         return "\(mine ? L10n.tf("Tu: %@", body) : body) · \(chatAgo(last.sentAtMs))"
@@ -352,7 +359,7 @@ struct ChatInboxView: View {
 }
 
 /// "ora", "5 min", "4 h", "2 g", "3 sett".
-private func chatAgo(_ ms: Int64) -> String {
+func chatAgo(_ ms: Int64) -> String {
     let s = Int(max(0, Int64(Date().timeIntervalSince1970 * 1000) - ms) / 1000)
     if s < 60 { return L10n.t("ora") }
     if s < 3600 { return L10n.tf("%d min", s / 60) }
@@ -430,7 +437,13 @@ struct ChatConversationView: View {
     @Environment(PhoneTheme.self) private var theme
 
     let threadId: String
+    /// Told when this page is on screen (the mini player makes room for the composer).
+    var conversationOpen: Binding<Bool> = .constant(false)
     @State private var draft = ""
+    @State private var attachedList: SharedPlaylist?
+    @State private var pickingList = false
+    @State private var opened: OpenedPlaylist?
+    @State private var profileUid: String?
     @State private var replyingTo: ChatMessage?
     @State private var infoOpen = false
     @State private var jamSheetOpen = false
@@ -445,6 +458,12 @@ struct ChatConversationView: View {
 
     private var thread: ChatThread? {
         chat.threads.first { $0.id == threadId }
+    }
+
+    private struct OpenedPlaylist: Identifiable {
+        let id = UUID()
+        let playlist: SharedPlaylist
+        let from: String?
     }
 
     var body: some View {
@@ -542,12 +561,37 @@ struct ChatConversationView: View {
                 }
             }
         }
-        .onAppear { chat.openThread(threadId) }
-        .sheet(isPresented: $infoOpen) {
-            if let thread { ChatInfoSheet(thread: thread) }
+        .onAppear {
+            conversationOpen.wrappedValue = true
+            chat.openThread(threadId)
         }
+        .onDisappear { conversationOpen.wrappedValue = false }
+        .task { openForTests() }
+        .navigationDestination(item: $profileUid) { uid in
+            FriendProfileView(uid: uid, fromConversation: true, conversationOpen: conversationOpen)
+        }
+        .sheet(isPresented: $infoOpen) {
+            if let thread { ChatInfoSheet(thread: thread) { profileUid = $0 } }
+        }
+        .sheet(isPresented: $pickingList) {
+            PlaylistPickerSheet { p in
+                withAnimation(theme.fade(Motion.snappy)) { attachedList = SharedPlaylist(name: p.name, cover: nil, tracks: p.songs) }
+            }
+        }
+        .sheet(item: $opened) { SharedPlaylistSheet(playlist: $0.playlist, from: $0.from) }
         .sheet(isPresented: $jamSheetOpen) {
             JamSheet(threadId: threadId)
+        }
+    }
+
+    /// `-chatOpen profile|playlist|pick|info` opens that at launch, as a tap would.
+    private func openForTests() {
+        switch UserDefaults.standard.string(forKey: "chatOpen") {
+        case "profile": profileUid = thread?.peer.id
+        case "playlist": opened = thread?.messages.last { $0.playlist != nil }.flatMap { m in m.playlist.map { OpenedPlaylist(playlist: $0, from: thread?.peer.name) } }
+        case "pick": pickingList = true
+        case "info": infoOpen = true
+        default: break
         }
     }
 
@@ -625,7 +669,6 @@ struct ChatConversationView: View {
 
     private func messageRow(_ msg: ChatMessage, thread: ChatThread, first: Bool, last: Bool) -> some View {
         let mine = isMine(msg)
-        let hearted = msg.hearts.contains(chat.myProfile.id)
         // Hearts and other reactions together, each with how many.
         var counts: [String: Int] = [:]
         for uid in Set(msg.hearts).union(msg.reactions.keys) { counts[msg.reactions[uid] ?? "❤️", default: 0] += 1 }
@@ -657,11 +700,7 @@ struct ChatConversationView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .lflyHeartBurst(heartBursts[msg.id, default: 0])
                     .contentShape(.rect)
-                    .onTapGesture(count: 2) {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        if !hearted { heartBursts[msg.id, default: 0] += 1 }
-                        chat.toggleHeart(threadId: thread.id, messageId: msg.id)
-                    }
+                    .onTapGesture(count: 2) { heart(msg) }
                     .onTapGesture { withAnimation(theme.fade(Motion.snappy)) { timeShown = timeShown == msg.id ? nil : msg.id } }
                     .contextMenu {
                         Button { withAnimation(theme.fade(Motion.snappy)) { replyingTo = msg } } label: { Label(L10n.t("Rispondi"), systemImage: "arrowshape.turn.up.left") }
@@ -709,6 +748,12 @@ struct ChatConversationView: View {
         .padding(.top, first ? 8 : 2)
     }
 
+    private func heart(_ msg: ChatMessage) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if !msg.hearts.contains(chat.myProfile.id) { heartBursts[msg.id, default: 0] += 1 }
+        chat.toggleHeart(threadId: threadId, messageId: msg.id)
+    }
+
     @ViewBuilder
     private func messageBody(_ msg: ChatMessage, mine: Bool, first: Bool, last: Bool) -> some View {
         VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
@@ -719,22 +764,13 @@ struct ChatConversationView: View {
                     .frame(maxWidth: 230, maxHeight: 300)
                     .clipShape(.rect(cornerRadius: 20))
             }
-            if let name = msg.playlistTitle, !name.isEmpty {
-                HStack(spacing: 10) {
-                    Image(systemName: "music.note.list").font(.system(size: 20)).foregroundStyle(.white)
-                        .frame(width: 46, height: 46)
-                        .background(Color.chatMine, in: .rect(cornerRadius: 10))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(name).font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.ink)
-                        Text(L10n.t("Playlist")).font(.system(size: 12)).foregroundStyle(theme.secondaryInk)
-                    }
-                    .lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .padding(10)
-                .frame(width: 230)
-                .background(theme.ink.opacity(mine ? 0.14 : 0.1), in: .rect(cornerRadius: 20))
-                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(theme.ink.opacity(0.08), lineWidth: 1))
+            if let playlist = msg.playlist {
+                PlaylistBubble(
+                    playlist: playlist, mine: mine,
+                    onOpen: { opened = OpenedPlaylist(playlist: playlist, from: mine ? nil : thread?.peer.name) },
+                    onPlay: { player.play(playlist.tracks) },
+                    onDoubleTap: { heart(msg) }
+                )
             }
             if let track = msg.track { songCard(track, mine: mine) }
             if !msg.text.isEmpty {
@@ -818,11 +854,34 @@ struct ChatConversationView: View {
                 .transition(theme.transition(.lflyEdge(.bottom)))
             }
 
+            if let list = attachedList {
+                HStack(spacing: 10) {
+                    if let cover = list.shownCover { Artwork(url: cover, radius: 8).frame(width: 36, height: 36) }
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("🎵 \(list.name)").font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.ink)
+                        Text(L10n.t("Pronta da inviare")).font(.system(size: 12)).foregroundStyle(theme.secondaryInk)
+                    }
+                    .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button { withAnimation(theme.fade(Motion.snappy)) { attachedList = nil } } label: {
+                        Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.secondaryInk)
+                            .frame(width: 44, height: 36).contentShape(.rect)
+                    }
+                    .buttonStyle(PressScale(scale: Motion.glyphPressScale))
+                    .accessibilityLabel(L10n.t("Annulla"))
+                }
+                .padding(.leading, 12).padding(.vertical, 6)
+                .background(theme.ink.opacity(0.07), in: .rect(cornerRadius: 16))
+                .padding(.horizontal, 12)
+                .transition(theme.transition(.lflyEdge(.bottom)))
+            }
+
             HStack(spacing: 10) {
                 Menu {
+                    Button { pickingList = true } label: { Label(L10n.t("Invia una playlist"), systemImage: "music.note.list") }
                     Button {
                         guard let current = player.current else { return }
-                        chat.sendMessage(threadId: thread.id, text: "", track: current, playlistTitle: nil, replyTo: replyingTo)
+                        chat.sendMessage(threadId: thread.id, text: "", track: current, replyTo: replyingTo)
                         replyingTo = nil
                     } label: { Label(L10n.t("Brano in riproduzione"), systemImage: "music.note") }
                     .disabled(player.current == nil)
@@ -842,7 +901,7 @@ struct ChatConversationView: View {
                     .tint(.chatPink)
                     .padding(.vertical, 8)
 
-                let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let empty = attachedList == nil && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Button { empty ? sendHeart(threadId: thread.id) : send(threadId: thread.id) } label: {
                     if empty {
                         Text("❤️").font(.system(size: 22)).padding(.horizontal, 8)
@@ -865,16 +924,17 @@ struct ChatConversationView: View {
     }
 
     private func sendHeart(threadId: String) {
-        chat.sendMessage(threadId: threadId, text: "❤️", track: nil, playlistTitle: nil, replyTo: replyingTo)
+        chat.sendMessage(threadId: threadId, text: "❤️", replyTo: replyingTo)
         sentCount += 1
         replyingTo = nil
     }
 
     private func send(threadId: String) {
         let clean = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-        chat.sendMessage(threadId: threadId, text: clean, track: nil, playlistTitle: nil, replyTo: replyingTo)
+        guard !clean.isEmpty || attachedList != nil else { return }
+        chat.sendMessage(threadId: threadId, text: clean, playlist: attachedList, replyTo: replyingTo)
         sentCount += 1
+        attachedList = nil
         draft = ""
         replyingTo = nil
     }
@@ -960,6 +1020,7 @@ private struct ChatInfoSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let thread: ChatThread
+    let onOpenProfile: (String) -> Void
 
     var body: some View {
         NavigationStack {
@@ -976,6 +1037,13 @@ private struct ChatInfoSheet: View {
                                 }
                             }
                         }
+                    }
+
+                    Section {
+                        Button {
+                            dismiss()
+                            onOpenProfile(thread.peer.id)
+                        } label: { Label(L10n.t("Profilo"), systemImage: "person.fill") }
                     }
 
                     Section(L10n.t("Codice di sicurezza E2E")) {
@@ -1359,13 +1427,20 @@ private struct NoteViewerSheet: View {
 
     let note: ChatNote
     let onOpenChat: (String) -> Void
+    let onOpenProfile: (String) -> Void
     @State private var reply = ""
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 16) {
-                ChatAvatar(name: note.userName, url: note.avatarUrl, seed: note.userId, size: 78, ring: true)
-                Text(note.userName).font(.title3.bold())
+                Button { onOpenProfile(note.userId) } label: {
+                    VStack(spacing: 16) {
+                        ChatAvatar(name: note.userName, url: note.avatarUrl, seed: note.userId, size: 78, ring: true)
+                        Text(note.userName).font(.title3.bold())
+                    }
+                }
+                .buttonStyle(PressScale())
+                .disabled(note.userId == chat.myProfile.id)
                 Text("\(note.mood) \(note.text)")
                     .font(.title3)
                     .multilineTextAlignment(.center)
@@ -1384,7 +1459,7 @@ private struct NoteViewerSheet: View {
                         let clean = reply.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !clean.isEmpty else { return }
                         if let t = chat.threads.first(where: { $0.peer.id == note.userId }) {
-                            chat.sendMessage(threadId: t.id, text: "Nota: \(note.text)\n\(clean)", track: nil, playlistTitle: nil, replyTo: nil)
+                            chat.sendMessage(threadId: t.id, text: "Nota: \(note.text)\n\(clean)")
                             onOpenChat(t.id)
                         } else {
                             dismiss()
@@ -1501,76 +1576,19 @@ private struct AddFriendSheet: View {
     }
 }
 
-/// Reusable sheet to share a song or playlist straight to a friend in Chat.
-struct SendToChatSheet: View {
-    @Environment(ChatStore.self) private var chat
-    @Environment(PhoneTheme.self) private var theme
-    @Environment(\.dismiss) private var dismiss
-
-    let track: Song?
-    let playlist: LocalPlaylist?
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Group {
-                    if chat.threads.isEmpty {
-                        ContentUnavailableView(
-                            L10n.t("Nessuna conversazione"),
-                            systemImage: "bubble.left.and.bubble.right",
-                            description: Text(L10n.t("Aggiungi un amico con il suo codice LFly e mandagli brani e messaggi."))
-                        )
-                    } else {
-                        ForEach(chat.threads) { t in
-                            Button {
-                                chat.sendMessage(
-                                    threadId: t.id,
-                                    text: "",
-                                    track: track,
-                                    playlistTitle: playlist?.name,
-                                    replyTo: nil
-                                )
-                                dismiss()
-                            } label: {
-                                HStack(spacing: 12) {
-                                    ChatAvatar(name: t.peer.name, url: t.peer.avatarUrl, seed: t.peer.id, size: 42)
-                                    VStack(alignment: .leading) {
-                                        Text(t.peer.name).font(.headline)
-                                        Text("@\(t.peer.username)").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "paperplane.fill").foregroundStyle(theme.accent)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .listRowBackground(theme.glassTint)
-            }
-            .phonePage()
-            .tint(theme.accent)
-            .navigationTitle(L10n.t("Invia in Chat"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.t("Annulla")) { dismiss() } } }
-        }
-        .presentationDetents([.medium])
-    }
-}
-
-private extension Color {
+extension Color {
     static let chatPurple = Color(red: 0xA6 / 255, green: 0x6B / 255, blue: 1)
     static let onlineGreen = Color(red: 0x2E / 255, green: 0xD5 / 255, blue: 0x73 / 255)
     /// This listener's own bubbles.
     static let chatMine = LinearGradient(colors: [chatPurple, chatPink], startPoint: .topLeading, endPoint: .bottomTrailing)
 }
 
-private extension ShapeStyle where Self == Color {
+extension ShapeStyle where Self == Color {
     static var chatPink: Color { .init(red: 1, green: 0x6B / 255, blue: 0x9A / 255) }
 }
 
 /// A photo, or the initial on a colour of its own; with [ring] the gradient of who left a note or is listening.
-private struct ChatAvatar: View {
+struct ChatAvatar: View {
     let name: String
     let url: String?
     /// Decides the colour behind the initial, the same as on the phone.
@@ -1608,7 +1626,7 @@ private struct ChatAvatar: View {
     }
 }
 
-private func decodeDataUri(_ uri: String) -> UIImage? {
+func decodeDataUri(_ uri: String) -> UIImage? {
     if let range = uri.range(of: "base64,"),
        let data = Data(base64Encoded: String(uri[range.upperBound...])) {
         return UIImage(data: data)

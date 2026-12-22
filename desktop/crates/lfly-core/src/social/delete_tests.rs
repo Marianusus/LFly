@@ -296,6 +296,7 @@ impl World {
             id_token: format!("id-{ME}"),
             expires_at_ms: now_ms() + 3_600_000,
             friend_code: "AAAA-2222".into(),
+            profile_seen: true,
             ..Default::default()
         };
         SocialClient::with(Http::at(&self.http, &self.http, &self.http), Some(account), false)
@@ -450,11 +451,24 @@ async fn another_device_of_the_account_leaves_without_writing() {
     assert_eq!(w.log(), log);
 
     // One that was off: its token cannot be refreshed.
-    let mut late = SavedAccount { uid: ME.into(), refresh_token: format!("refresh-{ME}"), friend_code: "AAAA-2222".into(), ..Default::default() };
+    let mut late = SavedAccount { uid: ME.into(), refresh_token: format!("refresh-{ME}"), friend_code: "AAAA-2222".into(), profile_seen: true, ..Default::default() };
     late.expires_at_ms = 0;
     let late = SocialClient::with(Http::at(&w.http, &w.http, &w.http), Some(late), false);
     assert_eq!(late.ensure_profile().await.err().as_deref(), Some(ACCOUNT_GONE));
     assert_eq!(w.log(), log);
+}
+
+#[tokio::test]
+async fn a_new_sign_in_makes_a_new_profile() {
+    let w = World::new(cloud(2));
+    let device = w.device();
+    delete(&device).await.unwrap();
+    assert!(device.publish_presence("app").await.is_err());
+    // The same person comes back, with the same Google account: a new, empty account.
+    device.sign_in_with_google_token("google-me").await.unwrap();
+    assert!(w.left().contains(&"users/google-me".to_string()));
+    device.check_profile().await.unwrap();
+    device.publish_presence("app").await.expect("it publishes again");
 }
 
 #[tokio::test]

@@ -312,6 +312,21 @@ actor ListeningStore {
         return recap
     }
 
+    /// Every song played so far, the most listened first, and the hours of all of them.
+    func mostPlayed() -> (songs: [Song], hours: Int) {
+        var heard: [String: MonthSong] = [:]
+        var total: Int64 = 0
+        for month in months().compactMap({ load($0) }) {
+            total += month.listenedMs
+            for s in month.songs {
+                heard[s.track.id, default: MonthSong(track: s.track, listenedMs: 0, plays: 0)].listenedMs += s.listenedMs
+                heard[s.track.id]?.plays += s.plays
+            }
+        }
+        let songs = heard.values.filter { $0.plays > 0 }.sorted { ($0.listenedMs, $1.track.id) > ($1.listenedMs, $0.track.id) }
+        return (songs.map(\.track), Int(total / 3_600_000))
+    }
+
     /// Adds the part of a session on [song] between [fromMs] and [toMs] of listening.
     func record(_ song: Song, fromMs: Int64, toMs: Int64, at date: Date = .now) {
         let month = YearMonth(date, zone: zone)

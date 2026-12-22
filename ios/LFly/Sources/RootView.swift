@@ -179,7 +179,7 @@ struct RootView: View {
             }
             .badge(chat.totalUnread)
 
-            Tab(value: PhoneTab.search, role: .search) {
+            Tab(l10n.t("Cerca"), systemImage: PhoneTab.search.icon, value: PhoneTab.search, role: .search) {
                 stack { SearchView() }
                     .modifier(GlassTabEntrance(e: glassEntrance(.search)))
             }

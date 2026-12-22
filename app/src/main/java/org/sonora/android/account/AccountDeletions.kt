@@ -161,6 +161,8 @@ object AccountDeletions {
      */
     internal suspend fun forget(context: Context, uid: String) {
         val app = context.applicationContext
+        // If the app closes before the end, the next start finishes it.
+        markBegun(app, uid)
         tidy("sign-out") {
             withContext(Dispatchers.Main.immediate) {
                 LFlyAccount.hold(uid)

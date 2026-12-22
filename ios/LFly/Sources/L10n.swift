@@ -653,6 +653,11 @@ final class L10n {
         "Scatta un momento mentre ascolti: i tuoi amici lo vedranno con il brano che suonava.": "Take a moment while you listen: your friends will see it with the song that was playing.",
         "%d h": "%dh",
         "%d g": "%dd",
+        "Regno Unito": "United Kingdom",
+        "Francia": "France",
+        "Germania": "Germany",
+        "Spagna": "Spain",
+        "Romania": "Romania",
     ]
 
     private nonisolated static let ro: [String: String] = [
@@ -1169,5 +1174,10 @@ final class L10n {
         "Scatta un momento mentre ascolti: i tuoi amici lo vedranno con il brano che suonava.": "Fă un moment în timp ce asculți: prietenii tăi îl vor vedea cu piesa care cânta.",
         "%d h": "%d h",
         "%d g": "%d z",
+        "Regno Unito": "Regatul Unit",
+        "Francia": "Franța",
+        "Germania": "Germania",
+        "Spagna": "Spania",
+        "Romania": "România",
     ]
 }

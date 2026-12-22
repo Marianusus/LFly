@@ -58,7 +58,12 @@ internal class FirebaseAccountBackend(activity: Activity, override val uid: Stri
         db.waitForPendingWrites().within(WRITE_MS)
     }
 
-    override suspend fun wakeUp() = LFlyAccount.hold(null)
+    override suspend fun wakeUp() = withContext(Dispatchers.Main.immediate) {
+        LFlyAccount.hold(null)
+        // Not left to the screens: they may not have seen the account go and come back.
+        LFlyAccount.user.value?.let { ChatHub.backend(app, it) }
+        Unit
+    }
 
     override suspend fun markBegun() = AccountDeletions.markBegun(app, uid)
 

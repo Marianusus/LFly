@@ -120,6 +120,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 import org.sonora.android.R
+import org.sonora.android.api.ArtistCredit
 import org.sonora.android.api.SpotifyPlaylistImporter
 import org.sonora.android.api.Track
 import org.sonora.android.api.YouTubePlaylistImporter
@@ -148,6 +149,9 @@ import org.sonora.android.ui.components.stableTrackKeys
 import org.sonora.android.ui.home.HomeDimens
 import org.sonora.android.ui.home.homeLiquidGlass
 import org.sonora.android.ui.player.v2.rememberArtworkGradient
+import org.sonora.android.ui.stats.LibraryStatsCard
+import org.sonora.android.ui.stats.StatsPage
+import org.sonora.android.ui.stats.rememberLifetimeStats
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 import org.sonora.android.ui.theme.LocalMotionPreferences
 import org.sonora.android.ui.theme.SonoraAmoledBlack
@@ -173,6 +177,7 @@ private enum class LibraryCollection(val titleRes: Int, val subtitleRes: Int) {
 private sealed interface LibrarySubPage {
     data class Tracks(val collection: LibraryCollection) : LibrarySubPage
     data object Artists : LibrarySubPage
+    data object Stats : LibrarySubPage
 }
 
 private enum class LibrarySort(val labelRes: Int) {
@@ -253,6 +258,7 @@ fun LibraryScreen(
     /** The playlist made from a phrase: played from a song, or saved. */
     onPlaySongs: (name: String, songs: List<Track>, index: Int) -> Unit = { _, _, _ -> },
     onSaveSongs: (name: String, songs: List<Track>) -> Unit = { _, _ -> },
+    onOpenArtist: (ArtistCredit) -> Unit = {},
     /** The account button: opens Settings, which are no longer a tab of the bar. */
     onOpenAccount: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -325,6 +331,10 @@ fun LibraryScreen(
         if (trimmedQuery.isEmpty()) emptyList()
         else followedArtists.filter { it.name.contains(trimmedQuery, ignoreCase = true) }
     }
+
+    // Read only by the last items of the list, so a new play never recomposes the whole Library.
+    val lifetimeStats = rememberLifetimeStats()
+    val hasStats by remember { derivedStateOf { lifetimeStats.value != null } }
 
     // Soft ambient top glow extracted from the user's most recent song or playlist cover.
     val ambientArtwork = remember(favorites, history, allShelf) {
@@ -412,6 +422,16 @@ fun LibraryScreen(
                     artists = followedArtists,
                     onBack = { subPage = null },
                     onArtistClick = onFollowedArtistClick,
+                )
+            }
+
+            LibrarySubPage.Stats -> {
+                StatsPage(
+                    lifetime = lifetimeStats,
+                    currentTrackId = currentTrackId,
+                    onBack = { subPage = null },
+                    onPlaySongs = onPlaySongs,
+                    onOpenArtist = onOpenArtist,
                 )
             }
 
@@ -808,6 +828,24 @@ fun LibraryScreen(
                                         }
                                     },
                                     modifier = Modifier.animateItem()
+                                )
+                            }
+                        }
+
+                        // 6. The songs played most, over all the time LFly has counted.
+                        if (!isSearching && hasStats) {
+                            item(key = "lib_stats_title") {
+                                LibrarySectionTitle(
+                                    title = stringResource(R.string.stats_title),
+                                    onClick = { subPage = LibrarySubPage.Stats },
+                                )
+                            }
+                            item(key = "lib_stats") {
+                                LibraryStatsCard(
+                                    lifetime = lifetimeStats,
+                                    currentTrackId = currentTrackId,
+                                    onOpen = { subPage = LibrarySubPage.Stats },
+                                    onPlaySongs = onPlaySongs,
                                 )
                             }
                         }

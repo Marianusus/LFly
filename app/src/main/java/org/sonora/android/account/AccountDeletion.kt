@@ -4,7 +4,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlin.math.abs
 
 /** Where a deletion is. The order is the order of the work. */
 enum class DeletionStep { IDENTITY, SILENCE, DRIVE, MESSAGES, LIVE, PROFILE, SIGN_IN }
@@ -124,18 +127,23 @@ class AccountDeletion(private val backend: AccountBackend, private val settleMs:
                 chats.forEach { endLive(it.id) }
                 enter(DeletionStep.PROFILE)
                 deleteProfile()
-                // Another device of this account may have written once more before it noticed.
+                // Another device of this account may have written once more before it noticed: its
+                // presence, a message, the end of its jam. A deletion that got no answer is looked at
+                // again too, since Firestore hides the document until the server has decided.
                 delay(settleMs)
+                backend.chats().chunked(SWEEP).forEach { some ->
+                    coroutineScope { some.map { async { leaveChat(it, codes); endLive(it.id) } }.awaitAll() }
+                }
                 deleteProfile()
 
                 enter(DeletionStep.SIGN_IN)
                 backend.deleteSignIn()
             }
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: SignInCancelled) {
             return DeletionResult.Cancelled
         } catch (e: Exception) {
+            // A Firebase task can be cancelled by itself: that is a failure, or the wait would never end.
+            if (e is CancellationException) currentCoroutineContext().ensureActive()
             if (silent && !begun) runCatching { backend.wakeUp() }
             return DeletionResult.Failed(step, e, begun)
         }
@@ -155,7 +163,7 @@ class AccountDeletion(private val backend: AccountBackend, private val settleMs:
         // message and that one is theirs. Looked at before the own messages go.
         val newest = backend.newestMessage(chat.id)
         val friends = newest != null && newest.from != uid &&
-            chat.lastAt != null && chat.lastAt - newest.at <= PREVIEW_SLACK_MS
+            chat.lastAt != null && abs(chat.lastAt - newest.at) <= PREVIEW_SLACK_MS
         backend.clearTraces(chat.id, last = chat.lastAt != null && !friends, invite = chat.inviteCode in codes)
         deleteAll({ backend.ownMessages(chat.id, MESSAGE_PAGE) }) { "chats/${chat.id}/messages/$it" }
     }
@@ -220,6 +228,9 @@ class AccountDeletion(private val backend: AccountBackend, private val settleMs:
         /** Small pages: a message or a moment can hold a photo of several hundred KB. */
         const val MESSAGE_PAGE = 25
         const val PAGE = 20
+
+        /** Conversations looked at together the second time, when they are nearly all empty of ours. */
+        private const val SWEEP = 8
 
         private const val PREVIEW_SLACK_MS = 5_000L
 

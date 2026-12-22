@@ -69,15 +69,15 @@ const TABS: [(Section, &str); 8] = [
 
 /// The colours of the shared pieces (apply.ts): cards, fills, the separator.
 #[derive(Clone, Copy)]
-struct Ink {
+pub(crate) struct Ink {
     s_text: Hsla,
-    text2: Hsla,
+    pub(crate) text2: Hsla,
     accent: Hsla,
     on_accent: Hsla,
     card: Hsla,
-    fill: Hsla,
+    pub(crate) fill: Hsla,
     fill2: Hsla,
-    border: Hsla,
+    pub(crate) border: Hsla,
     sep: Hsla,
     surface3: Hsla,
     bg: Hsla,
@@ -85,7 +85,7 @@ struct Ink {
 }
 
 impl Ink {
-    fn of(s: &Scheme) -> Self {
+    pub(crate) fn of(s: &Scheme) -> Self {
         let light = s.light;
         Self {
             s_text: s.text,
@@ -211,7 +211,7 @@ impl SettingsPage {
                 Ok("sound") => Section::Sound,
                 Ok("lyrics") => Section::Lyrics,
                 Ok("devices") => Section::Devices,
-                Ok("account") => Section::Account,
+                Ok("account" | "delete-account") => Section::Account,
                 Ok("storage") => Section::Storage,
                 Ok("about") => Section::About,
                 _ => Section::Appearance,
@@ -320,7 +320,7 @@ fn label(title: &str, caption: Option<String>, i: &Ink) -> Div {
 /// `.lfly-switch`: 38 x 22, the accent when on, an 18 px white knob.
 /// The knob glides across and the track takes the accent on a spring; a switch drawn for the
 /// first time stands still.
-fn switch(id: impl Into<ElementId>, on: bool, disabled: bool, i: &Ink, f: impl Fn(&mut App) + 'static) -> impl IntoElement {
+pub(crate) fn switch(id: impl Into<ElementId>, on: bool, disabled: bool, i: &Ink, f: impl Fn(&mut App) + 'static) -> impl IntoElement {
     let id: ElementId = id.into();
     let (off_bg, on_bg) = (i.fill2, i.accent);
     div()
@@ -1879,10 +1879,15 @@ impl SettingsPage {
     /// The phone's Spotify row: connect, import the library, disconnect.
     fn social_account_group(&mut self, i: &Ink, cx: &mut Context<Self>) -> AnyElement {
         let social = crate::social::SocialModel::entity(cx);
-        let (user, signing_in) = {
+        let (user, signing_in, unfinished) = {
             let s = social.read(cx);
-            (s.user.clone(), s.signing_in)
+            (s.user.clone(), s.signing_in, s.deletion_pending)
         };
+        let legal = row()
+            .child(label(tr("Termini e privacy"), None, i))
+            .child(button("social-terms", tr("Termini"), false, false, i).on_click(|_, _, cx| cx.open_url("https://lfly-c6a50.web.app/termini")))
+            .child(button("social-privacy", tr("Privacy"), false, false, i).on_click(|_, _, cx| cx.open_url("https://lfly-c6a50.web.app/privacy")))
+            .into_any_element();
         let foot = tr("Sincronizza chat 1-a-1, stato \"In ascolto ora\" e Chat Jam tra telefono e computer con il tuo account Google.");
         match user {
             Some(who) => {
@@ -1896,7 +1901,15 @@ impl SettingsPage {
                 } else {
                     format!("{} · {}", who.email, trf("Codice: {0}", &[&code]))
                 };
-                let mut rows = vec![row()
+                let look = self.look.clone();
+                let delete = row()
+                    .child(label(tr("Elimina account"), unfinished.then(|| tr("L'eliminazione è rimasta a metà: continua per finirla.").into()), i))
+                    .child(
+                        button("social-delete", if unfinished { tr("Continua") } else { tr("Elimina…") }, false, false, i)
+                            .on_click(move |_, window, cx| crate::delete_account::open(look.clone(), window, cx)),
+                    )
+                    .into_any_element();
+                let rows = vec![row()
                     .child(
                         div()
                             .size(px(48.))
@@ -1924,8 +1937,7 @@ impl SettingsPage {
                             cx.notify();
                         });
                     }))
-                    .into_any_element()];
-                let _ = &mut rows;
+                    .into_any_element(), legal, delete];
                 group(tr("Account LFly"), Some(foot), i).child(list(rows, i)).into_any_element()
             }
             None => {
@@ -1944,7 +1956,7 @@ impl SettingsPage {
                             .child(button("social-in", tr("Accedi"), true, signing_in || !available, i).on_click(move |_, _, cx| {
                                 social.update(cx, |s, cx| s.sign_in(cx));
                             }))
-                            .into_any_element()],
+                            .into_any_element(), legal],
                         i,
                     ))
                     .into_any_element()

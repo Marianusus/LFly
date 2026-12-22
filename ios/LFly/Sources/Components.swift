@@ -89,25 +89,6 @@ struct SongRow: View {
     }
 }
 
-/// A card on a rail (the phone's 160 pt rail card): cover, title, subtitle.
-struct ItemCard: View {
-    @Environment(PhoneTheme.self) private var theme
-    let item: Item
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Artwork(url: item.coverUrl, radius: item.kind == .artist ? 80 : Phone.cardRadius)
-                .frame(width: 160, height: 160)
-            Text(item.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.ink).lineLimit(1)
-            if let sub = item.subtitle {
-                Text(sub).font(.system(size: 12)).foregroundStyle(theme.secondaryInk).lineLimit(1)
-            }
-        }
-        .frame(width: 160, alignment: .leading)
-        .multilineTextAlignment(.leading)
-    }
-}
-
 func timeText(_ seconds: Double) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0:00" }
     let s = Int(seconds)

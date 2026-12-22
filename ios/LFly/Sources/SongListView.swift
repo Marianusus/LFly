@@ -59,7 +59,7 @@ struct SongListView: View {
         }
         .sheet(isPresented: $sendToChatOpen) {
             if let list {
-                SendToChatSheet(track: list.songs.first, playlist: LocalPlaylist(id: item.id, name: list.title, songs: list.songs))
+                SendToChatSheet(track: list.songs.first, playlist: LocalPlaylist(id: item.id, name: list.title, songs: list.songs), cover: list.coverUrl)
             }
         }
         .task {

@@ -2,10 +2,9 @@ import Foundation
 
 /// The mix with a friend, and what the two have in common.
 ///
-/// Only the choice of the songs, as on the phone. No page uses it yet: the iPhone does not read the
-/// friends' most played songs (users/{uid}/shared/card), has no friend profile, and sends playlists
-/// in chat without their songs. See PARITY.md.
-struct FriendMix {
+/// The phone's data/FriendMix.kt: the same rules, not the same shuffle, so the two apps choose
+/// different songs from the same lists.
+struct FriendMix: Sendable {
     let tracks: [Song]
     let sharedSongs: Int
     let sharedArtists: Int
@@ -87,5 +86,87 @@ struct FriendMix {
     private static func interleave(_ lists: [[Song]]) -> [Song] {
         let longest = lists.map(\.count).max() ?? 0
         return (0..<longest).flatMap { i in lists.compactMap { i < $0.count ? $0[i] : nil } }
+    }
+}
+
+/// SplitMix64: the same seed gives the same order.
+struct SeededRandom: RandomNumberGenerator {
+    var state: UInt64
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
+
+/// Today's mixes with friends. They are made on this iPhone from the songs the friend already
+/// shares on the profile, so nothing new is sent anywhere; the next day they are made again.
+@MainActor
+final class FriendMixes {
+    static let shared = FriendMixes()
+
+    private var today: [String: FriendMix] = [:]
+    /// Not the page's own tasks: a mix left half made goes on, and is there when the page is opened again.
+    private var making: [String: Task<FriendMix, Error>] = [:]
+
+    /// Throws CancellationError when [clear] comes first.
+    func get(
+        friendUid: String,
+        mine: [Song],
+        theirs: [Song],
+        disliked: Set<String>,
+        day: Date = .now,
+        radio: @escaping @Sendable (Song) async -> [Song]
+    ) async throws -> FriendMix {
+        let c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: day)
+        let date = String(format: "%04d-%02d-%02d|", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+        let key = date + friendUid
+        if let ready = today[key] { return ready }
+        if let going = making[key] { return try await going.value }
+        let task = Task {
+            let (mix, whole) = await Self.make(key: key, mine: mine, theirs: theirs, disliked: disliked, radio: radio)
+            try Task.checkCancellation()
+            making[key] = nil
+            // Without a connection the radios are empty: the short mix is not kept for the day.
+            if whole {
+                today = today.filter { $0.key.hasPrefix(date) }
+                today[key] = mix
+            }
+            return mix
+        }
+        making[key] = task
+        return try await task.value
+    }
+
+    /// The account changed: the mixes were someone else's.
+    func clear() {
+        making.values.forEach { $0.cancel() }
+        making = [:]
+        today = [:]
+    }
+
+    private nonisolated static func make(
+        key: String,
+        mine: [Song],
+        theirs: [Song],
+        disliked: Set<String>,
+        radio: @escaping @Sendable (Song) async -> [Song]
+    ) async -> (mix: FriendMix, whole: Bool) {
+        // The same day gives the same order, whenever the mix is opened.
+        let seed = SeededRandom(state: key.utf8.reduce(0xCBF2_9CE4_8422_2325) { ($0 ^ UInt64($1)) &* 0x100_0000_01B3 })
+        var random = seed
+        let seeds = FriendMix.seeds(mine: mine, theirs: theirs, using: &random)
+        let radios = await withTaskGroup(of: (Int, [Song]).self) { group in
+            for (i, song) in seeds.enumerated() { group.addTask { (i, await radio(song)) } }
+            var out = [[Song]](repeating: [], count: seeds.count)
+            for await (i, songs) in group { out[i] = songs }
+            return out
+        }
+        random = seed
+        let mix = FriendMix.build(mine: mine, theirs: theirs, radios: radios, using: &random) { disliked.contains($0.id) }
+        return (mix, radios.contains { !$0.isEmpty })
     }
 }

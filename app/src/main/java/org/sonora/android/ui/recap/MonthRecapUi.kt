@@ -183,7 +183,7 @@ internal fun rememberHomeRecap(): MonthRecap? {
     return recap
 }
 
-private fun number(value: Long, locale: Locale): String = NumberFormat.getIntegerInstance(locale).format(value)
+internal fun number(value: Long, locale: Locale): String = NumberFormat.getIntegerInstance(locale).format(value)
 
 /** A month's page: the time listened, the songs and artists at the top, and the days. */
 @Composable
@@ -320,7 +320,7 @@ private fun MonthPage(recap: MonthRecap, days: Map<Int, Long>, locale: Locale, o
     }
 }
 
-private fun dayName(month: YearMonth, day: Int, locale: Locale): String =
+internal fun dayName(month: YearMonth, day: Int, locale: Locale): String =
     java.time.format.DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(locale, "dMMMM"), locale)
         .format(month.atDay(day.coerceIn(1, month.lengthOfMonth())))
 

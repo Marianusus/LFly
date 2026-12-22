@@ -17,6 +17,7 @@ mod chat_panels;
 mod core;
 mod autopilot;
 mod video;
+mod delete_account;
 mod web_runtime;
 mod stems_model;
 mod deck_model;
@@ -439,7 +440,7 @@ impl Lfly {
             let stop = |cx: &mut App| cx.stop_propagation();
             if key == "escape" {
                 // The WebView2 dialog and the menu first, then Modalità Ambient, then the full player.
-                if crate::web_runtime::close(cx) {
+                if crate::web_runtime::close(cx) || crate::delete_account::close(cx) {
                     stop(cx);
                 } else if esc_menu.read(cx).is_open() {
                     crate::menu::Menu::close(cx);
@@ -606,6 +607,10 @@ impl Lfly {
             if let Some(route) = test_route(&r) {
                 this.nav.update(cx, |n, cx| n.go(route, cx));
             }
+        }
+        // LFLY_SETTINGS=delete-account: that dialog, for screenshots (it deletes nothing by itself).
+        if std::env::var("LFLY_SETTINGS").as_deref() == Ok("delete-account") {
+            crate::delete_account::open(this.look.clone(), window, cx);
         }
         // LFLY_ROUTE_AFTER="<route>@<seconds>": a second page later (the sidebar pill's journey).
         if let Some((r, secs)) = std::env::var("LFLY_ROUTE_AFTER").ok().and_then(|v| v.rsplit_once('@').map(|(r, s)| (r.to_string(), s.parse::<f64>().unwrap_or(3.)))) {
@@ -1805,6 +1810,7 @@ impl Render for Lfly {
             .child(self.menu.clone())
             .children(self.pair_dialog(cx))
             .children(self.update_dialog(cx))
+            .children(crate::delete_account::view(cx))
             .children(crate::web_runtime::dialog(&self.look.read(cx).scheme.clone(), cx));
         // Client-decorated Linux windows need WindowBorder for resize handles and cursors;
         // shadow_size(0) keeps the opaque window flush with zero black margin.

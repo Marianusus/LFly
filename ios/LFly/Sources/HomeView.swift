@@ -671,7 +671,8 @@ struct HomeView: View {
     private func loadCharts() async {
         chartsLoading = true
         defer { chartsLoading = false }
-        charts = try? await model.core.charts(country: l10n.chartCountry)
+        let found = await CountryCharts.load(model.core, country: l10n.chartCountry)
+        if !Task.isCancelled { charts = found }
     }
 }
 

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="delete_account_row">Elimina account</string>
+    <string name="delete_account_unfinished">Eliminazione non completata: tocca per continuare</string>
+    <string name="delete_account_title">Eliminare l\'account LFly?</string>
+    <string name="delete_account_goes_title">Vengono eliminati</string>
+    <string name="delete_account_goes">• Profilo, foto, @username e codice amico\n• Nota, momenti e quello che stai ascoltando\n• I messaggi che hai inviato tu, in tutte le chat\n• Le chiavi di cifratura di tutti i tuoi dispositivi\n• L\'accesso a LFly con Google (Firebase); il tuo account Google resta</string>
+    <string name="delete_account_stays_title">Non vengono eliminati</string>
+    <string name="delete_account_stays">• Libreria, playlist e download su questo dispositivo\n• I messaggi inviati dai tuoi amici, che restano a loro, con le reazioni che ci hai messo\n• Il conteggio anonimo delle installazioni, che non è collegato all\'account</string>
+    <string name="delete_account_final">Non si può annullare. Per prima cosa Google ti chiederà di accedere di nuovo con questo account.</string>
+    <string name="delete_account_drive">Elimina anche il backup di LFly su Google Drive</string>
+    <string name="delete_account_drive_note">Disattiva la sincronizzazione anche sul computer, altrimenti il computer crea di nuovo il file.</string>
+    <string name="delete_account_drive_refused">Google Drive non ha dato l\'accesso: il backup non può essere eliminato da qui.</string>
+    <string name="delete_account_word">ELIMINA</string>
+    <string name="delete_account_type">Scrivi %1$s per confermare</string>
+    <string name="delete_account_confirm">Elimina</string>
+    <string name="delete_account_running">Eliminazione dell\'account</string>
+    <string name="delete_account_step_identity">Conferma l\'accesso con Google…</string>
+    <string name="delete_account_step_silence">Chiudo la chat…</string>
+    <string name="delete_account_step_drive">Elimino il backup su Drive…</string>
+    <string name="delete_account_step_messages">Elimino i tuoi messaggi…</string>
+    <string name="delete_account_step_profile">Elimino il profilo e quello che condividi…</string>
+    <string name="delete_account_step_sign_in">Elimino l\'accesso a LFly…</string>
+    <string name="delete_account_failed_title">Account non eliminato</string>
+    <string name="delete_account_continue">Continua</string>
+    <string name="delete_account_retry">Riprova</string>
+    <string name="delete_account_error_offline">Il server non risponde. Controlla la connessione.</string>
+    <string name="delete_account_error_wrong_account">Hai scelto un altro account Google. Per eliminare questo account devi accedere con lo stesso.</string>
+    <string name="delete_account_error_drive">Google Drive non è raggiungibile, quindi il backup non è stato eliminato e mi sono fermato. Riprova, oppure togli la spunta a Drive.</string>
+    <string name="delete_account_error_old_sign_in">Google chiede un accesso più recente. Riprova e accedi di nuovo.</string>
+    <string name="delete_account_error_refused">Il server ha rifiutato una parte dell\'eliminazione.</string>
+    <string name="delete_account_error_other">Qualcosa è andato storto.</string>
+    <string name="delete_account_partly">Una parte dei dati è già stata eliminata, ma l\'account esiste ancora e la chat resta chiusa. Continua per finire: si riparte da dove si era fermata.</string>
+    <string name="delete_account_untouched">Non è stato eliminato nulla dell\'account.</string>
+    <string name="delete_account_done_title">Account eliminato</string>
+    <string name="delete_account_done_body">Il tuo account LFly e i suoi dati sono stati eliminati. La musica su questo dispositivo è rimasta.</string>
+    <string name="delete_account_gone_elsewhere">Questo account LFly è stato eliminato da un altro dispositivo.</string>
+    <string name="delete_account_deleted_friend">Account eliminato</string>
+    <string name="delete_account_deleted_friend_note">Questo account è stato eliminato: non può più ricevere messaggi.</string>
+    <string name="legal_terms">Termini e condizioni</string>
+    <string name="legal_privacy">Informativa sulla privacy</string>
+</resources>

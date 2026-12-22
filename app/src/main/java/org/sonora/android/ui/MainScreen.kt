@@ -1077,6 +1077,7 @@ fun MainScreen(
                                         viewModel.playQueue(songs, index, activityContext.getString(R.string.main_context_playlist_fmt, name))
                                     },
                                     onSaveSongs = { name, songs -> viewModel.createPlaylistWithTracks(name, songs) },
+                                    onOpenArtist = viewModel::openArtist,
                                     onPlayDownloads = { tracks ->
                                         if (tracks.isNotEmpty()) viewModel.playQueue(tracks, 0, mainContextDownloaded)
                                     },

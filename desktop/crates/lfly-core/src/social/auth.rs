@@ -65,6 +65,8 @@ pub struct SavedAccount {
     pub id_token: String,
     pub expires_at_ms: i64,
     pub friend_code: String,
+    /// The profile on the server has been seen or made: if it is missing later, it was deleted.
+    pub profile_seen: bool,
     /// The deletion of this account started here and has not finished: nothing may be published.
     pub deletion_pending: bool,
 }
@@ -237,6 +239,7 @@ pub async fn exchange_google_id_token(
         id_token,
         expires_at_ms: now_ms() + expires_in_s * 1000,
         friend_code: String::new(),
+        profile_seen: false,
         deletion_pending: false,
     })
 }

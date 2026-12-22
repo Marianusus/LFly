@@ -90,7 +90,6 @@ fun MonthListening.recap(top: Int = 5, zone: ZoneId = ZoneId.systemDefault()): M
                 ?: MonthArtist(name, song.listenedMs, song.track.coverUrl)
         }
     }
-    val firstDay = Instant.ofEpochMilli(since).atZone(zone).toLocalDate()
     return MonthRecap(
         month = yearMonth,
         minutes = listenedMs / 60_000L,
@@ -99,8 +98,14 @@ fun MonthListening.recap(top: Int = 5, zone: ZoneId = ZoneId.systemDefault()): M
         topSongs = ranked.take(top),
         topArtists = artists.values.sortedByDescending { it.listenedMs }.take(top),
         busiestDay = days.filterValues { it > 0L }.maxByOrNull { it.value }?.key,
-        countedFromDay = firstDay.dayOfMonth.takeIf { YearMonth.from(firstDay) == yearMonth && it > 1 },
+        countedFromDay = countedFromDay(zone),
     )
+}
+
+/** The day the first listening of this month was recorded, when that was not its first day. */
+internal fun MonthListening.countedFromDay(zone: ZoneId = ZoneId.systemDefault()): Int? {
+    val firstDay = Instant.ofEpochMilli(since).atZone(zone).toLocalDate()
+    return firstDay.dayOfMonth.takeIf { YearMonth.from(firstDay).toString() == month && it > 1 }
 }
 
 /** [songKey] keeps only Latin letters: a title in another script is told apart by its id. */
