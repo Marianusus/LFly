@@ -70,7 +70,7 @@ impl SleepTimer {
         self.v = Sleep::Off;
         self.seq += 1;
         let m = self.model.read(cx);
-        if m.playing() {
+        if m.wants_play() {
             m.command(protocol::CMD_PAUSE, 0);
         }
         Toasts::say(crate::i18n::tr("Timer di spegnimento: musica in pausa"), cx);

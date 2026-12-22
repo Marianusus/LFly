@@ -1,0 +1,30 @@
+// lfly.exe's icon and version information (compiled by build.rs, which writes lfly_version.h).
+// No manifest here: gpui-pre links one, and a second one is a link error.
+#include "lfly_version.h"
+
+1 ICON "icon.ico"
+
+1 VERSIONINFO
+FILEVERSION LFLY_VERSION_NUMBERS
+PRODUCTVERSION LFLY_VERSION_NUMBERS
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "LFly"
+      VALUE "FileDescription", "LFly"
+      VALUE "FileVersion", LFLY_VERSION
+      VALUE "InternalName", "lfly"
+      VALUE "OriginalFilename", "lfly.exe"
+      VALUE "ProductName", "LFly"
+      VALUE "ProductVersion", LFLY_VERSION
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 0x4B0
+  END
+END

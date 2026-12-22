@@ -12,6 +12,7 @@ struct LFlyApp: App {
             RootView()
                 .environment(model)
                 .environment(model.library)
+                .environment(model.listening)
                 .environment(model.player)
                 .environment(model.account)
                 .environment(model.connect)
@@ -52,6 +53,8 @@ struct LFlyApp: App {
 final class AppModel {
     let core: Core
     let library: Library
+    /// What is listened each month, for "Il tuo mese".
+    let listening: ListeningLog
     let player: Player
     let account: Account
     let connect: ConnectModel
@@ -82,6 +85,15 @@ final class AppModel {
             appLog.info("\(line, privacy: .public)")
         }
 
+        if d.bool(forKey: "testMonth") || ProcessInfo.processInfo.arguments.contains("-testMonth") {
+            Task {
+                let failures = await ListeningSelfTest.run()
+                let line = failures.isEmpty ? "[MONTH] PASS" : "[MONTH] FAIL: \(failures.joined(separator: "; "))"
+                print(line)
+                appLog.info("\(line, privacy: .public)")
+            }
+        }
+
         // The core only fails without a network stack at all; there is nothing to show without it.
         let core = try! Core()
         let l10n = L10n()
@@ -99,6 +111,8 @@ final class AppModel {
         let player = Player(core: core, library: library)
         player.equalizer = equalizer
         player.library = library
+        let listening = ListeningLog(store: ListeningStore(dir: library.folder))
+        listening.follow(player)
 
         let connect = ConnectModel(library: library)
         let chat = ChatStore()
@@ -106,6 +120,7 @@ final class AppModel {
 
         self.core = core
         self.library = library
+        self.listening = listening
         self.player = player
         self.party = PartyManager(player: player)
         self.spotify = SpotifyModel(library: library)

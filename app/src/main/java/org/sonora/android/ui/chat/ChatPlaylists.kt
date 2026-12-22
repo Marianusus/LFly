@@ -1,5 +1,9 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import androidx.compose.animation.AnimatedContent
 import org.sonora.android.ui.theme.LFlyFont
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -27,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.PlayArrow
@@ -161,8 +166,14 @@ internal fun SharedPlaylistSheet(
     onDismiss: () -> Unit,
     onPlay: (Int) -> Unit,
     onSave: () -> Unit,
+    /** Said under the name in place of who sent it. */
+    subtitle: String? = null,
+    /** Sends it in the conversation; null: no such button. */
+    onSend: (() -> Unit)? = null,
 ) {
     var saved by remember(playlist) { mutableStateOf(false) }
+    val savedTx = rememberMotionTransitions()
+    val savedHaptics = rememberLFlyHaptics()
     val context = LocalContext.current
     val savedText = stringResource(R.string.chat_playlist_saved)
     ModalBottomSheet(
@@ -179,7 +190,11 @@ internal fun SharedPlaylistSheet(
                     Text(playlist.name, fontWeight = FontWeight.Bold, fontSize = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     val count = pluralStringResource(R.plurals.chat_playlist_songs, playlist.tracks.size, playlist.tracks.size)
                     Text(
-                        if (from != null) stringResource(R.string.chat_playlist_from, from) + " · " + count else count,
+                        when {
+                            subtitle != null -> "$subtitle · $count"
+                            from != null -> stringResource(R.string.chat_playlist_from, from) + " · " + count
+                            else -> count
+                        },
                         color = Secondary,
                         fontSize = 13.sp
                     )
@@ -198,16 +213,35 @@ internal fun SharedPlaylistSheet(
                 SheetButton(
                     text = if (saved) savedText else stringResource(R.string.chat_playlist_save),
                     icon = {
-                        Icon(if (saved) Icons.Default.Check else Icons.Default.LibraryAdd, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                        // Saved: the add glyph pops into a check.
+                        AnimatedContent(
+                            targetState = saved,
+                            transitionSpec = { savedTx.glyph() },
+                            label = "chatPlaylistSaved"
+                        ) { isSaved ->
+                            Icon(if (isSaved) Icons.Default.Check else Icons.Default.LibraryAdd, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                        }
                     },
                     filled = false,
                     enabled = !saved && playlist.tracks.isNotEmpty(),
                     modifier = Modifier.weight(1f),
                     onClick = {
                         onSave()
+                        savedHaptics.play(Haptic.Confirm)
                         saved = true
                         Toast.makeText(context, savedText, Toast.LENGTH_SHORT).show()
                     }
+                )
+            }
+            if (onSend != null) {
+                Spacer(Modifier.height(10.dp))
+                SheetButton(
+                    text = stringResource(R.string.friend_mix_send),
+                    icon = { Icon(Icons.AutoMirrored.Filled.Send, null, tint = Color.White, modifier = Modifier.size(18.dp)) },
+                    filled = false,
+                    enabled = playlist.tracks.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                    onClick = { onSend(); onDismiss() }
                 )
             }
             Spacer(Modifier.height(10.dp))

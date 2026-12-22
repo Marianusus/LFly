@@ -13,22 +13,23 @@ struct OfflineLyricsView: View {
 
     @State private var filter: Filter = .all
     @State private var isDownloadingMissing = false
+    @Namespace private var chipsNS
 
-    private var savedIds: Set<String> { Set(library.allOfflineLyricsIds()) }
+    /// Reads every saved lyrics file: call it once per body and pass the result down.
+    private func savedIds() -> Set<String> { Set(library.allOfflineLyricsIds()) }
 
-    private var visibleDownloads: [Song] {
+    private func visibleDownloads(_ ids: Set<String>) -> [Song] {
         switch filter {
         case .all: return library.downloads
-        case .withLyrics: return library.downloads.filter { savedIds.contains($0.id) }
-        case .withoutLyrics: return library.downloads.filter { !savedIds.contains($0.id) }
+        case .withLyrics: return library.downloads.filter { ids.contains($0.id) }
+        case .withoutLyrics: return library.downloads.filter { !ids.contains($0.id) }
         }
     }
 
-    private var missingCount: Int {
-        library.downloads.filter { !savedIds.contains($0.id) }.count
-    }
-
     var body: some View {
+        let ids = savedIds()
+        let visible = visibleDownloads(ids)
+        let missingCount = library.downloads.filter { !ids.contains($0.id) }.count
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if library.downloads.isEmpty {
@@ -39,13 +40,15 @@ struct OfflineLyricsView: View {
                     )
                     .padding(.top, 48)
                 } else {
-                    summaryCard
+                    summaryCard(missingCount: missingCount)
                     filterChips
-                    songsList
+                    songsList(visible, savedIds: ids)
                 }
             }
             .padding(.horizontal, Phone.gutter)
             .padding(.vertical, 14)
+            .animation(theme.fade(Motion.smooth), value: visible.map(\.id))
+            .animation(theme.fade(Motion.crossfade), value: ids)
         }
         .scrollIndicators(.hidden)
         .phonePage()
@@ -53,13 +56,14 @@ struct OfflineLyricsView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var summaryCard: some View {
+    private func summaryCard(missingCount: Int) -> some View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(library.downloads.count - missingCount) / \(library.downloads.count)")
                     .font(.system(size: 24, weight: .bold))
                     .monospacedDigit()
                     .foregroundStyle(theme.ink)
+                    .lflyNumeric(library.downloads.count - missingCount)
                 Text(L10n.t("Testi offline"))
                     .font(.system(size: 13))
                     .foregroundStyle(theme.secondaryInk)
@@ -75,11 +79,16 @@ struct OfflineLyricsView: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        if isDownloadingMissing {
-                            ProgressView().controlSize(.small).tint(theme.onAccent)
-                        } else {
-                            Image(systemName: "arrow.down.circle.fill")
+                        ZStack {
+                            if isDownloadingMissing {
+                                ProgressView().controlSize(.small).tint(theme.onAccent)
+                                    .transition(theme.transition(.lflyPop))
+                            } else {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .transition(theme.transition(.lflyPop))
+                            }
                         }
+                        .animation(theme.fade(Motion.snappy), value: isDownloadingMissing)
                         Text(L10n.t("Scarica mancanti"))
                             .font(.system(size: 14, weight: .semibold))
                     }
@@ -88,10 +97,13 @@ struct OfflineLyricsView: View {
                     .frame(height: 38)
                     .background(theme.accent, in: .capsule)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScale())
                 .disabled(isDownloadingMissing)
+                .transition(theme.transition(.lflyPop))
             }
         }
+        .animation(theme.fade(Motion.snappy), value: missingCount > 0)
+        .sensoryFeedback(.success, trigger: missingCount == 0) { _, done in done }
         .padding(16)
         .phoneGlass(radius: 20)
     }
@@ -106,19 +118,19 @@ struct OfflineLyricsView: View {
 
     private func chip(_ target: Filter, title: String) -> some View {
         let on = filter == target
-        return Button { filter = target } label: {
+        return Button { withAnimation(theme.fade(Motion.snappy)) { filter = target } } label: {
             Text(title)
                 .font(.system(size: 13, weight: on ? .semibold : .medium))
                 .foregroundStyle(on ? theme.onAccent : theme.ink)
                 .padding(.horizontal, 14)
                 .frame(height: 34)
-                .background(on ? theme.accent : theme.glassTint, in: .capsule)
-                .overlay(Capsule().strokeBorder(on ? Color.clear : theme.glassBorder, lineWidth: 1))
+                .background { SlidingChipBackground(on: on, id: "offlineFilter", namespace: chipsNS, place: target.rawValue) }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale())
+        .sensoryFeedback(.selection, trigger: on) { _, now in now }
     }
 
-    private var songsList: some View {
+    private func songsList(_ visibleDownloads: [Song], savedIds: Set<String>) -> some View {
         LazyVStack(spacing: 0) {
             ForEach(Array(visibleDownloads.enumerated()), id: \.element.id) { idx, song in
                 let hasLyrics = savedIds.contains(song.id)
@@ -138,7 +150,7 @@ struct OfflineLyricsView: View {
                     Spacer()
                     if hasLyrics {
                         Button(role: .destructive) {
-                            library.deleteOfflineLyrics(for: song.id)
+                            withAnimation(theme.fade(Motion.smooth)) { library.deleteOfflineLyrics(for: song.id) }
                         } label: {
                             Image(systemName: "trash")
                                 .font(.system(size: 15))
@@ -163,6 +175,7 @@ struct OfflineLyricsView: View {
                     }
                 }
                 .padding(.vertical, 8)
+                .transition(theme.transition(.lflyRowRemoval))
                 if idx < visibleDownloads.count - 1 {
                     Divider().overlay(theme.glassBorder).padding(.leading, 56)
                 }

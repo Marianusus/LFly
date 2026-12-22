@@ -3,12 +3,12 @@ package org.sonora.android.api
 import android.util.Log
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import java.io.IOException
 import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import org.sonora.android.api.PipedInvidiousClient.InvidiousSearchResultDto
 import org.sonora.android.api.PipedInvidiousClient.InvidiousVideoDto
@@ -21,7 +21,8 @@ import org.sonora.android.api.PipedInvidiousClient.InvidiousFormatDto
  */
 open class InvidiousStreamResolver(
     instances: List<String> = DEFAULT_INSTANCES,
-    private val healthCallback: ((endpointUrl: String, success: Boolean, latencyMs: Long, error: String?) -> Unit)? = null
+    private val healthCallback: ((endpointUrl: String, success: Boolean, latencyMs: Long, error: String?) -> Unit)? = null,
+    clock: () -> Long = System::currentTimeMillis
 ) {
 
     companion object {
@@ -45,7 +46,7 @@ open class InvidiousStreamResolver(
 
     var streamVerifier: ((String) -> Boolean)? = null
 
-    private val degradedInstances = ConcurrentHashMap<String, Long>()
+    private val pauses = Pauses<String>(DEGRADATION_COOLDOWN_MS, clock)
     private val client = HttpClientProvider.fastClient
     private val gson: Gson = HttpClientProvider.gson
 
@@ -60,12 +61,15 @@ open class InvidiousStreamResolver(
         }
     }
 
+    /** Another network: every instance may be asked again. */
+    internal fun clearPauses() = pauses.clear()
+
     /**
      * Marks an instance as degraded after a timeout or failure.
      */
     fun markInstanceDegraded(instanceUrl: String, reason: String? = null) {
         val normalized = normalizeUrl(instanceUrl)
-        degradedInstances[normalized] = System.currentTimeMillis() + DEGRADATION_COOLDOWN_MS
+        pauses.start(normalized, DEGRADATION_COOLDOWN_MS)
         Log.w(TAG, "Blackout detected: Invidious instance marked degraded for 5m: $normalized (reason=$reason)")
     }
 
@@ -81,6 +85,7 @@ open class InvidiousStreamResolver(
         val query = "$title $artist".trim()
         val prioritized = getPrioritizedInstances()
         val errors = mutableListOf<String>()
+        var answered = false
 
         for (instance in prioritized) {
             val start = System.currentTimeMillis()
@@ -88,10 +93,13 @@ open class InvidiousStreamResolver(
             val latency = System.currentTimeMillis() - start
 
             if (result.isSuccess) {
-                degradedInstances.remove(normalizeUrl(instance))
+                pauses.end(normalizeUrl(instance))
                 healthCallback?.invoke(instance, true, latency, null)
                 Log.i(TAG, "✓ Invidious stream resolved from $instance in ${latency}ms for '$query'")
                 return@withContext result
+            } else if (result.exceptionOrNull() is NoMatchException) {
+                answered = true
+                errors.add("$instance: ${result.exceptionOrNull()?.message}")
             } else {
                 val err = result.exceptionOrNull()?.message
                 markInstanceDegraded(instance, err)
@@ -101,7 +109,8 @@ open class InvidiousStreamResolver(
             }
         }
 
-        Result.failure(IOException("All Invidious instances failed for '$query': ${errors.joinToString("; ")}"))
+        val message = "All Invidious instances failed for '$query': ${errors.joinToString("; ")}"
+        Result.failure(if (answered) NoMatchException(message) else IOException(message))
     }
 
     /**
@@ -120,7 +129,7 @@ open class InvidiousStreamResolver(
             val latency = System.currentTimeMillis() - start
 
             if (result.isSuccess) {
-                degradedInstances.remove(normalizeUrl(instance))
+                pauses.end(normalizeUrl(instance))
                 healthCallback?.invoke(instance, true, latency, null)
                 return@withContext result
             } else {
@@ -159,7 +168,7 @@ open class InvidiousStreamResolver(
                     val body = response.body?.string().orEmpty()
                     val results = gson.fromJson(body, Array<InvidiousItemDto>::class.java)?.toList().orEmpty()
                     if (results.isEmpty()) {
-                        return@withTimeoutOrNull Result.failure(IOException("0 search results returned from $clean"))
+                        return@withTimeoutOrNull Result.failure(NoMatchException("0 search results returned from $clean"))
                     }
 
                     // Score candidates to guarantee correct track and discard covers/interviews
@@ -171,7 +180,7 @@ open class InvidiousStreamResolver(
                         .sortedByDescending { it.second }
 
                     val bestMatch = scoredCandidates.firstOrNull { it.second >= 40 }?.first
-                        ?: return@withTimeoutOrNull Result.failure(IOException("No accurate candidate matched on $clean for '$title - $artist'"))
+                        ?: return@withTimeoutOrNull Result.failure(NoMatchException("No accurate candidate matched on $clean for '$title - $artist'"))
 
                     val videoId = bestMatch.videoId
                         ?: return@withTimeoutOrNull Result.failure(IOException("Video ID missing in best candidate"))
@@ -311,11 +320,11 @@ open class InvidiousStreamResolver(
         val proxyUrl = "$cleanInstance/latest_version?id=$videoId&itag=$itagToUse"
 
         // Verify that the proxy stream is accessible and does NOT return 403 or HTML captcha
-        if (!isStreamPlayable(proxyUrl)) {
+        if (!probe(proxyUrl)) {
             // Fallback attempt: itag 18 (standard MP4)
             if (itagToUse != "18") {
                 val fallback18 = "$cleanInstance/latest_version?id=$videoId&itag=18"
-                if (isStreamPlayable(fallback18)) {
+                if (probe(fallback18)) {
                     return Result.success(
                         StreamSource(
                             url = fallback18,
@@ -348,6 +357,9 @@ open class InvidiousStreamResolver(
             )
         )
     }
+
+    /** [isStreamPlayable] blocks its thread: a search that is no longer wanted interrupts it. */
+    private suspend fun probe(url: String): Boolean = runInterruptible(Dispatchers.IO) { isStreamPlayable(url) }
 
     /**
      * Probes stream URL to verify it returns a playable audio stream without HTTP 403 or HTML challenges.
@@ -397,12 +409,7 @@ open class InvidiousStreamResolver(
     }
 
     private fun getPrioritizedInstances(): List<String> {
-        val now = System.currentTimeMillis()
-        val current = instanceList.toList().ifEmpty { DEFAULT_INSTANCES }
-        return current.sortedBy { inst ->
-            val degradedUntil = degradedInstances[normalizeUrl(inst)] ?: 0L
-            if (degradedUntil > now) 1 else 0
-        }
+        return pauses.available(instanceList.toList().ifEmpty { DEFAULT_INSTANCES }.map { normalizeUrl(it) })
     }
 
     /**
@@ -424,6 +431,8 @@ open class InvidiousStreamResolver(
                     val body = response.body?.string().orEmpty()
                     val items = gson.fromJson(body, Array<InvidiousItemDto>::class.java)?.toList().orEmpty()
                     items.filter { !it.videoId.isNullOrBlank() && !it.title.isNullOrBlank() }
+                        // The results list is keyed by id: the same video twice would crash it.
+                        .distinctBy { it.videoId }
                         .take(limit)
                         .map { item ->
                             val bestCover = item.videoThumbnails?.lastOrNull()?.url

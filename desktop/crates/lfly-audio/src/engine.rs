@@ -94,6 +94,8 @@ pub(crate) struct Shared {
     pub events: broadcast::Sender<PlayerEvent>,
     pub loaded: AtomicBool,
     pub ended: AtomicBool,
+    /// The last try to open an output found none: nothing is heard until one opens.
+    pub no_output: AtomicBool,
     pub shutdown: AtomicBool,
 }
 
@@ -106,6 +108,7 @@ impl Shared {
             events,
             loaded: AtomicBool::new(false),
             ended: AtomicBool::new(false),
+            no_output: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
         }
     }
@@ -138,6 +141,8 @@ pub(crate) fn spawn(
         out: None,
         device: None,
         last_output_try: None,
+        missing_since: None,
+        waiting: None,
         written: 0,
         pending: Vec::new(),
         pend_pos: 0,
@@ -240,6 +245,11 @@ struct Engine {
     out: Option<Output>,
     device: Option<String>,
     last_output_try: Option<Instant>,
+    /// Since when no output could be opened.
+    missing_since: Option<Instant>,
+    /// A song (and where it starts) asked for while no output could be opened, or whose opening
+    /// was interrupted: check_output() loads it.
+    waiting: Option<(Source, u64)>,
     /// Frames pushed into the ring so far (same counter space as `OutShared::consumed`).
     written: u64,
     /// Resampled stereo samples waiting for room in the ring.
@@ -332,7 +342,7 @@ impl Engine {
     fn handle(&mut self, cmd: Cmd) -> bool {
         self.promote();
         match cmd {
-            Cmd::Load { source, start_ms, autoplay } => self.load(source, start_ms, autoplay),
+            Cmd::Load { source, start_ms, autoplay } => self.load(source, start_ms, Some(autoplay)),
             Cmd::Seek(ms) => self.seek(ms),
             Cmd::Stop => self.stop(),
             Cmd::Preload(Some(source)) => self.preload(source),
@@ -372,26 +382,28 @@ impl Engine {
         true
     }
 
-    fn ensure_output(&mut self) -> bool {
-        self.open_output(true)
-    }
-
-    fn open_output(&mut self, report: bool) -> bool {
+    /// Opens the output if there is none. A failure is told once, when it lasts: while the system
+    /// moves from one device to another there is none for a moment. With [tell], always and at once.
+    fn open_output(&mut self, tell: bool) -> bool {
         if self.out.is_some() {
             return true;
         }
         match output::open(self.device.as_deref(), self.sh.out.clone()) {
             Ok(out) => {
                 self.written = self.sh.out.consumed.load(Ordering::Acquire);
+                self.missing_since = None;
+                self.sh.no_output.store(false, Ordering::SeqCst);
                 self.sh.emit(PlayerEvent::DeviceChanged { id: out.device_id.clone(), name: out.device_name.clone() });
                 self.out = Some(out);
                 self.match_stretch_rate();
                 true
             }
             Err(e) => {
-                log::warn!("audio output: {e}");
-                if report {
-                    self.sh.emit(PlayerEvent::Error { message: e });
+                let lasts = self.missing_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(500);
+                if tell || (lasts && !self.sh.no_output.load(Ordering::SeqCst)) {
+                    self.sh.no_output.store(true, Ordering::SeqCst);
+                    log::warn!("audio output: {e}");
+                    self.sh.emit(PlayerEvent::NoOutput { message: e });
                 }
                 false
             }
@@ -419,7 +431,8 @@ impl Engine {
                 o.flush_ack.store(req, Ordering::Release);
                 self.out = None;
                 o.failed.store(false, Ordering::SeqCst);
-                self.ensure_output();
+                // Still none: check_output() keeps trying for a song under way.
+                self.open_output(false);
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -427,16 +440,22 @@ impl Engine {
         self.written = o.consumed.load(Ordering::Acquire);
     }
 
-    fn load(&mut self, source: Source, start_ms: u64, autoplay: bool) {
+    /// [autoplay] None: a song that waited for a device plays or not as the listener left it.
+    fn load(&mut self, source: Source, start_ms: u64, autoplay: Option<bool>) {
         self.plan = None;
+        self.waiting = None;
         self.flush();
         self.cur = None;
         self.sh.timeline().reset();
         self.sh.ended.store(false, Ordering::SeqCst);
         self.sh.loaded.store(false, Ordering::SeqCst);
         self.sh.emit(PlayerEvent::Loading);
-        self.sh.out.playing.store(autoplay, Ordering::SeqCst);
-        if !self.ensure_output() {
+        if let Some(on) = autoplay {
+            self.sh.out.playing.store(on, Ordering::SeqCst);
+        }
+        if !self.open_output(true) {
+            self.last_output_try = Some(Instant::now());
+            self.waiting = Some((source, start_ms));
             return;
         }
         let out_rate = self.out.as_ref().map(|o| o.rate).unwrap_or(48_000);
@@ -450,7 +469,7 @@ impl Engine {
             // Started in a mix, or preloaded from an Automix entry: back to the top.
             if (t.started || t.base_ms != 0) && start_ms == 0 {
                 if let Err(e) = t.seek(0) {
-                    return self.fail_load(e);
+                    return self.fail_load(e, source, start_ms);
                 }
             }
             t.started = false;
@@ -465,14 +484,14 @@ impl Engine {
             let ctl = ReaderCtl::following(self.sh.cmd_gen.clone());
             match TrackDecoder::open(&source, &self.cache, ctl) {
                 Ok(dec) => Track::new(dec, out_rate),
-                Err(e) => return self.fail_load(e),
+                Err(e) => return self.fail_load(e, source, start_ms),
             }
         };
         let mut at = 0;
         if start_ms > 0 {
             match track.seek(start_ms) {
                 Ok(ms) => at = ms,
-                Err(e) => return self.fail_load(e),
+                Err(e) => return self.fail_load(e, source, start_ms),
             }
         }
         if self.queued_preload.as_ref() == Some(&source) {
@@ -496,12 +515,16 @@ impl Engine {
             self.sh.emit(PlayerEvent::Duration { ms: d });
         }
         self.sh.emit(PlayerEvent::Position { ms: at });
-        self.sh.emit(if autoplay { PlayerEvent::Playing } else { PlayerEvent::Paused });
+        // What it is now: a pause pressed while the song was opening counts.
+        let playing = self.sh.out.playing.load(Ordering::SeqCst);
+        self.sh.emit(if playing { PlayerEvent::Playing } else { PlayerEvent::Paused });
     }
 
-    fn fail_load(&mut self, e: DecodeError) {
+    fn fail_load(&mut self, e: DecodeError, source: Source, start_ms: u64) {
         match e {
-            DecodeError::Aborted => {}
+            // A command came while it was opening: a seek or a new device still wants this song
+            // (another song, or a stop, clears it).
+            DecodeError::Aborted => self.waiting = Some((source, start_ms)),
             DecodeError::Failed(message) => {
                 self.sh.out.playing.store(false, Ordering::SeqCst);
                 self.sh.emit(PlayerEvent::Error { message });
@@ -510,6 +533,9 @@ impl Engine {
     }
 
     fn seek(&mut self, ms: u64) {
+        if let Some((_, start_ms)) = self.waiting.as_mut() {
+            *start_ms = ms;
+        }
         if self.cur.is_none() {
             return;
         }
@@ -577,6 +603,7 @@ impl Engine {
 
     fn stop(&mut self) {
         self.plan = None;
+        self.waiting = None;
         self.flush();
         self.cur = None;
         if self.next.as_ref().is_some_and(|n| n.started) {
@@ -585,6 +612,9 @@ impl Engine {
         self.sh.timeline().reset();
         self.sh.loaded.store(false, Ordering::SeqCst);
         self.sh.ended.store(false, Ordering::SeqCst);
+        // Nothing looks for a device now: the next load finds out.
+        self.missing_since = None;
+        self.sh.no_output.store(false, Ordering::SeqCst);
         if self.sh.out.playing.swap(false, Ordering::SeqCst) {
             self.sh.emit(PlayerEvent::Paused);
         }
@@ -667,10 +697,15 @@ impl Engine {
         if self.out.is_some() && self.sh.out.failed.load(Ordering::SeqCst) {
             log::warn!("output device failed, reopening");
             self.reopen_output();
-        } else if self.out.is_none() && self.cur.is_some() {
+        } else if self.out.is_none() && (self.cur.is_some() || self.waiting.is_some()) {
             let due = self.last_output_try.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
             if due {
                 self.reopen_output();
+            }
+        }
+        if self.out.is_some() {
+            if let Some((source, start_ms)) = self.waiting.take() {
+                self.load(source, start_ms, None);
             }
         }
     }
@@ -686,7 +721,7 @@ impl Engine {
         // Nothing from the old ring will play: acknowledge any flush and drop it.
         let req = self.sh.out.flush_req.load(Ordering::Acquire);
         self.sh.out.flush_ack.store(req, Ordering::Release);
-        if self.cur.is_none() && self.next.is_none() {
+        if self.cur.is_none() && self.next.is_none() && self.waiting.is_none() {
             // Opened lazily at the next load.
             return;
         }

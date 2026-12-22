@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phrase_playlist_title">Playlist dintr-o frază</string>
+    <string name="phrase_playlist_body">Scrie ce vrei să asculți: o stare, un gen, un artist, un deceniu.</string>
+    <string name="phrase_playlist_hint">Melodii triste pentru condus noaptea</string>
+    <string name="phrase_playlist_example_1">Manele de petrecere</string>
+    <string name="phrase_playlist_example_2">Rock din anii 80 pentru sală</string>
+    <string name="phrase_playlist_example_3">Pian liniștit pentru învățat</string>
+    <string name="phrase_playlist_example_4">Ceva ca Daft Punk</string>
+    <string name="phrase_playlist_create">Creează</string>
+    <string name="phrase_playlist_working">Caut melodiile…</string>
+    <string name="phrase_playlist_cancel">Anulează</string>
+    <string name="phrase_playlist_none">Nu am găsit melodii pentru această frază. Încearcă un gen, o stare, un artist sau un deceniu.</string>
+    <string name="phrase_playlist_failed">Căutarea nu răspunde. Verifică conexiunea și încearcă din nou.</string>
+</resources>

@@ -28,6 +28,10 @@ pub struct PlayerBar {
     last_volume: i64,
     seek_bounds: SliderBounds,
     volume_bounds: SliderBounds,
+    /// The cover and the title before the track changed, for their crossfade.
+    art_swap: crate::motion::Swap<std::sync::Arc<Image>>,
+    /// When play ⇄ pause last swapped, for the glyph growing in.
+    pp: Option<(bool, std::time::Instant)>,
     /// The bar's width, set by the window before it draws (PlayerBar.svelte's container queries).
     pub width: f32,
     _subs: Vec<Subscription>,
@@ -66,6 +70,8 @@ impl PlayerBar {
             last_volume: 60,
             seek_bounds: SliderBounds::default(),
             volume_bounds: SliderBounds::default(),
+            art_swap: Default::default(),
+            pp: None,
             width: 1180.,
             _subs: subs,
         }
@@ -76,6 +82,14 @@ impl PlayerBar {
 pub fn clock(ms: u64) -> SharedString {
     let s = ms / 1000;
     format!("{}:{:02}", s / 60, s % 60).into()
+}
+
+/// How a control's glyph moves: it dips while pressed (the view that draws it is redrawn on
+/// press and release), or, for the like, it pops when it turns on.
+#[derive(Clone, Copy)]
+enum Fx {
+    Press(EntityId),
+    Like { key: u64, liked: bool },
 }
 
 /// A round control (`.ctl`): 34 px, text-2 (or [base]), the text colour and a 9% wash under the
@@ -90,12 +104,25 @@ fn ctl(
     disabled: bool,
     base: Option<Hsla>,
     c: &Colors,
+    fx: Fx,
 ) -> Stateful<Div> {
     let fg = if on { c.accent } else { base.unwrap_or(c.text2) };
     let hover = if on { c.accent } else { c.text };
     let group: SharedString = format!("ctl-{id}").into();
-    div()
-        .id(id)
+    let key = format!("bar-{id}");
+    let dot_since = crate::motion::changed_since(crate::motion::key_of(&format!("ctl-dot-{id}")), on as u64, crate::motion::MICRO_MS);
+    // An id, so its hover colour fades with the wash.
+    let glyph = icon(name, icon_size, fg).id("ctl-glyph").when(!disabled, |i| i.group_hover(group.clone(), |s| s.text_color(hover)));
+    let glyph = match fx {
+        Fx::Press(_) => crate::motion::press_icon(glyph, &key, 1.).into_any_element(),
+        Fx::Like { key, liked } => crate::motion::heart(glyph, key, liked),
+    };
+    let el = div().id(id);
+    let el = match fx {
+        Fx::Press(view) if !disabled => crate::motion::pressable(el, key, view),
+        _ => el,
+    };
+    el
         .group(group.clone())
         .relative()
         .size(px(size))
@@ -106,11 +133,15 @@ fn ctl(
         .rounded_full()
         .when(disabled, |s| s.opacity(0.35))
         .when(!disabled, |s| s.cursor_pointer().hover(|s| s.bg(c.text.opacity(0.09))).active(|s| s.bg(c.text.opacity(0.16))))
-        .child(
-            icon(name, icon_size, fg).when(!disabled, |i| i.group_hover(group.clone(), |s| s.text_color(hover))),
-        )
-        .when(on, |s| {
-            s.child(div().absolute().bottom(px(3.)).left(relative(0.5)).ml(px(-2.)).size(px(4.)).rounded_full().bg(fg))
+        .child(glyph)
+        // The dot fades in when it turns on, not when the bar is first drawn with it on.
+        .when_some(on.then_some(dot_since), |s, since| {
+            s.child(crate::motion::fade_since(
+                div().absolute().bottom(px(3.)).left(relative(0.5)).ml(px(-2.)).size(px(4.)).rounded_full().bg(fg),
+                ("ctl-dot", crate::motion::key_of(id)),
+                since,
+                crate::motion::MICRO_MS,
+            ))
         })
 }
 
@@ -124,7 +155,7 @@ struct Colors {
 }
 
 impl Render for PlayerBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // LFLY_GLASS_HIDE: no player at all (the backdrop for the glass comparison).
         if std::env::var_os("LFLY_GLASS_HIDE").is_some() {
             return div().into_any_element();
@@ -142,6 +173,7 @@ impl Render for PlayerBar {
         let track = m.current().cloned();
         let has = track.is_some();
         let playing = m.playing();
+        let waiting = m.waiting();
         let duration_ms = m.duration_ms();
         let position_ms = self.scrubbing.unwrap_or(m.position_ms).min(duration_ms.max(m.position_ms));
         let (shuffle, repeat, volume) = m
@@ -153,6 +185,30 @@ impl Render for PlayerBar {
             .as_ref()
             .and_then(|t| t.cover_url.clone())
             .and_then(|u| self.covers.update(cx, |cv, cx| cv.get(&u, cx)));
+        let vid = cx.entity_id();
+        let reduce = crate::motion::reduce(cx);
+        // A new track: its cover fades in over the one before, its title and artist rise in.
+        let track_key = track.as_ref().map_or(0, |t| crate::motion::key_of(&t.id));
+        let swap = self.art_swap.track(track_key, cover.clone(), crate::motion::CROSSFADE_MS);
+        // Play ⇄ pause: the new glyph grows in.
+        let pp_since = match self.pp {
+            Some((was, at)) if was == playing => Some(at),
+            Some(_) => {
+                let now = std::time::Instant::now();
+                self.pp = Some((playing, now));
+                Some(now)
+            }
+            None => {
+                self.pp = Some((playing, std::time::Instant::now() - crate::motion::ms(10_000)));
+                None
+            }
+        };
+        let (pp_scale, pp_moving) = crate::motion::swap_scale(pp_since, reduce);
+        if (swap.is_some() || pp_moving) && crate::presented(window) {
+            window.request_animation_frame();
+        }
+        let swap_t = swap.as_ref().map_or(1., |(p, _)| crate::motion::enter(*p));
+        let prev_art = swap.and_then(|(_, prev)| prev);
 
         let model = self.model.clone();
         let cmd = move |action: &'static str, value: i64| {
@@ -214,7 +270,12 @@ impl Render for PlayerBar {
                         spread_radius: px(0.),
                         inset: false,
                     }])
-                    .children(cover.map(|i| crate::covers::fade(i.id(), img(i).size_full().object_fit(ObjectFit::Cover).rounded(px(14.))))),
+                    .relative()
+                    // The cover before, under the new one while it fades in.
+                    .children(prev_art.map(|i| div().absolute().inset_0().child(img(i).size_full().object_fit(ObjectFit::Cover).rounded(px(14.)))))
+                    .children(cover.map(|i| {
+                        div().size_full().opacity(swap_t).child(crate::covers::fade(i.id(), img(i).size_full().object_fit(ObjectFit::Cover).rounded(px(14.))))
+                    })),
             )
             .child(
                 div()
@@ -222,6 +283,9 @@ impl Render for PlayerBar {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .relative()
+                    .opacity(swap_t)
+                    .when(!reduce, |d| d.top(px(crate::motion::ENTER_RISE * 0.5 * (1. - swap_t))))
                     .child(
                         div()
                             .id("bar-title")
@@ -238,9 +302,14 @@ impl Render for PlayerBar {
                         div()
                             .text_size(px(12.5))
                             .line_height(px(16.9))
-                            .text_color(if has { c.text2 } else { c.text3 })
+                            .text_color(if waiting { c.accent } else if has { c.text2 } else { c.text3 })
                             .truncate()
-                            .child(track.as_ref().map_or(SharedString::from(crate::i18n::tr("Scegli un brano per iniziare")), |t| t.artist.clone().into())),
+                            .child(match &track {
+                                // Why the song asked for is not playing, for as long as it lasts.
+                                _ if waiting => crate::i18n::tr("In attesa di un dispositivo audio").to_string().into(),
+                                Some(t) => SharedString::from(t.artist.clone()),
+                                None => crate::i18n::tr("Scegli un brano per iniziare").to_string().into(),
+                            }),
                     ),
             )
             .when(has && !narrow, |s| {
@@ -253,18 +322,18 @@ impl Render for PlayerBar {
                         .child({
                             let liked = track.as_ref().is_some_and(|t| self.library.read(cx).is_favorite(&t.id));
                             let like = track.clone().map(|t| crate::menu::like_action(self.library.clone(), self.model.read(cx).core.clone(), t));
-                            ctl("like", if liked { "heart-fill" } else { "heart" }, 16., 30., false, false, liked.then_some(c.accent), &c)
+                            let key = track.as_ref().map_or(0, |t| crate::motion::key_of(&t.id));
+                            ctl("like", if liked { "heart-fill" } else { "heart" }, 16., 30., false, false, liked.then_some(c.accent), &c, Fx::Like { key, liked })
                                 .when_some(like, |d, like| d.on_click(move |_, _, cx| like(cx)))
                         })
                         .when(!medium, |s| {
                             let t = track.clone();
-                            s.child(ctl("more", "more", 18., 30., false, false, None, &c).when_some(t, |d, t| {
+                            s.child(ctl("more", "more", 18., 30., false, false, None, &c, Fx::Press(vid)).when_some(t, |d, t| {
                                 d.on_click(move |e, _, cx| crate::menu::Menu::open_track(e.position(), t.clone(), None, cx))
                             }))
                         })
                         .child(
-                            div()
-                                .id("open")
+                            crate::motion::pressable(div().id("open"), "bar-open", vid)
                                 .size(px(30.))
                                 .ml(px(2.))
                                 .flex()
@@ -276,7 +345,7 @@ impl Render for PlayerBar {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(c.text.opacity(0.18))).active(|s| s.bg(c.text.opacity(0.30)))
                                 .on_click(open3)
-                                .child(icon("chevron-up", 16., c.text)),
+                                .child(crate::motion::press_icon(icon("chevron-up", 16., c.text), "bar-open", 1.)),
                         ),
                 )
             });
@@ -301,15 +370,14 @@ impl Render for PlayerBar {
                     .items_center()
                     .gap(px(8.))
                     .when(!medium, |s| {
-                        s.child(ctl("shuffle", "shuffle", 16., 34., shuffle, !has, None, &c).on_click(cmd(protocol::CMD_SHUFFLE, if shuffle { 0 } else { 1 })))
+                        s.child(ctl("shuffle", "shuffle", 16., 34., shuffle, !has, None, &c, Fx::Press(vid)).on_click(cmd(protocol::CMD_SHUFFLE, if shuffle { 0 } else { 1 })))
                     })
                     .child(
-                        ctl("previous", "previous", 19., 38., false, !has, Some(c.text), &c)
+                        ctl("previous", "previous", 19., 38., false, !has, Some(c.text), &c, Fx::Press(vid))
                             .on_click(cmd(protocol::CMD_PREVIOUS, 0)),
                     )
                     .child(
-                        div()
-                            .id("play")
+                        (if has { crate::motion::pressable(div().id("play"), "bar-play", vid) } else { div().id("play") })
                             .size(px(40.))
                             .mx(px(4.))
                             .flex()
@@ -327,12 +395,12 @@ impl Render for PlayerBar {
                             }])
                             .when(!has, |s| s.opacity(0.4))
                             .when(has, |s| s.cursor_pointer().active(|s| s.opacity(0.85)).on_click(cmd(protocol::CMD_TOGGLE, 0)))
-                            .child(icon(if playing { "pause" } else { "play" }, 18., c.bg)),
+                            .child(crate::motion::press_icon(icon(if playing { "pause" } else { "play" }, 18., c.bg), "bar-play", pp_scale)),
                     )
-                    .child(ctl("next", "next", 19., 38., false, !has, Some(c.text), &c).on_click(cmd(protocol::CMD_NEXT, 0)))
+                    .child(ctl("next", "next", 19., 38., false, !has, Some(c.text), &c, Fx::Press(vid)).on_click(cmd(protocol::CMD_NEXT, 0)))
                     .when(!medium, |s| {
                         s.child(
-                            ctl("repeat", "repeat", 16., 34., repeat != "off", !has, None, &c)
+                            ctl("repeat", "repeat", 16., 34., repeat != "off", !has, None, &c, Fx::Press(vid))
                                 .on_click(cmd(protocol::CMD_REPEAT, next_repeat))
                                 .when(repeat == "one", |s| {
                                     s.child(div().absolute().top(px(4.)).right(px(4.)).text_size(px(8.)).font_weight(FontWeight::EXTRA_BOLD).child("1"))
@@ -391,7 +459,7 @@ impl Render for PlayerBar {
             .when(!narrow, |s| {
                 // On the lyrics page it goes back; elsewhere it opens the lyrics beside the page.
                 let (ui, nav) = (self.ui.clone(), self.nav.clone());
-                s.child(ctl("lyrics", "lyrics", 17., 34., panel == Some(SidePanel::Lyrics) || on_lyrics, !has, None, &c).on_click(move |_, _, cx| {
+                s.child(ctl("lyrics", "lyrics", 17., 34., panel == Some(SidePanel::Lyrics) || on_lyrics, !has, None, &c, Fx::Press(vid)).on_click(move |_, _, cx| {
                     if nav.read(cx).route == crate::nav::Route::Lyrics {
                         nav.update(cx, |n, cx| n.go_back(cx));
                     } else {
@@ -399,7 +467,7 @@ impl Render for PlayerBar {
                     }
                 }))
             })
-            .child(ctl("queue", "queue", 17., 34., panel == Some(SidePanel::Queue), false, None, &c).on_click({
+            .child(ctl("queue", "queue", 17., 34., panel == Some(SidePanel::Queue), false, None, &c, Fx::Press(vid)).on_click({
                 let ui = self.ui.clone();
                 move |_, _, cx| ui.update(cx, |u, cx| u.toggle_panel(SidePanel::Queue, cx))
             }))
@@ -407,7 +475,7 @@ impl Render for PlayerBar {
                 // Green, as Spotify's, while the music plays on another device.
                 let elsewhere = crate::connect::ConnectModel::try_entity(cx).is_some_and(|e| e.read(cx).following.is_some());
                 let base = elsewhere.then(crate::connect::green);
-                ctl("devices", "devices", 17., 34., panel == Some(SidePanel::Devices) && !elsewhere, false, base, &c)
+                ctl("devices", "devices", 17., 34., panel == Some(SidePanel::Devices) && !elsewhere, false, base, &c, Fx::Press(vid))
             }.on_click({
                 let ui = self.ui.clone();
                 move |_, _, cx| ui.update(cx, |u, cx| u.toggle_panel(SidePanel::Devices, cx))
@@ -417,7 +485,7 @@ impl Render for PlayerBar {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .child(ctl("mute", volume_icon, 17., 34., false, false, None, &c).on_click({
+                    .child(ctl("mute", volume_icon, 17., 34., false, false, None, &c, Fx::Press(vid)).on_click({
                         let me = me.clone();
                         move |_, _, cx| {
                             let _ = me.update(cx, |this, cx| {

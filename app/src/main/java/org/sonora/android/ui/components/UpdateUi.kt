@@ -1,5 +1,7 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,6 +48,7 @@ fun UpdatePrompt() {
     if (!prompt) return
     val current = AppUpdates.currentVersion(context)
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = { if (state !is UpdateState.Downloading) AppUpdates.putOff(context, update) },
         containerColor = SonoraOpaqueSurfaceCard,
         shape = RoundedCornerShape(20.dp),

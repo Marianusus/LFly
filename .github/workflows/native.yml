@@ -27,6 +27,7 @@ jobs:
               desktop/native/target/release/lfly.exe
               desktop/native/target/release/lfly-web.exe
               desktop/native/target/release/windows/*-setup.exe
+              desktop/native/target/release/windows/crt/*.dll
           - os: macos-latest
             bin: desktop/native/target/release/macos/*.dmg
     runs-on: ${{ matrix.os }}
@@ -75,7 +76,27 @@ jobs:
         run: |
           set -e
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          mkdir -p target/release/windows
+          mkdir -p target/release/windows/crt
+          # The Visual C++ runtime goes next to the exes: a clean Windows does not have it.
+          shopt -s nullglob
+          CRTS=("/c/Program Files"*"/Microsoft Visual Studio/"*/*/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT)
+          CRT=$(printf '%s\n' "${CRTS[@]}" | sed 's|.*/MSVC/\([^/]*\)/.*|\1 &|' | sort -V | tail -1 | cut -d' ' -f2-)
+          if [ -z "$CRT" ]; then echo "Visual C++ runtime not found"; exit 1; fi
+          echo "Visual C++ runtime: $CRT"
+          for DLL in vcruntime140 vcruntime140_1 msvcp140 msvcp140_1; do
+            cp "$CRT/$DLL.dll" target/release/windows/crt/
+          done
+          # Every runtime DLL the exes ask for must be among those.
+          DUMPBINS=("/c/Program Files"*"/Microsoft Visual Studio/"*/*/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe)
+          if [ ${#DUMPBINS[@]} -gt 0 ]; then
+            for EXE in lfly lfly-web; do
+              DEPS=$("${DUMPBINS[0]}" -nologo -dependents "target/release/$EXE.exe" | tr -d '\r')
+              echo "$DEPS"
+              for DLL in $(echo "$DEPS" | grep -ioE '(vcruntime|msvcp|concrt|vcomp)[a-z0-9_]*\.dll' || true); do
+                if [ ! -f "target/release/windows/crt/$DLL" ]; then echo "$EXE.exe needs $DLL"; exit 1; fi
+              done
+            done
+          fi
           MAKENSIS="/c/Program Files (x86)/NSIS/makensis.exe"
           if [ ! -x "$MAKENSIS" ]; then choco install nsis -y --no-progress; fi
           "$MAKENSIS" -DVERSION="$VERSION" tools/windows-installer.nsi

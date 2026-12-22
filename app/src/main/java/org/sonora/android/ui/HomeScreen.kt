@@ -1,5 +1,11 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.pressScale
+import org.sonora.android.ui.theme.staggeredEnter
+import org.sonora.android.ui.theme.rememberStaggerClockOnce
+import org.sonora.android.ui.theme.motionItem
+import org.sonora.android.ui.theme.enterOnce
+import org.sonora.android.ui.theme.MotionTokens
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import org.sonora.android.api.HomeFeed
@@ -139,6 +145,7 @@ fun HomeScreen(
     onYouTubeAlbumClick: (YouTubeAlbum) -> Unit = {},
     onYouTubePlaylistClick: (YouTubePlaylist) -> Unit = {},
     onOpenAccount: () -> Unit = {},
+    onPlayList: (List<Track>, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val motion = LocalMotionPreferences.current
@@ -195,7 +202,10 @@ fun HomeScreen(
         songsForYou.isNotEmpty() || showCharts
     val moodLabel = homeMood?.title
 
+    val monthRecap = org.sonora.android.ui.recap.rememberHomeRecap()
     val listState = rememberLazyListState()
+    val reduceMotion = motion.reduceMotion
+    val homeStagger = rememberStaggerClockOnce("home")
     val rawCollapse by remember {
         derivedStateOf {
             if (listState.firstVisibleItemIndex > 0) 1f
@@ -208,6 +218,8 @@ fun HomeScreen(
         rawCollapse
     }
 
+    // The playing-bars badges in Recenti, the song rows and the charts share one clock.
+    org.sonora.android.ui.components.ProvideSharedPlayingBarsClock {
     Surface(
         modifier = modifier.fillMaxSize(),
         color = if (SonoraTheme.colors.isLiquidGlass) Color.Transparent else SonoraAmoledBlack
@@ -226,6 +238,9 @@ fun HomeScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(HomeDimens.SectionGap)
             ) {
+                // Sections cascade in on the first reveal; later ones fade in and push the rest
+                // down smoothly instead of cutting.
+                var order = 0
                 item(key = "home_title") {
                     HomeLargeTitle(
                         collapse = collapse,
@@ -235,8 +250,9 @@ fun HomeScreen(
                 }
 
                 if (picks.isNotEmpty() || homeMoods.isNotEmpty()) {
+                    val index = order++
                     item(key = "home_top_picks") {
-                        Column {
+                        Column(motionItem(reduceMotion).staggeredEnter(homeStagger, index)) {
                             HomeSectionHeader(title = stringResource(R.string.home_top_picks_title), subtitle = null)
                             if (homeMoods.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(10.dp))
@@ -261,12 +277,13 @@ fun HomeScreen(
                         }
                     }
                 } else if (isLoadingInitial) {
-                    item(key = "home_top_picks_skeleton") { HomeRailSkeleton() }
+                    item(key = "home_top_picks_skeleton") { HomeRailSkeleton(modifier = motionItem(reduceMotion)) }
                 }
 
                 if (recent.isNotEmpty()) {
+                    val index = order++
                     item(key = "home_recent") {
-                        Column {
+                        Column(motionItem(reduceMotion).staggeredEnter(homeStagger, index)) {
                             HomeSectionHeader(title = stringResource(R.string.home_recent_title), subtitle = null)
                             Spacer(modifier = Modifier.height(HomeDimens.HeaderGap))
                             HomeRecent(
@@ -281,8 +298,9 @@ fun HomeScreen(
                 }
 
                 if (madeForYou.isNotEmpty()) {
+                    val index = order++
                     item(key = "home_made_for_you") {
-                        Column {
+                        Column(motionItem(reduceMotion).staggeredEnter(homeStagger, index)) {
                             HomeSectionHeader(title = stringResource(R.string.home_made_for_you_title), subtitle = null)
                             Spacer(modifier = Modifier.height(HomeDimens.HeaderGap))
                             HomeMadeForYou(mixes = madeForYou, onMixClick = onMixClick)
@@ -291,13 +309,26 @@ fun HomeScreen(
                 }
 
                 // The DJ keeps its wide card: its live line and the stop button need the room.
+                val djIndex = order++
                 item(key = "home_dj") {
-                    HomeDj(state = djState, onClick = onDjClick)
+                    Box(motionItem(reduceMotion).staggeredEnter(homeStagger, djIndex)) {
+                        HomeDj(state = djState, onClick = onDjClick)
+                    }
+                }
+
+                if (monthRecap != null) {
+                    val index = order++
+                    item(key = "home_month") {
+                        Box(motionItem(reduceMotion).staggeredEnter(homeStagger, index)) {
+                            org.sonora.android.ui.recap.HomeMonthCard(monthRecap, onPlayList = onPlayList)
+                        }
+                    }
                 }
 
                 if (songsForYou.isNotEmpty()) {
+                    val index = order++
                     item(key = "home_songs_for_you") {
-                        Column {
+                        Column(motionItem(reduceMotion).staggeredEnter(homeStagger, index)) {
                             HomeSectionHeader(title = stringResource(R.string.home_songs_for_you_title), subtitle = null)
                             Spacer(modifier = Modifier.height(4.dp))
                             HomeSongList(
@@ -309,11 +340,13 @@ fun HomeScreen(
                         }
                     }
                 } else if (isLoadingRecommendations) {
-                    item(key = "home_songs_skeleton") { HomeChartsSkeleton() }
+                    item(key = "home_songs_skeleton") { HomeChartsSkeleton(modifier = motionItem(reduceMotion)) }
                 }
 
                 if (showCharts) {
+                    val index = order++
                     item(key = "home_charts") {
+                        Box(motionItem(reduceMotion).staggeredEnter(homeStagger, index)) {
                         HomeCharts(
                             countryName = homeCountryName,
                             countryTracks = countryTrendingTracks,
@@ -324,6 +357,7 @@ fun HomeScreen(
                             isPlaying = playbackState.isPlaying,
                             onTrackClick = onTrackClick
                         )
+                        }
                     }
                 }
 
@@ -331,12 +365,13 @@ fun HomeScreen(
                     !isLoadingCountryTrending && !isLoadingCountryTopTracks
                 ) {
                     item(key = "home_empty") {
-                        HomeEmpty(onOpenSearch = onOpenSearch)
+                        Box(motionItem(reduceMotion)) { HomeEmpty(onOpenSearch = onOpenSearch) }
                     }
                 }
             }
             HomeCompactTitle(collapse = collapse, modifier = Modifier.align(Alignment.TopCenter))
         }
+    }
     }
 }
 
@@ -364,7 +399,9 @@ private fun HomeEmpty(onOpenSearch: () -> Unit) {
             imageVector = Icons.Default.MusicNote,
             contentDescription = null,
             tint = scheme.onBackgroundSecondary,
-            modifier = Modifier.size(30.dp)
+            modifier = Modifier
+                .enterOnce(delayMs = MotionTokens.FOLLOW_DELAY_MS, fromScale = MotionTokens.POP_SCALE)
+                .size(30.dp)
         )
         Spacer(modifier = Modifier.height(10.dp))
         Text(
@@ -388,7 +425,9 @@ private fun HomeEmpty(onOpenSearch: () -> Unit) {
         Spacer(modifier = Modifier.height(14.dp))
         Button(
             onClick = onOpenSearch,
-            modifier = Modifier.heightIn(min = HomeDimens.Target),
+            modifier = Modifier
+                .heightIn(min = HomeDimens.Target)
+                .pressScale(),
             colors = ButtonDefaults.buttonColors(
                 containerColor = scheme.accent,
                 contentColor = homeOnColor(scheme.accent)

@@ -113,4 +113,38 @@ class HeldTrackMenuLayoutTest {
         assertPosition(expectedX = 100f, expectedY = 92f, actual = position)
         assertEquals(292f, position.y + 200f, 0.001f)
     }
+
+    @Test
+    fun `tall menu scrolls and the lifted row stays on the pressed row`() {
+        // Row low on a 2316 px screen, menu taller than the whole screen.
+        val l = heldMenuLayout(
+            anchorTop = 1500f, anchorBottom = 1690f, cardHeight = 186f, menuHeight = 3000f,
+            contentTop = 120f, contentBottom = 2150f, gap = 30f, minMenu = 660f,
+        )
+        assertEquals(1502f, l.cardTop, 0.5f)
+        assertEquals(false, l.below)
+        assertEquals(1502f - 30f - 120f, l.menuHeight, 0.5f)
+    }
+
+    @Test
+    fun `row at the very bottom is nudged up just enough for a short menu`() {
+        val l = heldMenuLayout(
+            anchorTop = 2000f, anchorBottom = 2150f, cardHeight = 150f, menuHeight = 400f,
+            contentTop = 120f, contentBottom = 2150f, gap = 30f, minMenu = 660f,
+        )
+        assertEquals(false, l.below)
+        assertEquals(2000f, l.cardTop, 0.5f)
+        assertEquals(400f, l.menuHeight, 0.5f)
+    }
+
+    @Test
+    fun `menu that fits below opens below without moving the row`() {
+        val l = heldMenuLayout(
+            anchorTop = 300f, anchorBottom = 490f, cardHeight = 186f, menuHeight = 900f,
+            contentTop = 120f, contentBottom = 2150f, gap = 30f, minMenu = 660f,
+        )
+        assertEquals(true, l.below)
+        assertEquals(302f, l.cardTop, 0.5f)
+        assertEquals(900f, l.menuHeight, 0.5f)
+    }
 }

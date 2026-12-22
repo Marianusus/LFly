@@ -2212,7 +2212,10 @@ fn open_stream(id: Option<&str>, state: &Arc<MixState>, render: &Arc<Mutex<MixRe
     // 1024 frames (~21 ms at 48 kHz): a cue still answers at once, and a moment of heavy work
     // elsewhere (a song being split, a page drawn) no longer leaves the device without sound;
     // at 512 the Autopilot's mixes had small gaps.
-    if let cpal::SupportedBufferSize::Range { min, max } = supported.buffer_size() {
+    if cfg!(windows) {
+        // WASAPI reports its period (~480 frames) as the only size, but takes any longer buffer.
+        config.buffer_size = cpal::BufferSize::Fixed(1024);
+    } else if let cpal::SupportedBufferSize::Range { min, max } = supported.buffer_size() {
         let want = 1024.clamp(*min, *max);
         config.buffer_size = cpal::BufferSize::Fixed(want);
     }
@@ -2255,13 +2258,20 @@ fn build<T: SizedSample + FromSample<f32>>(
     let channels = config.channels as usize;
     let r = render.clone();
     let failed = state.clone();
+    let mut raised = false;
     device
         .build_output_stream::<T, _, _>(
             *config,
-            move |data: &mut [T], _| match r.try_lock() {
-                // Only the device thread takes this lock, and only while the stream is down.
-                Ok(mut render) => render.fill(data, channels),
-                Err(_) => data.iter_mut().for_each(|s| *s = T::from_sample(0f32)),
+            move |data: &mut [T], _| {
+                if !raised {
+                    raised = true;
+                    crate::output::raise_this_thread();
+                }
+                match r.try_lock() {
+                    // Only the device thread takes this lock, and only while the stream is down.
+                    Ok(mut render) => render.fill(data, channels),
+                    Err(_) => data.iter_mut().for_each(|s| *s = T::from_sample(0f32)),
+                }
             },
             move |err: cpal::Error| {
                 use cpal::ErrorKind::*;

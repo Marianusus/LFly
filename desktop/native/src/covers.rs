@@ -92,8 +92,9 @@ pub fn fade(id: u64, el: Img) -> AnyElement {
         .size_full()
         .child(el)
         // Runs a full FADE from its first frame, so it never stops short of opaque.
-        .with_animation(("cover-in", id), Animation::new(FADE), move |d, _| {
-            let t = (arrived.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.);
+        .with_animation(("cover-in", id), Animation::new(FADE), move |d, delta| {
+            // delta is 1 under reduce motion (one frame only): draw it opaque then.
+            let t = delta.max((arrived.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.));
             d.opacity(1. - (1. - t).powi(3))
         })
         .into_any_element()

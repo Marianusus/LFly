@@ -21,11 +21,15 @@ import androidx.wear.protolayout.LayoutElementBuilders.CONTENT_SCALE_MODE_CROP
 import androidx.wear.protolayout.LayoutElementBuilders.HORIZONTAL_ALIGN_CENTER
 import androidx.wear.protolayout.LayoutElementBuilders.TEXT_OVERFLOW_ELLIPSIZE_END
 import androidx.wear.protolayout.LayoutElementBuilders.VERTICAL_ALIGN_CENTER
+import androidx.annotation.OptIn
+import androidx.wear.protolayout.ModifiersBuilders.AnimatedVisibility
 import androidx.wear.protolayout.ModifiersBuilders.Background
 import androidx.wear.protolayout.ModifiersBuilders.Clickable
 import androidx.wear.protolayout.ModifiersBuilders.Corner
+import androidx.wear.protolayout.ModifiersBuilders.DefaultContentTransitions
 import androidx.wear.protolayout.ModifiersBuilders.Modifiers
 import androidx.wear.protolayout.ResourceBuilders
+import androidx.wear.protolayout.expression.ProtoLayoutExperimental
 import androidx.wear.protolayout.TimelineBuilders.Timeline
 import androidx.wear.protolayout.material.Button
 import androidx.wear.protolayout.material.ButtonColors
@@ -80,7 +84,7 @@ class NowPlayingTileService : TileService() {
             val playing = (track?.getBoolean(P.KEY_PLAYING) ?: false) != (command == P.CMD_TOGGLE)
             val device = requestParams.deviceConfiguration
             val width = (device.screenWidthDp.takeIf { it > 0 } ?: 192) * 0.76f
-            val content = if (track == null) idleLayout(device, width) else playerLayout(track, playing, width)
+            val content = if (track == null) idleLayout(device, width) else playerLayout(track, playing, width, device)
             TileBuilders.Tile.Builder()
                 .setResourcesVersion(resourcesVersion(track))
                 .setFreshnessIntervalMillis(0)
@@ -108,7 +112,7 @@ class NowPlayingTileService : TileService() {
             resources.build()
         }
 
-    private fun playerLayout(track: DataMap, playing: Boolean, width: Float): LayoutElement {
+    private fun playerLayout(track: DataMap, playing: Boolean, width: Float, device: DeviceParameters): LayoutElement {
         val stamp = System.currentTimeMillis().toString(36)
         val art = if (track.getAsset(P.KEY_ART) != null) {
             Image.Builder().setResourceId(ID_COVER).setWidth(dp(COVER_DP)).setHeight(dp(COVER_DP))
@@ -121,7 +125,7 @@ class NowPlayingTileService : TileService() {
                 .addContent(logo(20f)).build()
         }
         val header = Column.Builder().setWidth(expand()).setHorizontalAlignment(HORIZONTAL_ALIGN_CENTER)
-            .setModifiers(Modifiers.Builder().setClickable(openApp()).build())
+            .setModifiers(headerModifiers(device))
             .addContent(art)
             .addContent(gap(4f))
             .addContent(text(track.getString(P.KEY_TITLE).orEmpty(), Typography.TYPOGRAPHY_BUTTON, WHITE))
@@ -142,6 +146,27 @@ class NowPlayingTileService : TileService() {
             .build()
         return Column.Builder().setWidth(dp(width)).setHorizontalAlignment(HORIZONTAL_ALIGN_CENTER)
             .addContent(header).addContent(gap(6f)).addContent(controls).build()
+    }
+
+    /**
+     * The song block opens the app; on renderers that can (schema 1.2, Wear OS 4 and later) a new
+     * song's cover and title fade in instead of switching. The renderer animates only when the block's
+     * content really changed, so play/pause redraws (and their stamped button ids) never trigger it.
+     * Wear OS 3 renderers get the same block without the animation.
+     */
+    @OptIn(ProtoLayoutExperimental::class)
+    private fun headerModifiers(device: DeviceParameters): Modifiers {
+        val modifiers = Modifiers.Builder().setClickable(openApp())
+        val schema = device.rendererSchemaVersion
+        if (schema.major > 1 || (schema.major == 1 && schema.minor >= CONTENT_ANIMATION_MINOR)) {
+            modifiers.setContentUpdateAnimation(
+                AnimatedVisibility.Builder()
+                    .setEnterTransition(DefaultContentTransitions.fadeIn())
+                    .setExitTransition(DefaultContentTransitions.fadeOut())
+                    .build()
+            )
+        }
+        return modifiers.build()
     }
 
     /** No track, or no phone heard yet: the app's name and a way in. */
@@ -242,6 +267,8 @@ class NowPlayingTileService : TileService() {
         private val COMMANDS = setOf(P.CMD_PREVIOUS, P.CMD_TOGGLE, P.CMD_NEXT)
 
         private const val COVER_DP = 36f
+        /** Content-update animations need renderer schema 1.200 or newer. */
+        private const val CONTENT_ANIMATION_MINOR = 200
         private const val COVER_PX = 96
         private const val ACCENT = 0xFF4F8DFF.toInt()
         private const val SURFACE = 0xFF262626.toInt()

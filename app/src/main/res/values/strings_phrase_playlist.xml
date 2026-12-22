@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phrase_playlist_title">Playlist da una frase</string>
+    <string name="phrase_playlist_body">Scrivi cosa vuoi ascoltare: un umore, un genere, un artista, un decennio.</string>
+    <string name="phrase_playlist_hint">Canzoni tristi per guidare di notte</string>
+    <string name="phrase_playlist_example_1">Rap italiano anni 2000</string>
+    <string name="phrase_playlist_example_2">Rock anni 80 per la palestra</string>
+    <string name="phrase_playlist_example_3">Pianoforte rilassante per studiare</string>
+    <string name="phrase_playlist_example_4">Qualcosa come i Daft Punk</string>
+    <string name="phrase_playlist_create">Crea</string>
+    <string name="phrase_playlist_working">Cerco le canzoni…</string>
+    <string name="phrase_playlist_cancel">Annulla</string>
+    <string name="phrase_playlist_none">Non ho trovato canzoni per questa frase. Prova con un genere, un umore, un artista o un decennio.</string>
+    <string name="phrase_playlist_failed">La ricerca non risponde. Controlla la connessione e riprova.</string>
+</resources>

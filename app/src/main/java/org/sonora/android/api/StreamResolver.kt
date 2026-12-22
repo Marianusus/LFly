@@ -1,16 +1,21 @@
 package org.sonora.android.api
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 /**
@@ -176,15 +181,15 @@ internal fun versionWords(normalized: String): Set<String> {
 }
 
 /**
- * High-level streaming coordinator that resolves optimal audio streaming URLs
- * using live healthy providers with active blackout detection (3.5s strict timeout)
- * and automatic multi-tier fallback:
+ * High-level streaming coordinator that resolves optimal audio streaming URLs.
  *
- * Tier 1: Monochrome HiFi Streamer (Bit-perfect Lossless FLAC 1411 kbps)
- * Tier 2: JioSaavn High-Bitrate AAC CDN (320 kbps & 160 kbps direct CDN streams)
- * Tier 3: Cobalt Universal Audio Stream Extractor (High-quality M4A/Opus)
- * Tier 4: Invidious Dedicated Stream Resolver (Direct GoogleVideo M4A/Opus)
- * Tier 5: Piped YouTube Music Stream Resolver (Rotating healthy Piped instances)
+ * 1. The primary sources, YouTube Music and Monochrome (lossless FLAC), in the order the listener
+ *    chose ([PlaybackSource]).
+ * 2. When they have nothing, the fallbacks all together: JioSaavn (AAC up to 320 kbps), Invidious,
+ *    Cobalt and Piped. The first valid stream wins.
+ *
+ * A source that fails is left alone for a while ([Pauses]), two requests for the same song share
+ * one search, and a search that failed is not repeated at once.
  *
  * Full-length streams ONLY (never 30-second previews).
  */
@@ -257,7 +262,9 @@ open class StreamResolver(
     ),
     private val deezerClient: DeezerClient = DeezerClient(),
     private val streamProber: (suspend (url: String) -> Boolean)? = null,
-    private val youTubeMusicClient: YouTubeMusicClient = YouTubeMusicClient()
+    private val youTubeMusicClient: YouTubeMusicClient = YouTubeMusicClient(),
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val clock: () -> Long = System::currentTimeMillis
 ) {
 
     var dynamicStreamProber: (suspend (url: String) -> Boolean)? = null
@@ -286,6 +293,30 @@ open class StreamResolver(
         /** How long Monochrome is left alone once it stops answering, so no song waits for it meanwhile. */
         const val MONOCHROME_PAUSE_MS = 10 * 60_000L
 
+        /** A whole search, from the first source to the last: past this the app goes on to the next song. */
+        const val SEARCH_LIMIT_MS = 12_000L
+
+        /** The part of a search the primary sources may take, so the fallbacks always get a chance. */
+        const val PRIMARY_LIMIT_MS = 8_000L
+
+        /** Once a fallback has the song, how long a better one may still take. */
+        const val FALLBACK_GRACE_MS = 1_000L
+
+        /** How long a fallback is left alone when every instance refused, as long as its instances are. */
+        const val REFUSED_PAUSE_MS = 5 * 60_000L
+
+        /** ...and when it did not answer in time: maybe only slow, so shorter, growing up to [REFUSED_PAUSE_MS]. */
+        const val SILENT_PAUSE_MS = 60_000L
+
+        /** With every source paused, this many are asked anyway, the ones paused longest. */
+        private const val SOURCES_ASKED_ANYWAY = 2
+
+        /** A failed search is not repeated by itself for this long... */
+        const val FAILURE_MEMORY_MS = 45_000L
+
+        /** ...but the listener's own tap repeats it once this much has passed. */
+        const val TAP_RETRY_MS = 5_000L
+
         @Volatile
         private var instance: StreamResolver? = null
 
@@ -305,6 +336,121 @@ open class StreamResolver(
     )
 
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
+
+    /** Runs the searches: apart from who asks, so one leaving does not stop it for the others. */
+    private val searchScope = CoroutineScope(SupervisorJob() + dispatcher)
+
+    /** A search under way and how many are waiting for it; the last one to leave cancels it. */
+    private class SharedSearch(val result: Deferred<StreamSource?>) {
+        var waiting = 0
+    }
+
+    private val searches = HashMap<String, SharedSearch>()
+
+    /** When each search failed, by cache key. */
+    private val failedSearches = ConcurrentHashMap<String, Long>()
+
+    private val sourcePauses = Pauses<EndpointType>(REFUSED_PAUSE_MS, clock)
+
+    /** Grows with every change of network: a failure met on the old one says nothing about the new. */
+    private val networkChanges = AtomicInteger()
+
+    /** The phone is on another network: what failed on the old one is asked again. */
+    fun onNetworkChanged() {
+        networkChanges.incrementAndGet()
+        sourcePauses.clear()
+        failedSearches.clear()
+        jioSaavnFallbackClient.clearPauses()
+        cobaltAudioResolver.clearPauses()
+        invidiousStreamResolver.clearPauses()
+        apiHealthManager.clearPauses()
+        Log.i(TAG, "Another network: pauses and failed searches forgotten")
+    }
+
+    /**
+     * The listener asked for [track] by hand: a search that failed at least [TAP_RETRY_MS] ago is
+     * made again, where a prefetch or a retry would still take the failure as the answer.
+     */
+    fun onListenerRequest(track: Track) {
+        val base = cacheKeyBase(track.id, track.title, track.artist)
+        val now = clock()
+        failedSearches.entries.removeIf { it.key.startsWith("$base@") && now - it.value >= TAP_RETRY_MS }
+    }
+
+    /**
+     * The answer for [key]: from the cache, from the memory of a failure, from the same search
+     * already under way, or from a new [search], which gets the time it must answer by.
+     */
+    private suspend fun sharedSearch(
+        key: String,
+        label: String,
+        search: suspend (answerBy: Long) -> StreamSource?
+    ): StreamSource? {
+        val shared = synchronized(searches) {
+            cachedStream(key)?.let {
+                Log.d(TAG, "Cache HIT for $label -> ${it.provider}")
+                return it
+            }
+            val failedAt = failedSearches[key]
+            if (failedAt != null && clock() - failedAt < FAILURE_MEMORY_MS) {
+                Log.i(TAG, "$label was searched ${clock() - failedAt}ms ago without success: not searching again yet")
+                return null
+            }
+            searches.getOrPut(key) { SharedSearch(searchScope.async { runSearch(key, label, search) }) }
+                .also { it.waiting++ }
+        }
+        try {
+            return shared.result.await()
+        } finally {
+            synchronized(searches) {
+                if (--shared.waiting == 0) {
+                    searches.remove(key)
+                    shared.result.cancel()
+                }
+            }
+        }
+    }
+
+    private suspend fun runSearch(
+        key: String,
+        label: String,
+        search: suspend (answerBy: Long) -> StreamSource?
+    ): StreamSource? {
+        val start = clock()
+        val network = networkChanges.get()
+        val found = within(SEARCH_LIMIT_MS) { search(start + SEARCH_LIMIT_MS) }
+            ?.takeUnless { it.isPreview || isDeezerPreviewUrl(it.url) }
+        val took = clock() - start
+        if (found != null) {
+            Log.i(TAG, "✓ FULL STREAM CONFIRMED for $label in ${took}ms: " +
+                    "Provider=${found.provider}, Quality=${found.quality}, Bitrate=${found.bitrate}kbps -> ${found.url}")
+            streamCache[key] = CachedStream(found, clock())
+        } else {
+            Log.e(TAG, "✗ RESOLUTION FAILED for $label in ${took}ms: no full audio stream")
+            failedSearches.values.removeIf { clock() - it >= FAILURE_MEMORY_MS }
+            if (network == networkChanges.get()) failedSearches[key] = clock()
+        }
+        return found
+    }
+
+    /** ONLY full non-preview streams are cached. */
+    private fun cachedStream(key: String): StreamSource? {
+        val cached = streamCache[key] ?: return null
+        val usable = !cached.source.isPreview && !isDeezerPreviewUrl(cached.source.url) &&
+            clock() - cached.timestamp <= CACHE_TTL_MS
+        if (!usable) streamCache.remove(key)
+        return cached.source.takeIf { usable }
+    }
+
+    /** What [block] finds within [limitMs]; after that it is cancelled, and not waited for even if it is slow to stop. */
+    private suspend fun within(limitMs: Long, block: suspend () -> StreamSource?): StreamSource? {
+        val work = searchScope.async { block() }
+        try {
+            return withTimeoutOrNull(limitMs) { work.await() }
+        } finally {
+            work.cancel()
+        }
+    }
 
     /**
      * Resolves the direct audio streaming URL for a track.
@@ -329,120 +475,63 @@ open class StreamResolver(
     open suspend fun resolveStream(
         track: Track,
         forceSource: PlaybackSource? = null
-    ): StreamSource? = withContext(Dispatchers.IO) {
+    ): StreamSource? = withContext(dispatcher) {
         val effectiveSource = forceSource ?: TrackSourcePreferences.effective(track.id)
-        val cacheKey = buildCacheKey(track.id, track.title, track.artist, effectiveSource)
+        val key = buildCacheKey(track.id, track.title, track.artist, effectiveSource)
+        sharedSearch(key, "'${track.title}' (${track.artist})") { answerBy -> search(track, effectiveSource, answerBy) }
+    }
 
-        // Check memory cache: ONLY full non-preview streams are cached
-        streamCache[cacheKey]?.let { cached ->
-            if (!cached.source.isPreview && !isDeezerPreviewUrl(cached.source.url)) {
-                val isExpired = System.currentTimeMillis() - cached.timestamp > CACHE_TTL_MS
-                if (!isExpired) {
-                    Log.d(TAG, "Cache HIT for '${track.title}' -> ${cached.source.provider}")
-                    return@withContext cached.source
-                } else {
-                    streamCache.remove(cacheKey)
-                }
-            } else {
-                streamCache.remove(cacheKey)
-            }
-        }
-
-        // Direct stream resolution if track is from YouTube Music.
-        // Default order (AUTO): Monochrome FLAC -> Monochrome high -> YouTube Music VISIONOS -> JioSaavn -> Invidious.
-        // The order of the two primary tiers follows the effective [PlaybackSource].
-        if (track.id.startsWith("yt_") || track.provider.equals("YouTube", ignoreCase = true)) {
-            val videoId = track.id.removePrefix("yt_")
-            Log.i(TAG, "Direct YouTube track identified, resolving stream for videoId: $videoId (source=$effectiveSource)")
-
-            val cleanTitle = sanitizeTitle(track.title, track.artist)
-            val cleanArtist = sanitizeArtist(track.artist)
-
-            var directStream: StreamSource? = null
-
-            if (track.isVideo) {
-                // Video-derived tracks: skip Monochrome entirely and resolve directly on YouTube,
-                // because Monochrome (lossless catalog) does not carry these video-only uploads.
-                Log.i(TAG, "Video-derived track: skipping Monochrome, resolving via YouTube Music directly")
-                directStream = resolveViaYouTubeMusic(track)
-            } else {
-                // Primary tiers ordered by the effective source (per-track override > global > AUTO default).
-                directStream = resolvePrimary(
-                    effectiveSource,
-                    monochrome = { resolveMonochromeChain(cleanTitle, cleanArtist, track.durationMs) },
-                    youTube = { resolveViaYouTubeMusic(track) }
-                )
-            }
-
-            // D. JioSaavn full stream (only if YouTube Music did not resolve)
-            if (directStream == null) {
-                directStream = resolveJioSaavnDirect(cleanTitle, cleanArtist, track.durationMs)
-            }
-
-            // E. Invidious as the last fallback
-            if (directStream == null) {
-                directStream = resolveInvidiousDirect(videoId, cleanTitle, cleanArtist, track.durationMs)
-            }
-
-            if (directStream != null) {
-                streamCache[cacheKey] = CachedStream(directStream, System.currentTimeMillis())
-                return@withContext directStream
-            }
-
-            Log.i(TAG, "All yt_ sources failed for videoId: $videoId ('${track.title}' by '${track.artist}').")
-        }
-
-        // Imported Spotify tracks: resolve a reliable YT Music match at runtime, then use the
-        // Monochrome -> VISIONOS -> JioSaavn -> Invidious chain. Never alters id/provider.
-        if (track.id.startsWith("spotify_") || track.provider.equals("Spotify", ignoreCase = true)) {
-            val source = resolveSpotifyImported(track, effectiveSource)
-            if (source != null) {
-                streamCache[cacheKey] = CachedStream(source, System.currentTimeMillis())
-                return@withContext source
-            }
-            Log.i(TAG, "Spotify-import runtime resolution failed for '${track.title}', falling back to tiered resolution.")
-        }
-
-        // Chart and catalogue songs with no YouTube id (Europe charts, Deezer): the same race as an
-        // imported Spotify song, Monochrome against a reliable YouTube Music match. Without it they
-        // went straight to the fallback tiers, which can take half a minute of silence to fail.
-        val isLocal = track.provider.equals("Local", ignoreCase = true)
+    /**
+     * One search: the primary sources in the order of [source], then the fallbacks together.
+     *
+     * A YouTube song is asked to YouTube Music by its id; the others (imported from Spotify, charts,
+     * catalogue) by a reliable match. The track's id and provider are never altered.
+     */
+    private suspend fun search(track: Track, source: PlaybackSource, answerBy: Long): StreamSource? {
+        val isYouTube = isYouTubeTrack(track)
         val isSpotify = track.id.startsWith("spotify_") || track.provider.equals("Spotify", ignoreCase = true)
-        val isYouTube = track.id.startsWith("yt_") || track.provider.equals("YouTube", ignoreCase = true)
-        var monochromeTried = false
-        if (!isLocal && !isSpotify && !isYouTube) {
-            val cleanTitle = sanitizeTitle(track.title, track.artist)
-            val cleanArtist = sanitizeArtist(track.artist)
-            val primary = resolvePrimary(
-                effectiveSource,
-                monochrome = { resolveMonochromeChain(cleanTitle, cleanArtist, track.durationMs) },
-                youTube = { resolveYouTubeByMatch(track) }
-            )
-            if (primary != null) {
-                Log.i(TAG, "✓ FULL STREAM CONFIRMED for track '${track.title}' (${track.artist}): Provider=${primary.provider}")
-                streamCache[cacheKey] = CachedStream(primary, System.currentTimeMillis())
-                return@withContext primary
+        val isLocal = !isYouTube && !isSpotify && track.provider.equals("Local", ignoreCase = true)
+        // Monochrome's catalogue does not carry video-only uploads: those go to YouTube first.
+        val isVideo = isYouTube && track.isVideo
+        Log.i(TAG, "Resolving '${track.title}' (${track.id}, source=$source)")
+
+        if (!isLocal) {
+            val youTube: suspend () -> StreamSource? = {
+                if (isYouTube) resolveViaYouTubeMusic(track) else within(TIER_TIMEOUT_MS) { resolveYouTubeByMatch(track) }
             }
-            monochromeTried = true
+            val primary = within(PRIMARY_LIMIT_MS) {
+                if (isVideo) {
+                    youTube()
+                } else {
+                    val cleanTitle = sanitizeTitle(track.title, track.artist)
+                    val cleanArtist = sanitizeArtist(track.artist)
+                    resolvePrimary(
+                        source,
+                        monochrome = { resolveMonochromeChain(cleanTitle, cleanArtist, track.durationMs) },
+                        youTube = youTube
+                    )
+                }
+            }
+            if (primary != null) return primary
         }
 
-        val resolved = resolveTieredStream(
+        return resolveTieredStream(
             title = track.title,
             artist = track.artist,
             durationMs = track.durationMs,
-            skipMonochrome = monochromeTried
+            skipMonochrome = !isLocal && !isVideo,
+            videoId = videoIdOf(track),
+            canUseYouTube = !isLocal,
+            answerBy = answerBy
         )
-
-        if (resolved != null && !resolved.isPreview && !isDeezerPreviewUrl(resolved.url) && isStreamPlayable(resolved.url)) {
-            Log.i(TAG, "✓ FULL STREAM CONFIRMED for track '${track.title}' (${track.artist}): " +
-                    "Provider=${resolved.provider}, Quality=${resolved.quality}, Bitrate=${resolved.bitrate}kbps -> ${resolved.url}")
-            streamCache[cacheKey] = CachedStream(resolved, System.currentTimeMillis())
-            resolved
-        } else {
-            Log.e(TAG, "✗ RESOLUTION FAILED: No full audio stream could be resolved for '${track.title}' (${track.artist})")
-            null
-        }
     }
+
+    private fun isYouTubeTrack(track: Track): Boolean =
+        track.id.startsWith("yt_") || track.provider.equals("YouTube", ignoreCase = true)
+
+    /** The YouTube id of a song that has one: with it Invidious and Cobalt need no search by name. */
+    private fun videoIdOf(track: Track): String? =
+        track.id.removePrefix("yt_").trim().takeIf { isYouTubeTrack(track) && YouTubeMusicClient.isValidVideoId(it) }
 
     /**
      * Resolves a full stream for an offline download at the requested quality tier.
@@ -454,8 +543,8 @@ open class StreamResolver(
     open suspend fun resolveStreamForDownload(
         track: Track,
         quality: AudioQuality
-    ): StreamSource? = withContext(Dispatchers.IO) {
-        val isYouTube = track.id.startsWith("yt_") || track.provider.equals("YouTube", ignoreCase = true)
+    ): StreamSource? = withContext(dispatcher) {
+        val isYouTube = isYouTubeTrack(track)
         val wantsLossless = quality == AudioQuality.ULTRA
 
         // Monochrome always serves lossless FLAC, so only use it when ULTRA was requested.
@@ -476,9 +565,10 @@ open class StreamResolver(
                 artist = track.artist,
                 durationMs = track.durationMs,
                 quality = quality,
-                skipMonochrome = true
+                skipMonochrome = true,
+                videoId = videoIdOf(track)
             )
-            if (tiered != null && !tiered.isPreview && isStreamPlayable(tiered.url)) {
+            if (tiered != null) {
                 Log.i(TAG, "✓ DOWNLOAD STREAM RESOLVED for '${track.title}' ($quality): " +
                         "Provider=${tiered.provider}, Bitrate=${tiered.bitrate}kbps")
                 return@withContext tiered
@@ -494,9 +584,7 @@ open class StreamResolver(
             quality = quality,
             skipMonochrome = !wantsLossless
         )
-        if (resolved != null && !resolved.isPreview && !isDeezerPreviewUrl(resolved.url) &&
-            isStreamPlayable(resolved.url)
-        ) {
+        if (resolved != null) {
             Log.i(TAG, "✓ DOWNLOAD STREAM RESOLVED for '${track.title}' ($quality): " +
                     "Provider=${resolved.provider}, Bitrate=${resolved.bitrate}kbps")
             return@withContext resolved
@@ -511,43 +599,12 @@ open class StreamResolver(
         title: String,
         artist: String,
         durationMs: Long? = null
-    ): StreamSource? = withContext(Dispatchers.IO) {
-        val cacheKey = buildCacheKey(null, title, artist)
-
-        streamCache[cacheKey]?.let { cached ->
-            if (!cached.source.isPreview && !isDeezerPreviewUrl(cached.source.url)) {
-                val isExpired = System.currentTimeMillis() - cached.timestamp > CACHE_TTL_MS
-                if (!isExpired) {
-                    Log.d(TAG, "Cache HIT for '$title - $artist' -> ${cached.source.provider}")
-                    return@withContext cached.source
-                } else {
-                    streamCache.remove(cacheKey)
-                }
-            } else {
-                streamCache.remove(cacheKey)
-            }
-        }
-
-        val resolved = resolveTieredStream(
-            title = title,
-            artist = artist,
-            durationMs = durationMs ?: 0L
-        )
-
-        if (resolved != null && !resolved.isPreview && !isDeezerPreviewUrl(resolved.url) && isStreamPlayable(resolved.url)) {
-            Log.i(TAG, "✓ FULL STREAM CONFIRMED for '$title - $artist': " +
-                    "Provider=${resolved.provider}, Quality=${resolved.quality}, Bitrate=${resolved.bitrate}kbps -> ${resolved.url}")
-            streamCache[cacheKey] = CachedStream(resolved, System.currentTimeMillis())
-            resolved
-        } else {
-            Log.e(TAG, "✗ RESOLUTION FAILED for '$title - $artist'")
-            null
+    ): StreamSource? = withContext(dispatcher) {
+        sharedSearch(buildCacheKey(null, title, artist), "'$title - $artist'") { answerBy ->
+            resolveTieredStream(title, artist, durationMs ?: 0L, canUseYouTube = false, answerBy = answerBy)
         }
     }
 
-    /**
-     * Monochrome HiFi resolution chain for a single track: lossless FLAC first, then high quality.
-     */
     /**
      * One Monochrome lookup. It used to be repeated at HIGH after ULTRA, but the client runs the very
      * same searches for both and returns the lossless stream either way: the second pass only doubled
@@ -559,22 +616,14 @@ open class StreamResolver(
         durationMs: Long
     ): StreamSource? = resolveMonochromeDirect(cleanTitle, cleanArtist, durationMs, AudioQuality.ULTRA)
 
-    @Volatile
-    private var monochromePausedUntil = 0L
-
-    private val monochromePaused: Boolean get() = System.currentTimeMillis() < monochromePausedUntil
-
     /**
      * Monochrome found the song but then could not deliver it fast enough (playback stalled on its
      * stream): the next songs come from YouTube Music for [MONOCHROME_PAUSE_MS].
      */
     fun pauseMonochrome(reason: String) {
-        monochromePausedUntil = System.currentTimeMillis() + MONOCHROME_PAUSE_MS
+        sourcePauses.start(EndpointType.MONOCHROME, MONOCHROME_PAUSE_MS)
         Log.w(TAG, "Monochrome paused for ${MONOCHROME_PAUSE_MS / 60_000} min: $reason")
     }
-
-    /** Lookups that keep running after the race has picked a winner; their answer is simply dropped. */
-    private val raceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
      * The two primary sources, as [source] orders them. [PlaybackSource.AUTO] races them: YouTube
@@ -590,161 +639,162 @@ open class StreamResolver(
         PlaybackSource.YOUTUBE_MUSIC -> youTube() ?: monochrome()
         PlaybackSource.MONOCHROME -> monochrome() ?: youTube()
         // While Monochrome is down there is nothing to race: no grace period to wait out.
-        PlaybackSource.AUTO -> if (monochromePaused) youTube() else race(monochrome, youTube)
+        PlaybackSource.AUTO -> if (sourcePauses.isPaused(EndpointType.MONOCHROME)) youTube() else race(monochrome, youTube)
     }
 
     private suspend fun race(monochrome: suspend () -> StreamSource?, youTube: suspend () -> StreamSource?): StreamSource? {
-        val start = System.currentTimeMillis()
-        val lossless: Deferred<StreamSource?> = raceScope.async { runCatching { monochrome() }.getOrNull() }
-        val fast: Deferred<StreamSource?> = raceScope.async { runCatching { youTube() }.getOrNull() }
-        val losslessFirst = select<Boolean> {
-            lossless.onAwait { true }
-            fast.onAwait { false }
+        val start = clock()
+        val lossless: Deferred<StreamSource?> = searchScope.async { monochrome() }
+        val fast: Deferred<StreamSource?> = searchScope.async { youTube() }
+        try {
+            val losslessFirst = select<Boolean> {
+                lossless.onAwait { true }
+                fast.onAwait { false }
+            }
+            val winner = if (losslessFirst) {
+                lossless.await() ?: fast.await()
+            } else {
+                val youTubeStream = fast.await() ?: return lossless.await()
+                withTimeoutOrNull(LOSSLESS_GRACE_MS) { lossless.await() } ?: youTubeStream
+            }
+            Log.i(TAG, "Race won by ${winner?.provider ?: "nobody"} in ${clock() - start}ms")
+            return winner
+        } finally {
+            lossless.cancel()
+            fast.cancel()
         }
-        val winner = if (losslessFirst) {
-            lossless.await()?.also { fast.cancel() } ?: fast.await()
-        } else {
-            val youTubeStream = fast.await() ?: return lossless.await()
-            withTimeoutOrNull(LOSSLESS_GRACE_MS) { lossless.await() } ?: youTubeStream.also { lossless.cancel() }
-        }
-        Log.i(TAG, "Race won by ${winner?.provider ?: "nobody"} in ${System.currentTimeMillis() - start}ms")
-        return winner
     }
 
     /**
-     * Monochrome-only resolution for yt_ tracks. Existing Monochrome guardrails
-     * (score >= 75, artist compatibility, duration ±8s) are enforced inside the client.
-     * No circuit-breaker penalty is applied here.
+     * One source to ask. [checked] when what it finds is certainly the song: asked by its id, or
+     * compared by title, artist and length. Cobalt and Piped take the first result of a search by name.
      */
+    private class Source(
+        val type: EndpointType,
+        val checked: Boolean = true,
+        val refusedPauseMs: Long = REFUSED_PAUSE_MS,
+        val silentPauseMs: Long = SILENT_PAUSE_MS,
+        val request: suspend () -> Result<StreamSource>
+    )
+
+    /**
+     * [source]'s playable full stream, or null: also when it is paused. One that refuses or stays
+     * silent for [limitMs] is paused; one that merely lacks the song is not.
+     */
+    private suspend fun ask(source: Source, limitMs: Long, evenIfPaused: Boolean = false): StreamSource? {
+        if (!sourcePauses.enter(source.type, evenIfPaused)) {
+            Log.d(TAG, "${source.type} is paused: skipped")
+            return null
+        }
+        val start = clock()
+        val network = networkChanges.get()
+        var reported = false
+        val result = try {
+            val answer = withTimeoutOrNull(limitMs) {
+                try {
+                    source.request()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            val error = answer?.exceptionOrNull()
+            when {
+                network != networkChanges.get() -> Unit
+                answer == null -> {
+                    sourcePauses.start(source.type, source.silentPauseMs)
+                    reported = true
+                    // Cut short here, the instance being asked had no way to report itself.
+                    apiHealthManager.getActiveEndpoint(source.type)?.let { apiHealthManager.recordBlackout(it.baseUrl, "timeout") }
+                }
+                error == null || error is NoMatchException -> {
+                    sourcePauses.end(source.type)
+                    reported = true
+                }
+                else -> {
+                    sourcePauses.start(source.type, source.refusedPauseMs)
+                    reported = true
+                }
+            }
+            if (answer == null || error != null) {
+                Log.w(TAG, "${source.type} has nothing (${clock() - start}ms): ${error?.message ?: "no answer in ${limitMs}ms"}")
+            }
+            answer
+        } finally {
+            if (!reported) sourcePauses.giveBack(source.type)
+        }
+        val stream = result?.getOrNull() ?: return null
+        if (stream.url.isBlank() || !isStreamPlayable(stream.url)) return null
+        Log.i(TAG, "★ ${source.type} resolved in ${clock() - start}ms -> ${stream.url} (${stream.bitrate}kbps)")
+        return stream.copy(isPreview = false)
+    }
+
+    /**
+     * Asks [sources], best first, all together. The first stream wins, unless a better source
+     * brings its own within [FALLBACK_GRACE_MS]; the others are cancelled. A stream that is not
+     * [Source.checked] waits for the sources that are, until [answerBy]: speed must not turn a
+     * search by name into the wrong song.
+     */
+    private suspend fun askTogether(
+        sources: List<Source>,
+        limitMs: Long,
+        answerBy: Long,
+        evenIfPaused: Boolean = false
+    ): StreamSource? {
+        val asked = sources.map { it to searchScope.async { ask(it, limitMs, evenIfPaused) } }
+        try {
+            var best = firstAnswer(asked) ?: return null
+            if (!best.first.checked) {
+                val timeLeft = answerBy - clock() - FALLBACK_GRACE_MS
+                withTimeoutOrNull(timeLeft) { firstAnswer(asked.filter { it.first.checked }) }?.let { best = it }
+            }
+            val better = asked.takeWhile { it !== best }
+            return (withTimeoutOrNull(FALLBACK_GRACE_MS) { firstAnswer(better) } ?: best).second.await()
+        } finally {
+            asked.forEach { it.second.cancel() }
+        }
+    }
+
+    /** The first of [asked] to find a stream, or null when all have ended without one. */
+    private suspend fun firstAnswer(
+        asked: List<Pair<Source, Deferred<StreamSource?>>>
+    ): Pair<Source, Deferred<StreamSource?>>? {
+        val running = asked.toMutableList()
+        while (running.isNotEmpty()) {
+            val ended = select { running.forEach { one -> one.second.onAwait { one } } }
+            if (ended.second.await() != null) return ended
+            running.remove(ended)
+        }
+        return null
+    }
+
+    /** Monochrome's guardrails (score >= 75, artist compatibility, same length) are enforced inside the client. */
+    private fun monochromeSource(cleanTitle: String, cleanArtist: String, durationMs: Long, quality: AudioQuality) =
+        Source(EndpointType.MONOCHROME, refusedPauseMs = MONOCHROME_PAUSE_MS, silentPauseMs = MONOCHROME_PAUSE_MS) {
+            monochromeApiClient.updateInstances(apiHealthManager.getActiveMirrors(EndpointType.MONOCHROME))
+            monochromeApiClient.resolveStream(
+                title = cleanTitle,
+                artist = cleanArtist,
+                preferredQuality = quality,
+                durationMs = durationMs
+            )
+        }
+
     private suspend fun resolveMonochromeDirect(
         cleanTitle: String,
         cleanArtist: String,
         durationMs: Long,
         quality: AudioQuality
-    ): StreamSource? {
-        if (monochromePaused) return null
-        return try {
-            val healthy = apiHealthManager.getHealthyEndpoints(EndpointType.MONOCHROME).map { it.baseUrl }
-            if (healthy.isNotEmpty()) {
-                monochromeApiClient.updateInstances(healthy)
-            }
-            val result = withTimeoutOrNull(TIER_TIMEOUT_MS) {
-                monochromeApiClient.resolveStream(
-                    title = cleanTitle,
-                    artist = cleanArtist,
-                    preferredQuality = quality,
-                    durationMs = durationMs
-                )
-            }
-            if (result == null || result.exceptionOrNull() is MonochromeUnreachableException) {
-                monochromePausedUntil = System.currentTimeMillis() + MONOCHROME_PAUSE_MS
-                Log.w(TAG, "Monochrome is not answering (${result?.exceptionOrNull()?.message ?: "timeout"}): YouTube only for ${MONOCHROME_PAUSE_MS / 60_000} min")
-            }
-            if (result != null && result.isSuccess) {
-                val stream = result.getOrNull()
-                if (stream != null && stream.url.isNotBlank() && isStreamPlayable(stream.url)) {
-                    Log.i(TAG, "★ yt_ stream resolved [Monochrome $quality]: '$cleanTitle' by '$cleanArtist' -> ${stream.url} (${stream.bitrate}kbps)")
-                    return stream.copy(isPreview = false)
-                }
-            }
-            null
-        } catch (e: Exception) {
-            Log.w(TAG, "yt_ Monochrome ($quality) error: ${e.message}")
-            null
-        }
-    }
-
-    /**
-     * JioSaavn full-stream resolution for yt_ tracks (only after YouTube Music fails).
-     */
-    private suspend fun resolveJioSaavnDirect(cleanTitle: String, cleanArtist: String, durationMs: Long = 0L): StreamSource? {
-        return try {
-            val healthySaavn = apiHealthManager.getActiveMirrors(EndpointType.JIOSAAVN)
-            if (healthySaavn.isNotEmpty()) {
-                jioSaavnFallbackClient.updateMirrors(healthySaavn)
-            }
-            val result = withTimeoutOrNull(TIER_TIMEOUT_MS) {
-                jioSaavnFallbackClient.resolveStream(cleanTitle, cleanArtist, AudioQuality.HIGH, durationMs.takeIf { it > 0 })
-            }
-            if (result != null && result.isSuccess) {
-                val stream = result.getOrNull()
-                if (stream != null && stream.url.isNotBlank() && isStreamPlayable(stream.url)) {
-                    Log.i(TAG, "★ yt_ stream resolved [JioSaavn]: '$cleanTitle' by '$cleanArtist' -> ${stream.url} (${stream.bitrate}kbps)")
-                    return stream.copy(isPreview = false)
-                }
-            }
-            null
-        } catch (e: Exception) {
-            Log.w(TAG, "yt_ JioSaavn error: ${e.message}")
-            null
-        }
-    }
-
-    /**
-     * Invidious last-resort resolution for yt_ tracks (by videoId, then by title/artist).
-     */
-    private suspend fun resolveInvidiousDirect(
-        videoId: String,
-        cleanTitle: String,
-        cleanArtist: String,
-        durationMs: Long
-    ): StreamSource? {
-        return try {
-            val healthyInvidious = apiHealthManager.getHealthyEndpoints(EndpointType.INVIDIOUS).map { it.baseUrl }
-            if (healthyInvidious.isNotEmpty()) {
-                invidiousStreamResolver.updateInstances(healthyInvidious)
-            }
-            val byId = if (videoId.isNotBlank()) {
-                withTimeoutOrNull(TIER_TIMEOUT_MS) { invidiousStreamResolver.resolveByVideoId(videoId) }
-            } else null
-            val stream = byId?.getOrNull()
-            if (stream != null && stream.url.isNotBlank() && isStreamPlayable(stream.url)) {
-                Log.i(TAG, "★ yt_ stream resolved [Invidious by videoId]: ${stream.url}")
-                return stream.copy(isPreview = false)
-            }
-            val byTitle = withTimeoutOrNull(TIER_TIMEOUT_MS) {
-                invidiousStreamResolver.resolveStream(cleanTitle, cleanArtist, AudioQuality.HIGH, durationMs)
-            }
-            val s2 = byTitle?.getOrNull()
-            if (s2 != null && s2.url.isNotBlank() && isStreamPlayable(s2.url)) {
-                Log.i(TAG, "★ yt_ stream resolved [Invidious by title]: ${s2.url}")
-                return s2.copy(isPreview = false)
-            }
-            null
-        } catch (e: Exception) {
-            Log.w(TAG, "yt_ Invidious error: ${e.message}")
-            null
-        }
-    }
-
-    /**
-     * Runtime resolution for imported Spotify tracks. Default chain (AUTO):
-     * Monochrome FLAC -> Monochrome high -> YT Music VISIONOS (reliable match) -> JioSaavn -> Invidious.
-     * The order of the two primary tiers follows [source]; the persisted track id/provider are never modified.
-     */
-    private suspend fun resolveSpotifyImported(track: Track, source: PlaybackSource): StreamSource? {
-        val cleanTitle = sanitizeTitle(track.title, track.artist)
-        val cleanArtist = sanitizeArtist(track.artist)
-
-        val tryMonochrome: suspend () -> StreamSource? = {
-            resolveMonochromeChain(cleanTitle, cleanArtist, track.durationMs)
-        }
-        val tryYouTube: suspend () -> StreamSource? = { resolveYouTubeByMatch(track) }
-
-        resolvePrimary(source, monochrome = tryMonochrome, youTube = tryYouTube)?.let { return it }
-
-        // D. JioSaavn full stream
-        resolveJioSaavnDirect(cleanTitle, cleanArtist, track.durationMs)?.let { return it }
-
-        // E. Invidious last fallback (by title/artist)
-        return resolveInvidiousDirect("", cleanTitle, cleanArtist, track.durationMs)
-    }
+    ): StreamSource? = ask(monochromeSource(cleanTitle, cleanArtist, durationMs, quality), TIER_TIMEOUT_MS)
 
     /**
      * YouTube Music VISIONOS for a song known only by title and artist: only with a reliable YT
      * match (title/artist + duration ±8s), never a different song.
      */
     private suspend fun resolveYouTubeByMatch(track: Track): StreamSource? {
+        // The player would not be asked anyway: no use in searching for its id.
+        if (youTubePaused()) return null
         val ytMatch = resolveReliableYouTubeMatch(track) ?: return null
         val visionOs = resolveViaYouTubeMusic(ytMatch) ?: return null
         // Propagate a better YT cover (image URL only) so the caller can refresh the playlist entry.
@@ -785,6 +835,8 @@ open class StreamResolver(
         } else {
             withTimeoutOrNull(TIER_TIMEOUT_MS) { youTubeMusicClient.searchTracks(query, limit = 10) }?.getOrNull().orEmpty()
         }
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         Log.w(TAG, "YT match search failed for '${track.title}': ${e.message}")
         emptyList()
@@ -844,224 +896,91 @@ open class StreamResolver(
         }
     }
 
+    /**
+     * Everything but YouTube Music: Monochrome first (unless [skipMonochrome]), then the fallbacks
+     * together. With [videoId] Invidious and Cobalt are asked for that very video.
+     *
+     * When all sources are on pause, YouTube Music included, the two paused longest are quickly
+     * asked anyway, so the app is never stuck. Not YouTube itself: its pause is always kept.
+     */
     private suspend fun resolveTieredStream(
         title: String,
         artist: String,
         durationMs: Long,
         quality: AudioQuality? = null,
-        skipMonochrome: Boolean = false
+        skipMonochrome: Boolean = false,
+        videoId: String? = null,
+        canUseYouTube: Boolean = true,
+        answerBy: Long = Long.MAX_VALUE
     ): StreamSource? {
         val cleanTitle = sanitizeTitle(title, artist)
         val cleanArtist = sanitizeArtist(artist)
+        val wanted = quality ?: AudioQuality.HIGH
+        val monochrome = monochromeSource(cleanTitle, cleanArtist, durationMs, quality ?: AudioQuality.ULTRA)
 
-        Log.d(TAG, "Resolving full audio stream with blackout protection for: '$cleanTitle' by '$cleanArtist' (durationMs=$durationMs)")
+        if (!skipMonochrome) ask(monochrome, TIER_TIMEOUT_MS)?.let { return it }
 
-        // =========================================================================
-        // TIER 1: Monochrome HiFi Streamer (Bit-perfect Lossless FLAC 1411 kbps)
-        // Resolves from tracks.monochrome.st and dynamic healthy HiFi mirror pool
-        // =========================================================================
-        if (!skipMonochrome) try {
-            val healthyMonochrome = apiHealthManager.getHealthyEndpoints(EndpointType.MONOCHROME).map { it.baseUrl }
-            if (healthyMonochrome.isNotEmpty()) {
-                monochromeApiClient.updateInstances(healthyMonochrome)
-            }
-
-            val monoStart = System.currentTimeMillis()
-            val monoResult = withTimeoutOrNull(TIER_TIMEOUT_MS) {
-                monochromeApiClient.resolveStream(
-                    title = cleanTitle,
-                    artist = cleanArtist,
-                    preferredQuality = quality ?: AudioQuality.ULTRA,
-                    durationMs = durationMs
+        val fallbacks = listOf(
+            Source(EndpointType.JIOSAAVN) {
+                jioSaavnFallbackClient.updateMirrors(apiHealthManager.getActiveMirrors(EndpointType.JIOSAAVN))
+                jioSaavnFallbackClient.resolveStream(cleanTitle, cleanArtist, wanted, durationMs.takeIf { it > 0 })
+            },
+            Source(EndpointType.INVIDIOUS) {
+                invidiousStreamResolver.updateInstances(apiHealthManager.getActiveMirrors(EndpointType.INVIDIOUS))
+                if (videoId != null) {
+                    invidiousStreamResolver.resolveByVideoId(videoId, wanted)
+                } else {
+                    invidiousStreamResolver.resolveStream(cleanTitle, cleanArtist, wanted, durationMs)
+                }
+            },
+            Source(EndpointType.COBALT, checked = videoId != null) {
+                cobaltAudioResolver.updateInstances(apiHealthManager.getActiveMirrors(EndpointType.COBALT))
+                if (videoId != null) {
+                    cobaltAudioResolver.resolveByVideoId(videoId, wanted)
+                } else {
+                    cobaltAudioResolver.resolveStream(cleanTitle, cleanArtist, wanted, durationMs)
+                }
+            },
+            Source(EndpointType.PIPED, checked = false) {
+                pipedInvidiousClient.updateInstances(
+                    apiHealthManager.getActiveMirrors(EndpointType.PIPED),
+                    apiHealthManager.getActiveMirrors(EndpointType.INVIDIOUS)
                 )
-            }
-
-            if (monoResult != null && monoResult.isSuccess) {
-                val stream = monoResult.getOrNull()
-                if (stream != null && stream.url.isNotBlank() && isStreamPlayable(stream.url)) {
-                    val latency = System.currentTimeMillis() - monoStart
-                    Log.i(TAG, "★ FULL STREAM RESOLVED [Tier 1 - Monochrome HiFi in ${latency}ms]: " +
-                            "'$cleanTitle' by '$cleanArtist' -> ${stream.url} (${stream.bitrate}kbps)")
-                    return stream.copy(isPreview = false)
-                }
-            } else {
-                val latency = System.currentTimeMillis() - monoStart
-                val errMsg = if (monoResult == null) "Tier 1 timeout >${TIER_TIMEOUT_MS}ms" else monoResult.exceptionOrNull()?.message
-                Log.w(TAG, "Tier 1 (Monochrome) blackout/failure (${latency}ms): $errMsg. Rotating to Tier 2 (JioSaavn)...")
-                val activeMono = apiHealthManager.getActiveEndpoint(EndpointType.MONOCHROME)?.baseUrl
-                if (activeMono != null) {
-                    apiHealthManager.recordBlackout(activeMono, errMsg)
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Tier 1 (Monochrome) exception: ${e.message}. Rotating to Tier 2 (JioSaavn)...")
-        }
-
-        // =========================================================================
-        // TIER 2: JioSaavn High-Bitrate AAC CDN (320 kbps & 160 kbps direct audio)
-        // Dynamic multi-mirror pool with 3.5s blackout detection and DES fallback
-        // =========================================================================
-        try {
-            val healthySaavn = apiHealthManager.getActiveMirrors(EndpointType.JIOSAAVN)
-            if (healthySaavn.isNotEmpty()) {
-                jioSaavnFallbackClient.updateMirrors(healthySaavn)
-            }
-
-            val saavnStart = System.currentTimeMillis()
-            val jioResult = withTimeoutOrNull(TIER_TIMEOUT_MS) {
-                jioSaavnFallbackClient.resolveStream(cleanTitle, cleanArtist, quality ?: AudioQuality.HIGH, durationMs.takeIf { it > 0 })
-            }
-
-            if (jioResult != null && jioResult.isSuccess) {
-                val stream = jioResult.getOrNull()
-                if (stream != null && stream.url.isNotBlank() && isStreamPlayable(stream.url)) {
-                    val latency = System.currentTimeMillis() - saavnStart
-                    Log.i(TAG, "★ FULL STREAM RESOLVED [Tier 2 - JioSaavn in ${latency}ms]: " +
-                            "'$cleanTitle' by '$cleanArtist' -> ${stream.url} (${stream.bitrate}kbps)")
-                    return stream.copy(isPreview = false)
-                }
-            } else {
-                val latency = System.currentTimeMillis() - saavnStart
-                val errMsg = if (jioResult == null) "Tier 2 timeout >${TIER_TIMEOUT_MS}ms" else jioResult.exceptionOrNull()?.message
-                Log.w(TAG, "Tier 2 (JioSaavn) blackout/failure (${latency}ms): $errMsg. Rotating instantly to Tier 3 (Cobalt)...")
-                val activeMirror = apiHealthManager.getActiveEndpoint(EndpointType.JIOSAAVN)?.baseUrl
-                if (activeMirror != null) {
-                    apiHealthManager.recordBlackout(activeMirror, errMsg)
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Tier 2 (JioSaavn) exception: ${e.message}. Rotating to Tier 3 (Cobalt)...")
-        }
-
-        // =========================================================================
-        // TIER 3: Cobalt High-Fidelity Audio Extractor (M4A / Opus up to 320k)
-        // Universal media stream extractor with active blackout detection
-        // =========================================================================
-        try {
-            val healthyCobalt = apiHealthManager.getHealthyEndpoints(EndpointType.COBALT).map { it.baseUrl }
-            if (healthyCobalt.isNotEmpty()) {
-                cobaltAudioResolver.updateInstances(healthyCobalt)
-            }
-
-            val cobaltStart = System.currentTimeMillis()
-            val cobaltResult = withTimeoutOrNull(TIER_TIMEOUT_MS) {
-                cobaltAudioResolver.resolveStream(cleanTitle, cleanArtist, quality ?: AudioQuality.HIGH, durationMs)
-            }
-
-            if (cobaltResult != null && cobaltResult.isSuccess) {
-                val stream = cobaltResult.getOrNull()
-                if (stream != null && stream.url.isNotBlank() && isStreamPlayable(stream.url)) {
-                    val latency = System.currentTimeMillis() - cobaltStart
-                    Log.i(TAG, "★ FULL STREAM RESOLVED [Tier 3 - Cobalt in ${latency}ms]: " +
-                            "'$cleanTitle' by '$cleanArtist' -> ${stream.url} (${stream.bitrate}kbps)")
-                    return stream.copy(isPreview = false)
-                }
-            } else {
-                val latency = System.currentTimeMillis() - cobaltStart
-                val errMsg = if (cobaltResult == null) "Tier 3 timeout >${TIER_TIMEOUT_MS}ms" else cobaltResult.exceptionOrNull()?.message
-                Log.w(TAG, "Tier 3 (Cobalt) blackout/failure (${latency}ms): $errMsg. Rotating to Tier 4 (Invidious)...")
-                val activeCobalt = apiHealthManager.getActiveEndpoint(EndpointType.COBALT)?.baseUrl
-                if (activeCobalt != null) {
-                    apiHealthManager.recordBlackout(activeCobalt, errMsg)
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Tier 3 (Cobalt) exception: ${e.message}. Rotating to Tier 4 (Invidious)...")
-        }
-
-        // =========================================================================
-        // TIER 4: Invidious Dedicated Stream Resolver (Direct M4A / Opus)
-        // Public Invidious instances with adaptive format extraction
-        // =========================================================================
-        try {
-            val healthyInvidious = apiHealthManager.getHealthyEndpoints(EndpointType.INVIDIOUS).map { it.baseUrl }
-            if (healthyInvidious.isNotEmpty()) {
-                invidiousStreamResolver.updateInstances(healthyInvidious)
-            }
-
-            val invidiousStart = System.currentTimeMillis()
-            val invidiousResult = withTimeoutOrNull(TIER_TIMEOUT_MS) {
-                invidiousStreamResolver.resolveStream(cleanTitle, cleanArtist, quality ?: AudioQuality.HIGH, durationMs)
-            }
-
-            if (invidiousResult != null && invidiousResult.isSuccess) {
-                val stream = invidiousResult.getOrNull()
-                if (stream != null && stream.url.isNotBlank() && isStreamPlayable(stream.url)) {
-                    val latency = System.currentTimeMillis() - invidiousStart
-                    Log.i(TAG, "★ FULL STREAM RESOLVED [Tier 4 - Invidious in ${latency}ms]: " +
-                            "'$cleanTitle' by '$cleanArtist' -> ${stream.url} (${stream.bitrate}kbps)")
-                    return stream.copy(isPreview = false)
-                }
-            } else {
-                val latency = System.currentTimeMillis() - invidiousStart
-                val errMsg = if (invidiousResult == null) "Tier 4 timeout >${TIER_TIMEOUT_MS}ms" else invidiousResult.exceptionOrNull()?.message
-                Log.w(TAG, "Tier 4 (Invidious) blackout/failure (${latency}ms): $errMsg. Rotating to Tier 5 (Piped)...")
-                val activeInvidious = apiHealthManager.getActiveEndpoint(EndpointType.INVIDIOUS)?.baseUrl
-                if (activeInvidious != null) {
-                    apiHealthManager.recordBlackout(activeInvidious, errMsg)
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Tier 4 (Invidious) exception: ${e.message}. Rotating to Tier 5 (Piped)...")
-        }
-
-        // =========================================================================
-        // TIER 5: Piped YouTube Stream Resolver (Rotating Piped instances)
-        // =========================================================================
-        try {
-            val healthyPiped = apiHealthManager.getHealthyEndpoints(EndpointType.PIPED).map { it.baseUrl }
-            val healthyInvidious = apiHealthManager.getHealthyEndpoints(EndpointType.INVIDIOUS).map { it.baseUrl }
-            if (healthyPiped.isNotEmpty() || healthyInvidious.isNotEmpty()) {
-                pipedInvidiousClient.updateInstances(healthyPiped, healthyInvidious)
-            }
-
-            val pipedStart = System.currentTimeMillis()
-            val pipedResult = withTimeoutOrNull(TIER_TIMEOUT_MS) {
                 pipedInvidiousClient.searchAndResolve(cleanTitle, cleanArtist, durationMs)
             }
+        )
 
-            if (pipedResult != null && pipedResult.isSuccess) {
-                val stream = pipedResult.getOrNull()
-                if (stream != null && stream.url.isNotBlank() && isStreamPlayable(stream.url)) {
-                    val latency = System.currentTimeMillis() - pipedStart
-                    Log.i(TAG, "★ FULL STREAM RESOLVED [Tier 5 - Piped in ${latency}ms]: " +
-                            "'$cleanTitle' by '$cleanArtist' -> ${stream.url} (${stream.bitrate}kbps)")
-                    return stream.copy(isPreview = false)
-                }
-            } else {
-                val latency = System.currentTimeMillis() - pipedStart
-                val errMsg = if (pipedResult == null) "Tier 5 timeout >${TIER_TIMEOUT_MS}ms" else pipedResult.exceptionOrNull()?.message
-                Log.w(TAG, "Tier 5 (Piped) blackout/failure (${latency}ms): $errMsg.")
-                val activePiped = apiHealthManager.getActiveEndpoint(EndpointType.PIPED)?.baseUrl
-                if (activePiped != null) {
-                    apiHealthManager.recordBlackout(activePiped, errMsg)
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Tier 5 (Piped) exception: ${e.message}")
-        }
+        val everySource = listOf(monochrome) + fallbacks
+        val allPaused = everySource.all { sourcePauses.isPaused(it.type) } && (!canUseYouTube || youTubePaused())
+        if (!allPaused) return askTogether(fallbacks, TIER_TIMEOUT_MS, answerBy)
 
-        Log.e(TAG, "All full streaming tiers completely exhausted for '$cleanTitle - $cleanArtist'. Returning null to prevent truncated 30s preview playback.")
-        return null
+        val anyway = sourcePauses.longestPausedFirst(everySource.map { it.type }).take(SOURCES_ASKED_ANYWAY)
+        Log.w(TAG, "Every source is paused: asking $anyway anyway")
+        return askTogether(everySource.filter { it.type in anyway }, BLACKOUT_THRESHOLD_MS, answerBy, evenIfPaused = true)
     }
 
-    private suspend fun resolveViaYouTubeMusic(track: Track): StreamSource? {
-        youTubeMusicResolverOverride?.let { return it(track) }
+    private fun youTubePaused(): Boolean =
+        apiHealthManager.getActiveEndpoint(EndpointType.YOUTUBE_MUSIC)?.let { apiHealthManager.isPaused(it.baseUrl) } ?: true
 
+    private suspend fun resolveViaYouTubeMusic(track: Track): StreamSource? {
+        val override = youTubeMusicResolverOverride
         val raw = track.id.removePrefix("yt_").trim()
-        if (!YouTubeMusicClient.isValidVideoId(raw)) return null
+        if (override == null && !YouTubeMusicClient.isValidVideoId(raw)) return null
 
         val endpointUrl = apiHealthManager.getActiveEndpoint(EndpointType.YOUTUBE_MUSIC)?.baseUrl ?: return null
-        val health = apiHealthManager.getEndpointHealth(endpointUrl)
-        if (health?.status == HealthStatus.OFFLINE) {
-            Log.w(TAG, "YouTube Music endpoint OFFLINE (circuit breaker open), skipping.")
+        if (!apiHealthManager.takeTurn(endpointUrl)) {
+            Log.w(TAG, "YouTube Music is paused (circuit breaker open), skipping.")
             return null
         }
 
-        val start = System.currentTimeMillis()
+        val start = clock()
         return try {
-            val source = withTimeoutOrNull(TIER_TIMEOUT_MS) { youTubeMusicClient.resolveStream(track) }
-            val latency = System.currentTimeMillis() - start
+            val source = withTimeoutOrNull(TIER_TIMEOUT_MS) {
+                if (override != null) override(track) else youTubeMusicClient.resolveStream(track)
+            }
+            // The client turns a cancellation into "nothing found": that is no refusal.
+            currentCoroutineContext().ensureActive()
+            val latency = clock() - start
             // The client has just probed this very URL with the user agent it was issued for: a second
             // probe here only added a round trip (tests that inject a prober still get it).
             val probed = streamProber == null && dynamicStreamProber == null
@@ -1071,10 +990,13 @@ open class StreamResolver(
                 source.copy(isPreview = false, provider = "YouTube Music")
             } else {
                 val err = if (source == null) "YouTube Music timeout/empty" else "Unplayable YouTube Music stream"
-                val rotated = apiHealthManager.rotateEndpoint(EndpointType.YOUTUBE_MUSIC, endpointUrl)
-                Log.w(TAG, "YouTube Music /player failed: $err. Rotated -> ${rotated?.baseUrl}")
+                apiHealthManager.recordFailure(endpointUrl, err)
+                Log.w(TAG, "YouTube Music /player failed: $err")
                 null
             }
+        } catch (e: CancellationException) {
+            apiHealthManager.giveBackTurn(endpointUrl)
+            throw e
         } catch (e: Exception) {
             apiHealthManager.recordFailure(endpointUrl, e.message)
             Log.w(TAG, "YouTube Music /player exception: ${e.message}")
@@ -1139,12 +1061,11 @@ open class StreamResolver(
         artist: String,
         source: PlaybackSource = PlaybackSource.AUTO
     ): String {
-        return if (!id.isNullOrBlank()) {
-            "id_$id@${source.name}"
-        } else {
-            "query_${title.trim().lowercase()}_${artist.trim().lowercase()}@${source.name}"
-        }
+        return "${cacheKeyBase(id, title, artist)}@${source.name}"
     }
+
+    private fun cacheKeyBase(id: String?, title: String, artist: String): String =
+        if (!id.isNullOrBlank()) "id_$id" else "query_${title.trim().lowercase()}_${artist.trim().lowercase()}"
 
     private fun isDeezerPreviewUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
@@ -1155,7 +1076,7 @@ open class StreamResolver(
      * Validates that an audio stream URL is reachable, full-length, and does not return HTTP 403 Forbidden.
      * Direct GoogleVideo URLs with IP binding are range-probed with the VISIONOS client headers.
      */
-    open suspend fun isStreamPlayable(url: String): Boolean = withContext(Dispatchers.IO) {
+    open suspend fun isStreamPlayable(url: String): Boolean = withContext(dispatcher) {
         if (url.isBlank() || isDeezerPreviewUrl(url)) return@withContext false
         if (dynamicStreamProber != null) {
             return@withContext dynamicStreamProber!!.invoke(url)
@@ -1182,7 +1103,7 @@ open class StreamResolver(
      * Range-probes a direct GoogleVideo URL using the VISIONOS (Safari/macOS) client headers.
      * Accepts only HTTP 200/206 with an audio content type, strict 3s timeout.
      */
-    private fun probeGoogleVideoUrl(url: String): Boolean = try {
+    private suspend fun probeGoogleVideoUrl(url: String): Boolean = try {
         val request = Request.Builder()
             .url(url)
             .header("Range", "bytes=0-1")
@@ -1196,7 +1117,7 @@ open class StreamResolver(
             .readTimeout(java.time.Duration.ofMillis(3000))
             .callTimeout(java.time.Duration.ofMillis(3000))
             .build()
-        probeClient.newCall(request).execute().use { response ->
+        probeClient.newCall(request).awaitResponse().use { response ->
             val code = response.code
             if (code != 200 && code != 206) {
                 Log.w(TAG, "GoogleVideo probe rejected with HTTP $code for $url")
@@ -1209,6 +1130,8 @@ open class StreamResolver(
             }
             true
         }
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         Log.w(TAG, "GoogleVideo probe failed: ${e.message}")
         false
@@ -1227,7 +1150,7 @@ open class StreamResolver(
                 url.contains("audio.opus")
     }
 
-    open suspend fun probeStreamUrl(url: String, timeoutMs: Long = 2000L): Boolean = withContext(Dispatchers.IO) {
+    open suspend fun probeStreamUrl(url: String, timeoutMs: Long = 2000L): Boolean = withContext(dispatcher) {
         try {
             val req = Request.Builder()
                 .url(url)
@@ -1241,7 +1164,7 @@ open class StreamResolver(
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build()
-            probeClient.newCall(req).execute().use { response ->
+            probeClient.newCall(req).awaitResponse().use { response ->
                 val code = response.code
                 if (code == 403 || code >= 400) {
                     Log.w(TAG, "Stream probe rejected with HTTP $code for $url")
@@ -1268,6 +1191,8 @@ open class StreamResolver(
                 }
                 response.isSuccessful || code == 206
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Stream probe error for $url: ${e.message}")
             false
@@ -1276,7 +1201,7 @@ open class StreamResolver(
 
     fun invalidateCache(id: String?, title: String, artist: String) {
         // The cache key now carries the source suffix; drop every source variant for this track.
-        val base = buildCacheKey(id, title, artist).substringBeforeLast('@')
+        val base = cacheKeyBase(id, title, artist)
         streamCache.keys.removeIf { it.startsWith("$base@") }
         Log.d(TAG, "Invalidated stream cache for key base: $base")
     }

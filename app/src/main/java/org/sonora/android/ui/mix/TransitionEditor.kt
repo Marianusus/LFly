@@ -1,5 +1,7 @@
 package org.sonora.android.ui.mix
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import org.sonora.android.ui.components.LFlyMenuItem
 import org.sonora.android.ui.components.LFlyDropdownMenu
 import androidx.compose.animation.AnimatedVisibility
@@ -423,6 +425,7 @@ internal fun TransitionEditor(
 
     if (showDiscard) {
         AlertDialog(
+            modifier = Modifier.dialogEnter(),
             onDismissRequest = { showDiscard = false },
             containerColor = SonoraOpaqueSurfaceCard,
             title = { Text(stringResource(R.string.playlist_mixing_discard_title), color = scheme.onBackground) },

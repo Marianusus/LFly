@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="phrase_playlist_title">Playlist from a phrase</string>
+    <string name="phrase_playlist_body">Write what you want to hear: a mood, a genre, an artist, a decade.</string>
+    <string name="phrase_playlist_hint">Sad songs for driving at night</string>
+    <string name="phrase_playlist_example_1">Hip hop from the 2000s</string>
+    <string name="phrase_playlist_example_2">80s rock for the gym</string>
+    <string name="phrase_playlist_example_3">Relaxing piano for studying</string>
+    <string name="phrase_playlist_example_4">Something like Daft Punk</string>
+    <string name="phrase_playlist_create">Create</string>
+    <string name="phrase_playlist_working">Looking for songs…</string>
+    <string name="phrase_playlist_cancel">Cancel</string>
+    <string name="phrase_playlist_none">No songs found for this phrase. Try a genre, a mood, an artist or a decade.</string>
+    <string name="phrase_playlist_failed">The search is not answering. Check your connection and try again.</string>
+</resources>

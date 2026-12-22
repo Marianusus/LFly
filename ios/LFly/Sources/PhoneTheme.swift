@@ -164,6 +164,12 @@ final class PhoneTheme {
         didSet { UserDefaults.standard.set(reduceMotion, forKey: "reduceMotion") }
     }
 
+    /// iOS Settings > Accessibility > Reduce Motion, fed from RootView (not persisted).
+    var systemReduceMotion = false
+
+    /// The app's "Riduci animazioni" OR the system flag: every animation checks this.
+    var motionReduced: Bool { reduceMotion || systemReduceMotion }
+
     var userAccent: RGB? {
         didSet {
             if let ua = userAccent {
@@ -303,7 +309,7 @@ final class PhoneTheme {
     }
 
     private func set(_ a: CoverAccent) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.38)) { accentPair = a }
+        withAnimation(motionReduced ? nil : .easeInOut(duration: 0.38)) { accentPair = a }
     }
 }
 
@@ -322,7 +328,7 @@ struct PhoneBackground: View {
                 RadialGradient(colors: [theme.accent.opacity(0.16), theme.accentSecondary.opacity(0.08), .clear],
                                center: .topLeading, startRadius: 0, endRadius: 560)
             case .dynamicCover:
-                FlowingCoverBackdrop(coverUrl: theme.cover, reduceMotion: theme.reduceMotion)
+                FlowingCoverBackdrop(coverUrl: theme.cover, reduceMotion: theme.motionReduced)
             case .amoled, .white:
                 EmptyView()
             }
@@ -559,6 +565,8 @@ struct PhoneTabBar: View {
     @Environment(L10n.self) private var l10n
     @Binding var tab: PhoneTab
     @GestureState private var drag: CGFloat = 0
+    /// Per-tab selection count: only the newly selected icon bounces.
+    @State private var selections: [PhoneTab: Int] = [:]
 
     var body: some View {
         let _ = l10n.effectiveCode
@@ -575,7 +583,7 @@ struct PhoneTabBar: View {
                     .overlay(Capsule().strokeBorder(theme.accent.opacity(0.26), lineWidth: 1))
                     .frame(width: width)
                     .offset(x: position * step)
-                    .animation(theme.reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.72), value: position)
+                    .animation(theme.motionReduced ? nil : .spring(response: 0.38, dampingFraction: 0.72), value: position)
                 HStack(spacing: gap) {
                     ForEach(tabs, id: \.self) { t in
                         tabButton(t, width: width)
@@ -595,14 +603,15 @@ struct PhoneTabBar: View {
         .frame(height: Phone.barHeight)
         .background(theme.chromeTint, in: .capsule)
         .overlay(Capsule().strokeBorder(theme.chromeBorder, lineWidth: 1))
-        .animation(theme.reduceMotion ? nil : .easeOut(duration: 0.2), value: tab)
+        .animation(theme.motionReduced ? nil : .easeOut(duration: 0.2), value: tab)
+        .onChange(of: tab) { _, new in selections[new, default: 0] += 1 }
     }
 
     @ViewBuilder
     private func tabButton(_ t: PhoneTab, width: CGFloat) -> some View {
         let on = t == tab
         Button {
-            if !on { UISelectionFeedbackGenerator().selectionChanged() }
+            // The selection haptic fires once, from RootView's onChange(of: tab).
             tab = t
         } label: {
             VStack(spacing: 2) {
@@ -610,6 +619,7 @@ struct PhoneTabBar: View {
                     Image(systemName: t.icon)
                         .font(.system(size: 20, weight: .semibold))
                         .scaleEffect(on ? 1.08 : 1)
+                        .lflyBounce(selections[t, default: 0])
                         .frame(height: 25)
                     if t == .chat && chat.totalUnread > 0 {
                         let badge = chat.totalUnread > 9 ? "9+" : "\(chat.totalUnread)"
@@ -619,7 +629,9 @@ struct PhoneTabBar: View {
                             .padding(.horizontal, 4)
                             .frame(minWidth: 15, minHeight: 15)
                             .background(theme.accent, in: .capsule)
+                            .lflyNumeric(chat.totalUnread)
                             .offset(x: 10, y: -3)
+                            .transition(theme.transition(.lflyPop))
                     }
                 }
                 Text(t.title)
@@ -628,6 +640,7 @@ struct PhoneTabBar: View {
                     .minimumScaleFactor(0.8)
             }
             .foregroundStyle(on ? theme.accent : theme.secondaryInk)
+            .animation(theme.fade(Motion.snappy), value: chat.totalUnread > 0)
             .frame(width: width)
             .frame(maxHeight: .infinity)
             .contentShape(.rect)
@@ -645,6 +658,12 @@ struct PhoneMiniPlayer: View {
     @Environment(ConnectModel.self) private var connect
     @Environment(ChatStore.self) private var chat
     var open: () -> Void
+    /// The horizontal skip drag: the content follows the finger at half speed and fades.
+    @State private var dragX: CGFloat = 0
+    /// Direction of the last track change, so the new title pushes in from the right side.
+    @State private var forward = true
+    @State private var playTaps = 0
+    @State private var skips = 0
 
     var body: some View {
         if let song = player.current {
@@ -656,10 +675,12 @@ struct PhoneMiniPlayer: View {
                         ZStack(alignment: .leading) {
                             Rectangle().fill(theme.ink.opacity(0.14))
                             Rectangle().fill(theme.accent).frame(width: g.size.width * progress)
+                                .lflyProgressGlide(progress, tick: 0.5)
                         }
                     }
                     .frame(height: 2)
                     HStack(spacing: 10) {
+                        HStack(spacing: 10) {
                         Artwork(url: song.coverUrl, radius: 8)
                             .frame(width: 42, height: 42)
                             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.chromeBorder.opacity(0.45), lineWidth: 1))
@@ -678,34 +699,42 @@ struct PhoneMiniPlayer: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .id(song.id)
+                        .transition(theme.transition(.push(from: forward ? .trailing : .leading)))
+                        .offset(x: dragX * 0.5)
+                        .opacity(1 - min(abs(dragX) / 300, 0.6))
                         Button { library.toggleFavorite(song) } label: {
                             Image(systemName: fav ? "heart.fill" : "heart").font(.system(size: 18))
                                 .foregroundStyle(fav ? theme.accent : theme.secondaryInk)
-                                .scaleEffect(fav ? 1.2 : 1)
-                                .animation(theme.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.5), value: fav)
+                                .lflySymbolReplace()
+                                .lflyBounce(fav)
                                 .frame(width: 36, height: 36)
                         }
+                        .sensoryFeedback(.impact(weight: .light), trigger: fav)
                         .accessibilityLabel(fav ? L10n.t("Togli dai preferiti") : L10n.t("Aggiungi ai preferiti"))
                         Group {
                             if player.isLoading {
                                 ProgressView().tint(theme.accent)
                             } else {
-                                Button { player.toggle() } label: {
+                                Button { playTaps += 1; player.toggle() } label: {
                                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 26))
                                         .contentTransition(.symbolEffect(.replace))
                                         .frame(width: 40, height: 40)
                                 }
                                 .accessibilityLabel(player.isPlaying ? L10n.t("Pausa") : L10n.t("Riproduci"))
+                                .sensoryFeedback(.impact(weight: .light), trigger: playTaps)
                             }
                         }
                         .frame(width: 40, height: 40)
-                        Button { player.next() } label: {
-                            Image(systemName: "forward.end.fill").font(.system(size: 20)).frame(width: 40, height: 40)
+                        Button { skips += 1; player.next() } label: {
+                            Image(systemName: "forward.end.fill").font(.system(size: 20)).lflyBounce(skips).frame(width: 40, height: 40)
                         }
                         .accessibilityLabel(L10n.t("Brano successivo"))
                     }
                     .foregroundStyle(theme.ink)
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScale(scale: Motion.glyphPressScale))
+                    .animation(theme.fade(Motion.snappy), value: song.id)
                     .padding(.horizontal, 12)
                     .frame(maxHeight: .infinity)
                 }
@@ -717,15 +746,27 @@ struct PhoneMiniPlayer: View {
             .contentShape(.capsule)
             .onTapGesture(perform: open)
             .gesture(
-                DragGesture(minimumDistance: 16).onEnded { v in
-                    let dx = v.translation.width, dy = v.translation.height
-                    if dy < -40, abs(dx) < -dy * 1.5 { open() }
-                    else if abs(dx) > 72, abs(dx) > abs(dy) {
-                        UISelectionFeedbackGenerator().selectionChanged()
-                        if dx < 0 { player.next() } else { player.previous() }
+                DragGesture(minimumDistance: 16)
+                    .onChanged { v in
+                        let dx = v.translation.width, dy = v.translation.height
+                        if abs(dx) > abs(dy) { dragX = dx }
                     }
-                }
+                    .onEnded { v in
+                        let dx = v.translation.width, dy = v.translation.height
+                        if dy < -40, abs(dx) < -dy * 1.5 { open() }
+                        else if abs(dx) > 72, abs(dx) > abs(dy) {
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            let before = player.index
+                            forward = dx < 0
+                            if dx < 0 { player.next() } else { player.previous() }
+                            // "Previous" past 3 s only rewinds: no track change, so keep the default direction.
+                            if player.index == before { forward = true }
+                        }
+                        withAnimation(theme.fade(Motion.release(velocity: v.velocity.width * 0.5, distance: -dragX * 0.5))) { dragX = 0 }
+                    }
             )
+            // After any change (already transitioned) the default direction is forward again.
+            .onChange(of: player.index) { _, _ in forward = true }
         }
     }
 }

@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// Library screen: collapsing title + summary, Search / '+' menu (New playlist, Import Spotify/YouTube,
-/// Merge playlists) / Settings avatar, Snapping Spotlight Carousel, quick-access pills, Sort (Recent/A-Z/Most songs)
-/// + Grid/List toggle, Followed Artists, in-collection search, rename, drag-to-reorder, merge, clear history.
+/// The Library as on the phone (LibraryScreen.kt): the large title with search, "+" and the account,
+/// the list of categories, the followed artists, then the playlists as covers or as a plain list.
 struct LibraryView: View {
     @Environment(AppModel.self) private var model
     @Environment(Library.self) private var library
@@ -20,10 +19,10 @@ struct LibraryView: View {
         var id: String { rawValue }
     }
 
+    @AppStorage("libraryGrid") private var isGrid = true
     @State private var searchOpen = false
     @State private var searchQuery = ""
     @State private var sort: SortMode = .recent
-    @State private var isGrid = false
     @State private var naming = false
     @State private var newName = ""
     @State private var spotifySignIn = false
@@ -33,12 +32,22 @@ struct LibraryView: View {
     @State private var ytImportError: String?
     @State private var mergeOpen = false
     @State private var localSettings = false
-    @State private var scrollOffset: CGFloat = 0
+    /// 0 at the top, 1 once the large title has given way to the small one.
+    @State private var collapse: CGFloat = 0
+    /// A cover's colours wash the top of the page.
+    @State private var wash: ArtworkGradient?
+    @FocusState private var searchFocused: Bool
+    /// Playlist covers morph between the list and the grid layout.
+    @Namespace private var layoutNS
+
+    private var query: String { searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var sortedPlaylists: [LocalPlaylist] {
-        let filtered = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? library.playlists
-            : library.playlists.filter { $0.name.localizedCaseInsensitiveContains(searchQuery) }
+        let q = query
+        let filtered = q.isEmpty ? library.playlists : library.playlists.filter { p in
+            p.name.localizedCaseInsensitiveContains(q)
+                || p.songs.contains { $0.title.localizedCaseInsensitiveContains(q) || $0.artist.localizedCaseInsensitiveContains(q) }
+        }
         switch sort {
         case .recent: return filtered
         case .az: return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -46,64 +55,82 @@ struct LibraryView: View {
         }
     }
 
-    private var collectionCount: Int {
-        3 + library.playlists.count + account.playlists.count
+    private var shownArtists: [FollowedArtist] {
+        query.isEmpty ? library.followedArtists : library.followedArtists.filter { $0.name.localizedCaseInsensitiveContains(query) }
+    }
+
+    private var washCover: String? {
+        library.favorites.lazy.compactMap(\.coverUrl).first ?? library.history.lazy.compactMap(\.coverUrl).first
+            ?? library.playlists.lazy.compactMap(\.coverUrl).first
     }
 
     var body: some View {
         ZStack(alignment: .top) {
+            if let wash {
+                LinearGradient(stops: [.init(color: wash.top.opacity(theme.isLight ? 0.16 : 0.36), location: 0),
+                                       .init(color: wash.bottom.opacity(theme.isLight ? 0.06 : 0.14), location: 0.55),
+                                       .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 340)
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     headerBlock
 
                     if searchOpen {
                         searchField
+                            .transition(theme.transition(.lflyEdge(.top)))
                     }
 
-                    spotlightCarousel
-                    quickAccessPills
+                    if query.isEmpty {
+                        categories
+                            .transition(.opacity)
+                    }
+
+                    if !shownArtists.isEmpty {
+                        artistsRail
+                    }
 
                     playlistsHeader
 
                     if sortedPlaylists.isEmpty {
                         emptyPlaylistsCard
+                            .transition(theme.transition(.lflyAppear))
                     } else if isGrid {
                         playlistsGrid
                     } else {
                         playlistsList
                     }
 
-                    if !account.playlists.isEmpty {
-                        PhoneSectionHeader(title: L10n.t("Su YouTube Music")).padding(.top, 14)
-                        ForEach(Array(account.playlists.enumerated()), id: \.offset) { _, item in
+                    if !account.playlists.isEmpty, query.isEmpty {
+                        PhoneSectionHeader(title: L10n.t("Su YouTube Music")).padding(.top, 26).padding(.bottom, 8)
+                        ForEach(Array(account.playlists.enumerated()), id: \.offset) { i, item in
                             NavigationLink(value: item) {
-                                PlaylistRow(cover: item.coverUrl, title: item.title, subtitle: item.subtitle ?? L10n.t("Playlist"))
+                                PlaylistRow(cover: AnyView(Artwork(url: item.coverUrl, radius: 0)), title: item.title,
+                                            subtitle: item.subtitle ?? L10n.t("Playlist"), divider: i < account.playlists.count - 1)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PressScale(scale: Motion.rowPressScale, highlight: theme.pressHighlight))
                         }
                     }
                 }
                 .padding(.bottom, 24)
             }
             .scrollIndicators(.hidden)
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in
-                scrollOffset = y
+            .onScrollGeometryChange(for: CGFloat.self) { [reduced = theme.motionReduced] g in
+                let raw = min(max((g.contentOffset.y + g.contentInsets.top) / 50, 0), 1)
+                return reduced ? (raw > 0.35 ? 1 : 0) : raw
+            } action: { _, c in
+                collapse = c
             }
 
-            if scrollOffset > 52 {
-                HStack {
-                    Text(L10n.t("La tua libreria"))
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(theme.ink)
-                    Spacer()
-                    headerToolbarButtons
-                }
-                .padding(.horizontal, Phone.gutter)
-                .padding(.vertical, 8)
-                .background(.ultraThinMaterial)
-                .overlay(alignment: .bottom) { Divider().overlay(theme.glassBorder) }
-                .transition(.opacity)
-            }
+            compactTitle
+        }
+        .task(id: washCover) {
+            guard let washCover else { return }
+            let g = await ArtworkCache.shared.gradient(washCover)
+            withAnimation(theme.fade(Motion.smooth)) { wash = g }
         }
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(for: Item.self) { ItemDestination(item: $0) }
@@ -132,317 +159,347 @@ struct LibraryView: View {
     // MARK: Header
 
     private var headerBlock: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(L10n.t("La tua libreria"))
-                    .font(.system(size: 34, weight: .bold))
-                    .tracking(-0.7)
-                    .foregroundStyle(theme.ink)
-                Text(L10n.tf("%d raccolte · %d preferiti", collectionCount, library.favorites.count))
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(theme.secondaryInk)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 10) {
+            Text(L10n.t("Libreria"))
+                .font(.system(size: 34, weight: .bold))
+                .tracking(-0.5)
+                .foregroundStyle(theme.ink)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
 
-            headerToolbarButtons
-        }
-        .padding(.horizontal, Phone.gutter)
-        .padding(.top, 12)
-        .opacity(max(0, 1 - Double(scrollOffset) / 68.0))
-    }
-
-    private var headerToolbarButtons: some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
+            // Search and "+" share one capsule, the account keeps its circle.
+            HStack(spacing: 0) {
                 Button {
-                    withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    withAnimation(theme.fade(Motion.smooth)) {
                         searchOpen.toggle()
                         if !searchOpen { searchQuery = "" }
                     }
+                    searchFocused = searchOpen
                 } label: {
-                    Image(systemName: "magnifyingglass")
+                    Image(systemName: searchOpen ? "xmark" : "magnifyingglass")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(searchOpen ? theme.accent : theme.ink)
-                        .frame(width: 38, height: 38)
-                        .phoneGlassCircle(interactive: true)
+                        .lflySymbolReplace()
+                        .foregroundStyle(searchOpen ? theme.onAccent : theme.ink)
+                        .frame(width: 34, height: 34)
+                        .background(searchOpen ? theme.accent : .clear, in: .circle)
+                        .contentShape(.circle)
                 }
+                .accessibilityLabel(L10n.t("Cerca playlist, artisti o brani…"))
+
+                Rectangle().fill(theme.ink.opacity(0.16)).frame(width: 0.7, height: 16).padding(.horizontal, 2)
 
                 Menu {
-                    Button { naming = true } label: {
-                        Label(L10n.t("Nuova playlist"), systemImage: "plus")
-                    }
-                    Button {
-                        if spotify.connected {
-                            Task { await spotify.importNow() }
-                        } else {
-                            spotifySignIn = true
-                        }
-                    } label: {
-                        Label(L10n.t("Importa da Spotify"), systemImage: "music.note.list")
-                    }
-                    Button { ytImportOpen = true } label: {
-                        Label(L10n.t("Importa da YouTube"), systemImage: "play.rectangle")
-                    }
+                    Button { naming = true } label: { Label(L10n.t("Nuova playlist"), systemImage: "plus") }
+                    importButtons
                     if library.playlists.count >= 2 {
-                        Button { mergeOpen = true } label: {
-                            Label(L10n.t("Unisci playlist"), systemImage: "arrow.triangle.merge")
-                        }
+                        Button { mergeOpen = true } label: { Label(L10n.t("Unisci playlist"), systemImage: "arrow.triangle.merge") }
                     }
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(theme.ink)
-                        .frame(width: 38, height: 38)
-                        .phoneGlassCircle(interactive: true)
+                        .frame(width: 34, height: 34)
+                        .contentShape(.circle)
                 }
                 .accessibilityLabel(L10n.t("Nuova playlist"))
-
-                Button {
-                    if let onSettings { onSettings() } else { localSettings = true }
-                } label: {
-                    ZStack {
-                        if let avatar = account.profile?.avatarUrl {
-                            Artwork(url: avatar, radius: 19)
-                        } else {
-                            Image(systemName: "person.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(theme.ink)
-                        }
-                    }
-                    .frame(width: 38, height: 38)
-                    .clipShape(.circle)
-                    .phoneGlassCircle(interactive: true)
-                }
-                .accessibilityLabel(L10n.t("Impostazioni"))
             }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 3)
+            .phoneGlassCapsule(interactive: true)
+
+            Button { if let onSettings { onSettings() } else { localSettings = true } } label: {
+                ZStack {
+                    if let avatar = account.profile?.avatarUrl {
+                        Artwork(url: avatar, radius: 18)
+                    } else {
+                        Image(systemName: "person.fill").font(.system(size: 16)).foregroundStyle(theme.ink)
+                    }
+                }
+                .frame(width: 36, height: 36)
+                .clipShape(.circle)
+                .frame(width: 40, height: 40)
+                .phoneGlassCircle(interactive: true)
+            }
+            .accessibilityLabel(L10n.t("Account"))
         }
         .buttonStyle(.plain)
+        .padding(.horizontal, Phone.gutter)
+        .padding(.top, 12)
+        .opacity(max(0, 1 - collapse * 1.15))
+        .offset(y: -collapse * 6)
+    }
+
+    @ViewBuilder private var importButtons: some View {
+        Button {
+            if spotify.connected { Task { await spotify.importNow() } } else { spotifySignIn = true }
+        } label: {
+            Label(L10n.t("Importa da Spotify"), systemImage: "music.note.list")
+        }
+        Button { ytImportOpen = true } label: {
+            Label(L10n.t("Importa da YouTube"), systemImage: "play.rectangle")
+        }
+    }
+
+    /// The large title's small form: a glass pill over a fading scrim.
+    private var compactTitle: some View {
+        let top = theme.gradient.first ?? .black
+        return Text(L10n.t("Libreria"))
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(theme.ink)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 7)
+            .phoneGlassCapsule(interactive: false)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 6)
+            .padding(.bottom, 10)
+            .background {
+                LinearGradient(stops: [.init(color: top.opacity(0.85), location: 0), .init(color: top.opacity(0.5), location: 0.75),
+                                       .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea(edges: .top)
+            }
+            .opacity(collapse)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(theme.secondaryInk)
-            TextField(L10n.t("Cerca in questa raccolta…"), text: $searchQuery)
+            TextField("", text: $searchQuery, prompt: Text(L10n.t("Cerca playlist, artisti o brani…")).foregroundStyle(theme.secondaryInk))
+                .focused($searchFocused)
                 .foregroundStyle(theme.ink)
                 .autocorrectionDisabled()
             if !searchQuery.isEmpty {
                 Button { searchQuery = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(theme.secondaryInk)
                 }
+                .buttonStyle(PressScale(scale: Motion.glyphPressScale))
+                .transition(theme.transition(.lflyPop))
             }
         }
+        .animation(theme.fade(Motion.snappy), value: searchQuery.isEmpty)
         .padding(.horizontal, 14)
         .frame(height: 44)
-        .phoneGlassCapsule(interactive: false)
+        .phoneGlass(radius: 20)
         .padding(.horizontal, Phone.gutter)
+        .padding(.vertical, 10)
     }
 
-    // MARK: Snapping Spotlight Carousel
+    // MARK: Categories
 
-    private var spotlightCarousel: some View {
-        ScrollView(.horizontal) {
-            LazyHStack(spacing: 12) {
-                NavigationLink {
-                    LocalSongsView(title: L10n.t("Brani preferiti"), songs: { $0.favorites })
-                } label: {
-                    SpotlightCard(
-                        icon: "heart.fill",
-                        title: L10n.t("Brani preferiti"),
-                        subtitle: L10n.tf("I brani che ami · %d", library.favorites.count),
-                        coverUrl: library.favorites.first?.coverUrl,
-                        colors: [theme.accent, theme.accent.opacity(0.45)]
-                    )
+    /// Plain rows on the page: a tinted symbol, the name, how many and a chevron.
+    private var categories: some View {
+        VStack(spacing: 0) {
+            NavigationLink { LocalSongsView.favorites } label: {
+                categoryRow("heart.fill", 0xFF375F, L10n.t("Brani preferiti"), library.favorites.count)
+            }
+            NavigationLink { LocalSongsView.history } label: {
+                categoryRow("clock.arrow.circlepath", 0xFF9500, L10n.t("Cronologia"), library.history.count)
+            }
+            NavigationLink { FollowedArtistsView() } label: {
+                categoryRow("person.fill", 0xAF52DE, L10n.t("Artisti"), library.followedArtists.count)
+            }
+            if !library.downloads.isEmpty {
+                NavigationLink { LocalSongsView.downloads } label: {
+                    categoryRow("arrow.down.to.line", 0x34C759, L10n.t("Brani offline"), library.downloads.count)
                 }
+            }
+            Menu { importButtons } label: {
+                categoryRow("arrow.left.arrow.right", 0x0A84FF, L10n.t("Importa"), nil, divider: false)
+            }
+        }
+        .buttonStyle(PressScale(scale: Motion.rowPressScale, highlight: theme.pressHighlight))
+        .padding(.top, 6)
+    }
 
-                NavigationLink {
-                    LocalSongsView(title: L10n.t("Cronologia"), canClearHistory: true, songs: { $0.history })
-                } label: {
-                    SpotlightCard(
-                        icon: "clock.fill",
-                        title: L10n.t("Cronologia"),
-                        subtitle: "\(library.history.count)",
-                        coverUrl: library.history.first?.coverUrl,
-                        colors: [Color(red: 0.30, green: 0.49, blue: 1), Color(red: 0.16, green: 0.25, blue: 0.6)]
-                    )
-                }
+    private func categoryRow(_ icon: String, _ tint: Int, _ label: String, _ count: Int?, divider: Bool = true) -> some View {
+        HStack(spacing: 0) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 32)
+                .background(RGB(tint >> 16 & 0xFF, tint >> 8 & 0xFF, tint & 0xFF).color, in: .rect(cornerRadius: 8))
+                .padding(.trailing, 14)
+            Text(label).font(.system(size: 20)).foregroundStyle(theme.ink).lineLimit(1)
+            Spacer(minLength: 8)
+            if let count, count > 0 {
+                Text("\(count)").font(.system(size: 16)).foregroundStyle(theme.secondaryInk)
+                    .lflyNumeric(count)
+                    .padding(.trailing, 10)
+            }
+            Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.tertiaryInk)
+        }
+        .padding(.horizontal, Phone.gutter)
+        .frame(height: 54)
+        .contentShape(.rect)
+        .overlay(alignment: .bottom) {
+            if divider { Rectangle().fill(theme.ink.opacity(0.12)).frame(height: 0.5).padding(.leading, Phone.gutter + 46) }
+        }
+    }
 
-                NavigationLink {
-                    LocalSongsView(title: L10n.t("Brani offline"), songs: { $0.downloads })
-                } label: {
-                    SpotlightCard(
-                        icon: "arrow.down.circle.fill",
-                        title: L10n.t("Brani offline"),
-                        subtitle: L10n.tf("Disponibili offline · %d", library.downloads.count),
-                        coverUrl: library.downloads.first?.coverUrl,
-                        colors: [Color(red: 0.11, green: 0.73, blue: 0.33), Color(red: 0.05, green: 0.4, blue: 0.2)]
-                    )
-                }
+    // MARK: Followed artists
 
-                ForEach(library.playlists.prefix(3)) { p in
-                    NavigationLink { LocalPlaylistView(playlist: p) } label: {
-                        SpotlightCard(
-                            icon: "music.note.list",
-                            title: p.name,
-                            subtitle: L10n.tf("Playlist · %d brani", p.songs.count),
-                            coverUrl: p.coverUrl,
-                            colors: [Color(red: 0.52, green: 0.28, blue: 0.85), Color(red: 0.18, green: 0.12, blue: 0.32)]
-                        )
+    private var artistsRail: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            NavigationLink { FollowedArtistsView() } label: {
+                HStack(spacing: 4) {
+                    Text(L10n.t("Artisti seguiti")).font(.system(size: 22, weight: .bold)).tracking(-0.2).foregroundStyle(theme.ink)
+                    if query.isEmpty {
+                        Image(systemName: "chevron.right").font(.system(size: 16, weight: .semibold)).foregroundStyle(theme.tertiaryInk)
                     }
                 }
+                .contentShape(.rect)
             }
-            .scrollTargetLayout()
+            .buttonStyle(.plain)
+            .disabled(!query.isEmpty)
             .padding(.horizontal, Phone.gutter)
-        }
-        .scrollTargetBehavior(.viewAligned)
-        .scrollIndicators(.hidden)
-        .buttonStyle(.plain)
-    }
 
-    // MARK: Quick Access Pills
-
-    private var quickAccessPills: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 10) {
-                NavigationLink {
-                    LocalSongsView(title: L10n.t("Brani preferiti"), songs: { $0.favorites })
-                } label: {
-                    quickPill(icon: "heart.fill", title: L10n.t("Brani preferiti"), badge: library.favorites.count)
-                }
-                NavigationLink {
-                    LocalSongsView(title: L10n.t("Cronologia"), canClearHistory: true, songs: { $0.history })
-                } label: {
-                    quickPill(icon: "clock.fill", title: L10n.t("Cronologia"), badge: library.history.count)
-                }
-                NavigationLink {
-                    LocalSongsView(title: L10n.t("Brani offline"), songs: { $0.downloads })
-                } label: {
-                    quickPill(icon: "arrow.down.circle.fill", title: L10n.t("Brani offline"), badge: library.downloads.count)
-                }
-                NavigationLink {
-                    FollowedArtistsView()
-                } label: {
-                    quickPill(icon: "star.fill", title: L10n.t("Artisti seguiti"), badge: library.followedArtists.count)
-                }
-                Button {
-                    if spotify.connected {
-                        Task { await spotify.importNow() }
-                    } else {
-                        spotifySignIn = true
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(shownArtists) { a in
+                        NavigationLink(value: Item(kind: .artist, id: a.id, title: a.name, subtitle: nil, coverUrl: a.coverUrl, song: nil)) {
+                            VStack(spacing: 7) {
+                                ArtistPortrait(url: a.coverUrl, size: 84)
+                                Text(a.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.ink).lineLimit(1)
+                            }
+                            .frame(width: 88)
+                        }
+                        .buttonStyle(PressScale())
                     }
-                } label: {
-                    quickPill(icon: "square.and.arrow.down", title: L10n.t("Importa"), badge: nil)
                 }
+                .padding(.horizontal, Phone.gutter)
             }
-            .padding(.horizontal, Phone.gutter)
+            .scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
-        .buttonStyle(.plain)
-    }
-
-    private func quickPill(icon: String, title: String, badge: Int?) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: icon).font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.accent)
-            Text(title).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(theme.ink)
-            if let badge, badge > 0 {
-                Text("\(badge)")
-                    .font(.system(size: 11.5, weight: .bold))
-                    .foregroundStyle(theme.secondaryInk)
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 36)
-        .phoneGlassCapsule(interactive: true)
+        .padding(.top, 26)
     }
 
     // MARK: Playlists Section (Sort + Grid/List Toggle)
 
     private var playlistsHeader: some View {
-        HStack(spacing: 10) {
-            Text(L10n.t("Playlist"))
+        HStack(spacing: 0) {
+            Text(L10n.t("Le tue playlist"))
                 .font(.system(size: 22, weight: .bold))
+                .tracking(-0.2)
                 .foregroundStyle(theme.ink)
+                .lineLimit(1)
             Spacer()
             Menu {
-                Picker("", selection: $sort) {
+                Picker("", selection: $sort.animation(theme.fade(Motion.smooth))) {
                     ForEach(SortMode.allCases) { m in
                         Text(L10n.t(m.rawValue)).tag(m)
                     }
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Text(L10n.t(sort.rawValue)).font(.system(size: 13, weight: .semibold))
+                    Text(L10n.t(sort.rawValue)).font(.system(size: 15, weight: .medium))
                     Image(systemName: "arrow.up.arrow.down").font(.system(size: 12))
                 }
-                .foregroundStyle(theme.accent)
+                .foregroundStyle(theme.secondaryInk)
                 .padding(.horizontal, 10)
-                .frame(height: 32)
-                .phoneGlassCapsule(interactive: true)
+                .frame(height: 44)
+                .contentShape(.rect)
             }
 
             Button {
-                withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.2)) { isGrid.toggle() }
+                withAnimation(theme.fade(Motion.smooth)) { isGrid.toggle() }
             } label: {
                 Image(systemName: isGrid ? "list.bullet" : "square.grid.2x2")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(theme.ink)
-                    .frame(width: 32, height: 32)
-                    .phoneGlassCircle(interactive: true)
+                    .font(.system(size: 17))
+                    .lflySymbolReplace()
+                    .foregroundStyle(theme.secondaryInk)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.circle)
             }
+            .buttonStyle(PressScale(scale: Motion.glyphPressScale))
+            .accessibilityLabel(L10n.t(isGrid ? "Vista elenco" : "Vista griglia"))
         }
-        .padding(.horizontal, Phone.gutter)
-        .padding(.top, 8)
+        .padding(.leading, Phone.gutter)
+        .padding(.trailing, 8)
+        .padding(.top, 26)
+        .padding(.bottom, 8)
     }
 
-    private var emptyPlaylistsCard: some View {
-        VStack(spacing: 6) {
-            Image(systemName: "music.note.list").font(.system(size: 26)).foregroundStyle(theme.accent)
-            Text(L10n.t("Nessuna playlist")).font(.headline).foregroundStyle(theme.ink)
-            Text(L10n.t("Crea una playlist o importa le tue canzoni da Spotify con 1 click."))
-                .font(.subheadline)
-                .foregroundStyle(theme.secondaryInk)
-                .multilineTextAlignment(.center)
+    @ViewBuilder private var emptyPlaylistsCard: some View {
+        let searching = !query.isEmpty
+        VStack(spacing: 0) {
+            Image(systemName: searching ? "magnifyingglass" : "music.note.square.stack").font(.system(size: 38)).foregroundStyle(theme.tertiaryInk)
+                .padding(.bottom, 12)
+            Text(L10n.t(searching ? "Nessun risultato trovato" : "Nessuna playlist")).font(.system(size: 20, weight: .semibold)).foregroundStyle(theme.ink)
+            if !searching {
+                Text(L10n.t("Crea una playlist o importa le tue canzoni da Spotify con 1 click."))
+                    .font(.system(size: 15)).foregroundStyle(theme.secondaryInk)
+                    .padding(.top, 6)
+                HStack(spacing: 12) {
+                    Button { naming = true } label: {
+                        Text(L10n.t("Crea")).font(.system(size: 16, weight: .semibold)).foregroundStyle(theme.onAccent)
+                            .padding(.horizontal, 22).frame(height: 44).background(theme.accent, in: .capsule)
+                    }
+                    Menu { importButtons } label: {
+                        Text(L10n.t("Importa")).font(.system(size: 16, weight: .semibold)).foregroundStyle(theme.accent)
+                            .padding(.horizontal, 22).frame(height: 44).background(theme.ink.opacity(0.08), in: .capsule)
+                    }
+                }
+                .buttonStyle(PressScale())
+                .padding(.top, 18)
+            }
         }
+        .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
-        .padding(16)
-        .phoneGlass(radius: 24)
-        .padding(.horizontal, Phone.gutter)
+        .padding(.horizontal, 32)
+        .padding(.vertical, 28)
     }
+
+    private func playlistFacts(_ p: LocalPlaylist) -> String { "Playlist • \(songCount(p.songs.count))" }
 
     private var playlistsList: some View {
-        LazyVStack(spacing: 4) {
+        LazyVStack(spacing: 0) {
             ForEach(sortedPlaylists) { p in
                 NavigationLink { LocalPlaylistView(playlist: p) } label: {
-                    PlaylistRow(cover: p.coverUrl, title: p.name, subtitle: L10n.tf("Playlist · %d brani", p.songs.count))
+                    PlaylistRow(cover: AnyView(PlaylistCover(songs: p.songs)), title: p.name, subtitle: playlistFacts(p),
+                                divider: p.id != sortedPlaylists.last?.id, coverMatch: (layoutID(p.id, grid: false), layoutNS))
                 }
-                .buttonStyle(.plain)
-                .contextMenu {
-                    Button { player.play(p.songs) } label: { Label(L10n.t("Riproduci"), systemImage: "play.fill") }
-                    Button(L10n.t("Elimina"), systemImage: "trash", role: .destructive) { library.delete(p) }
-                }
+                .buttonStyle(PressScale(scale: Motion.rowPressScale, highlight: theme.pressHighlight))
+                .contextMenu { playlistMenu(p) }
+                .transition(theme.transition(.lflyRowRemoval))
             }
         }
+    }
+
+    @ViewBuilder private func playlistMenu(_ p: LocalPlaylist) -> some View {
+        Button { player.play(p.songs) } label: { Label(L10n.t("Riproduci"), systemImage: "play.fill") }
+        Button(L10n.t("Elimina"), systemImage: "trash", role: .destructive) {
+            withAnimation(theme.fade(Motion.snappy)) { library.delete(p) }
+        }
+    }
+
+    /// One id per playlist cover while motion is on (it morphs list ↔ grid); per layout when reduced.
+    private func layoutID(_ id: String, grid: Bool) -> String {
+        theme.motionReduced ? "\(id)-\(grid ? "g" : "l")" : id
     }
 
     private var playlistsGrid: some View {
-        let cols = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
-        return LazyVGrid(columns: cols, spacing: 16) {
+        let cols = [GridItem(.flexible(), spacing: 16), GridItem(.flexible(), spacing: 16)]
+        return LazyVGrid(columns: cols, spacing: 18) {
             ForEach(sortedPlaylists) { p in
                 NavigationLink { LocalPlaylistView(playlist: p) } label: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Artwork(url: p.coverUrl, radius: 14)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Color.clear
                             .aspectRatio(1, contentMode: .fit)
-                        Text(p.name)
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundStyle(theme.ink)
-                            .lineLimit(1)
-                        Text(L10n.tf("Playlist · %d brani", p.songs.count))
-                            .font(.system(size: 12))
-                            .foregroundStyle(theme.secondaryInk)
-                            .lineLimit(1)
+                            .overlay { PlaylistCover(songs: p.songs) }
+                            .clipShape(.rect(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(theme.ink.opacity(0.10), lineWidth: 0.5))
+                            .matchedGeometryEffect(id: layoutID(p.id, grid: true), in: layoutNS)
+                            .padding(.bottom, 7)
+                        Text(p.name).font(.system(size: 15, weight: .medium)).foregroundStyle(theme.ink).lineLimit(1)
+                        Text(playlistFacts(p)).font(.system(size: 13)).foregroundStyle(theme.secondaryInk).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.plain)
+                .contextMenu { playlistMenu(p) }
+                .buttonStyle(PressScale())
+                .transition(theme.transition(.lflyRowRemoval))
             }
         }
         .padding(.horizontal, Phone.gutter)
@@ -470,129 +527,210 @@ struct LibraryView: View {
     }
 }
 
-private struct SpotlightCard: View {
-    @Environment(PhoneTheme.self) private var theme
-    let icon: String
-    let title: String
-    let subtitle: String
-    let coverUrl: String?
-    let colors: [Color]
-
-    var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            if let coverUrl {
-                Artwork(url: coverUrl, radius: 20)
-                    .frame(width: 244, height: 148)
-                    .overlay(
-                        LinearGradient(
-                            colors: [.clear, colors[0].opacity(0.65), .black.opacity(0.84)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-            } else {
-                LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
-                    .frame(width: 244, height: 148)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 20, weight: .bold))
-                    .foregroundStyle(.white)
-                Spacer()
-                Text(title)
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(Color.white.opacity(0.80))
-                    .lineLimit(1)
-            }
-            .padding(14)
-        }
-        .frame(width: 244, height: 148)
-        .clipShape(.rect(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(theme.glassBorder, lineWidth: 0.5))
-    }
-}
-
 private struct PlaylistRow: View {
     @Environment(PhoneTheme.self) private var theme
-    let cover: String?
+    let cover: AnyView
     let title: String
     let subtitle: String
+    var divider = true
+    /// Set when the cover takes part in the list ↔ grid morph.
+    var coverMatch: (id: String, ns: Namespace.ID)? = nil
 
     var body: some View {
         HStack(spacing: 14) {
-            Artwork(url: cover, radius: 6).frame(width: 56, height: 56)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 16, weight: .semibold)).foregroundStyle(theme.ink).lineLimit(1)
-                Text(subtitle).font(.system(size: 13)).foregroundStyle(theme.secondaryInk).lineLimit(1)
+            Group {
+                if let coverMatch { cover.matchedGeometryEffect(id: coverMatch.id, in: coverMatch.ns) } else { cover }
             }
-            Spacer()
+            .frame(width: 60, height: 60)
+            .clipShape(.rect(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 17)).foregroundStyle(theme.ink)
+                Text(subtitle).font(.system(size: 14)).foregroundStyle(theme.secondaryInk)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.tertiaryInk)
         }
-        .padding(.horizontal, Phone.gutter).padding(.vertical, 4)
+        .padding(.horizontal, Phone.gutter).padding(.vertical, 8)
         .contentShape(.rect)
+        .overlay(alignment: .bottom) {
+            if divider { Rectangle().fill(theme.ink.opacity(0.12)).frame(height: 0.5).padding(.leading, Phone.gutter + 74) }
+        }
     }
 }
 
-/// A list of local songs (liked, downloaded, recent) with in-collection search & clear history.
+/// A round portrait, or a person where there is none.
+private struct ArtistPortrait: View {
+    @Environment(PhoneTheme.self) private var theme
+    let url: String?
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            Circle().fill(theme.ink.opacity(0.08))
+            if let url, !url.isEmpty {
+                Artwork(url: url, radius: size / 2)
+            } else {
+                Image(systemName: "person.fill").font(.system(size: size / 3)).foregroundStyle(theme.secondaryInk)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+/// Songs of the Library (liked, recent, downloaded) or of a mix: the header with Play and Shuffle, then
+/// the songs, with search inside.
 struct LocalSongsView: View {
     @Environment(Library.self) private var library
     @Environment(Player.self) private var player
     @Environment(PhoneTheme.self) private var theme
     let title: String
-    var canClearHistory: Bool = false
+    var subtitle: String?
+    /// The cover, or a symbol on its two colours.
+    var coverUrl: String?
+    var symbol = "music.note.list"
+    var colors: [Color] = []
+    var empty: (title: String, message: String)?
+    var canClearHistory = false
+    var downloads = false
+    var onSave: (() -> Void)?
     let songs: (Library) -> [Song]
 
+    static var favorites: LocalSongsView {
+        LocalSongsView(title: L10n.t("Brani preferiti"), subtitle: L10n.t("I brani che ami"), symbol: "heart.fill",
+                       colors: [RGB(0xFF, 0x37, 0x5F).color, RGB(0x9C, 0x27, 0xB0).color],
+                       empty: (L10n.t("Nessun brano preferito"), L10n.t("Tocca il cuore su un brano per aggiungerlo qui.")),
+                       downloads: true, songs: { $0.favorites })
+    }
+
+    static var history: LocalSongsView {
+        LocalSongsView(title: L10n.t("Cronologia"), subtitle: L10n.t("Ascoltati di recente"), symbol: "clock.arrow.circlepath",
+                       colors: [RGB(0xFF, 0x9F, 0x43).color, RGB(0xFF, 0x47, 0x57).color],
+                       empty: (L10n.t("Nessuna cronologia"), L10n.t("I brani che ascolti appariranno qui.")),
+                       canClearHistory: true, songs: { $0.history })
+    }
+
+    static var downloads: LocalSongsView {
+        LocalSongsView(title: L10n.t("Brani offline"), subtitle: L10n.t("Disponibili offline"), symbol: "arrow.down.to.line",
+                       colors: [RGB(0x2E, 0xD5, 0x73).color, RGB(0x1E, 0x90, 0xFF).color],
+                       empty: (L10n.t("Nessun brano offline"), L10n.t("Scarica i brani che ami per ascoltarli anche senza connessione.")),
+                       songs: { $0.downloads })
+    }
+
     @State private var query = ""
+    @State private var searchOpen = false
     @State private var confirmClear = false
+    @State private var collapsed = false
+    @State private var saved = false
+    @FocusState private var focused: Bool
 
     var body: some View {
         let all = songs(library)
-        let filtered = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? all
-            : all.filter {
-                $0.title.localizedCaseInsensitiveContains(query) || $0.artist.localizedCaseInsensitiveContains(query)
-            }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = q.isEmpty ? all : all.filter {
+            $0.title.localizedCaseInsensitiveContains(q) || $0.artist.localizedCaseInsensitiveContains(q)
+                || ($0.album?.localizedCaseInsensitiveContains(q) ?? false)
+        }
 
-        List {
-            if !all.isEmpty {
-                PlayShuffleButtons { player.play(filtered) } shuffle: { player.play(filtered.shuffled()) }
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                if searchOpen {
+                    CollectionSearchField(text: $query).focused($focused)
+                        .transition(theme.transition(.lflyEdge(.top)))
+                }
+                if q.isEmpty {
+                    CollectionHero(title: title, subtitle: subtitle, songs: all, downloads: downloads) {
+                        player.play(all)
+                    } shuffle: {
+                        player.play(all.shuffled())
+                    } artwork: {
+                        if colors.isEmpty {
+                            Artwork(url: coverUrl, radius: 0)
+                        } else {
+                            LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                                .overlay { Image(systemName: symbol).font(.system(size: 76)).foregroundStyle(.white) }
+                        }
+                    }
+                }
+                if filtered.isEmpty {
+                    CollectionEmptyState(icon: q.isEmpty ? symbol : "magnifyingglass",
+                                         title: q.isEmpty ? (empty?.title ?? title) : L10n.t("Nessun risultato trovato"),
+                                         message: q.isEmpty ? (empty?.message ?? L10n.t("Ancora niente qui.")) : "")
+                } else {
+                    CollectionSectionHeader(title: L10n.tf("Brani (%d)", filtered.count), detail: collectionDuration(filtered))
+                    // Stable ids (a song can repeat in history) so removals and filtering animate the right rows.
+                    ForEach(stableEntries(filtered) { $0.id }) { entry in
+                        CollectionTrackRow(song: entry.value) { player.play(filtered, from: entry.index) }
+                            .transition(theme.transition(.lflyRowRemoval))
+                    }
+                }
             }
-            ForEach(Array(filtered.enumerated()), id: \.offset) { i, song in
-                Button { player.play(filtered, from: i) } label: { SongRow(song: song) }
-                    .buttonStyle(.plain)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-            }
+            .animation(theme.fade(Motion.smooth), value: filtered.map(\.id))
+            .padding(.bottom, 24)
         }
-        .listStyle(.plain)
-        .searchable(text: $query, prompt: L10n.t("Cerca in questa raccolta…"))
+        .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.immediately)
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 260 } action: { _, c in collapsed = c }
         .phonePage()
-        .overlay {
-            if all.isEmpty {
-                ContentUnavailableView(title, systemImage: "music.note.list", description: Text(L10n.t("Ancora niente qui.")))
-            }
-        }
-        .navigationTitle(title)
+        .navigationTitle(collapsed || searchOpen ? title : "")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if canClearHistory && !all.isEmpty {
-                    Button(L10n.t("Svuota cronologia"), role: .destructive) { confirmClear = true }
+                if !all.isEmpty {
+                    Button {
+                        withAnimation(theme.fade(Motion.smooth)) {
+                            searchOpen.toggle()
+                            if !searchOpen { query = "" }
+                        }
+                        focused = searchOpen
+                    } label: { Image(systemName: searchOpen ? "xmark" : "magnifyingglass") }
+                    .accessibilityLabel(L10n.t("Cerca in questa raccolta…"))
                 }
-                if !filtered.isEmpty {
-                    Button { player.play(filtered.shuffled()) } label: { Image(systemName: "shuffle") }
-                        .accessibilityLabel(L10n.t("Casuale"))
+                if let onSave {
+                    Button {
+                        onSave()
+                        saved = true
+                        ToastCenter.shared.show(L10n.t("Salvata nella libreria"), icon: "checkmark.circle")
+                    } label: { Image(systemName: saved ? "checkmark" : "plus") }
+                    .disabled(saved)
+                    .accessibilityLabel(L10n.t("Salva nella libreria"))
+                }
+                if canClearHistory, !all.isEmpty {
+                    Button { confirmClear = true } label: { Image(systemName: "trash") }
+                        .accessibilityLabel(L10n.t("Svuota cronologia"))
                 }
             }
         }
         .confirmationDialog(L10n.t("Svuota cronologia"), isPresented: $confirmClear, titleVisibility: .visible) {
-            Button(L10n.t("Svuota cronologia"), role: .destructive) { library.clearHistory() }
+            Button(L10n.t("Svuota cronologia"), role: .destructive) {
+                withAnimation(theme.fade(Motion.exit())) { library.clearHistory() }
+            }
         }
+    }
+}
+
+/// The search field of a collection.
+struct CollectionSearchField: View {
+    @Environment(PhoneTheme.self) private var theme
+    @Binding var text: String
+    var hint = L10n.t("Cerca in questa raccolta…")
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").font(.system(size: 15)).foregroundStyle(theme.secondaryInk)
+            TextField("", text: $text, prompt: Text(hint).foregroundStyle(theme.secondaryInk))
+                .foregroundStyle(theme.ink)
+                .autocorrectionDisabled()
+            if !text.isEmpty {
+                Button { text = "" } label: { Image(systemName: "xmark").font(.system(size: 14)).foregroundStyle(theme.secondaryInk) }
+                    .buttonStyle(PressScale(scale: Motion.glyphPressScale))
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 42)
+        .phoneGlass(radius: 16)
+        .padding(.horizontal, Phone.gutter)
+        .padding(.vertical, 6)
     }
 }
 
@@ -605,6 +743,9 @@ struct LocalPlaylistView: View {
     let playlist: LocalPlaylist
 
     @State private var query = ""
+    @State private var searchOpen = false
+    @State private var collapsed = false
+    @FocusState private var focused: Bool
     @State private var reordering = false
     @State private var renaming = false
     @State private var draftName = ""
@@ -615,22 +756,33 @@ struct LocalPlaylistView: View {
         let filtered = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? p.songs
             : p.songs.filter { $0.title.localizedCaseInsensitiveContains(query) || $0.artist.localizedCaseInsensitiveContains(query) }
-        let dl = library.collectionDownloadProgress(for: p.songs)
 
         List {
-            if !p.songs.isEmpty {
-                PlayShuffleButtons { player.play(filtered) } shuffle: { player.play(filtered.shuffled()) }
+            if query.isEmpty {
+                PlaylistHero(title: p.name, songs: p.songs, owner: L10n.t("Creato da te")) { player.play(p.songs) } shuffle: {
+                    player.play(p.songs.shuffled())
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
+            if searchOpen {
+                CollectionSearchField(text: $query).focused($focused)
+                    .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
-            ForEach(Array(filtered.enumerated()), id: \.offset) { i, song in
-                Button { player.play(filtered, from: i) } label: { SongRow(song: song) }
-                    .buttonStyle(.plain)
+            // Stable ids so swipe-delete, reorder and filtering animate the right rows.
+            ForEach(stableEntries(filtered) { $0.id }) { entry in
+                CollectionTrackRow(song: entry.value, compact: true) { player.play(filtered, from: entry.index) }
+                    .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
             .onDelete { idx in
-                idx.map { filtered[$0] }.forEach { library.remove($0, from: p) }
+                withAnimation(theme.fade(Motion.snappy)) {
+                    idx.map { filtered[$0] }.forEach { library.remove($0, from: p) }
+                }
             }
             .onMove { from, to in
                 if query.isEmpty {
@@ -640,43 +792,45 @@ struct LocalPlaylistView: View {
         }
         .listStyle(.plain)
         .environment(\.editMode, .constant(reordering ? .active : .inactive))
-        .searchable(text: $query, prompt: L10n.t("Cerca in questa raccolta…"))
         .phonePage()
         .overlay {
             if p.songs.isEmpty {
-                ContentUnavailableView(p.name, systemImage: "music.note.list", description: Text(L10n.t("Aggiungi brani dal menu di un brano: tieni premuto.")))
+                VStack {
+                    Spacer()
+                    CollectionEmptyState(icon: "music.note.list", title: L10n.t("Questa playlist è vuota"),
+                                         message: L10n.t("Aggiungi brani dal menu di un brano: tieni premuto."))
+                }
+                .allowsHitTesting(false)
+                .transition(theme.transition(.lflyAppear))
             }
         }
-        .navigationTitle(p.name)
+        .animation(theme.fade(Motion.smooth), value: p.songs.isEmpty)
+        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 280 } action: { _, c in collapsed = c }
+        .navigationTitle(reordering ? L10n.t("Riordina") : (collapsed || searchOpen ? p.name : ""))
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    if dl.done == dl.total && dl.total > 0 {
-                        p.songs.forEach { library.removeDownload($0) }
-                    } else {
-                        library.downloadCollection(p.songs, using: model.core)
-                    }
-                } label: {
-                    if dl.active {
-                        ProgressView(value: Double(dl.done), total: Double(max(dl.total, 1)))
-                            .progressViewStyle(.circular)
-                            .controlSize(.small)
-                    } else if dl.total > 0 && dl.done == dl.total {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(theme.accent)
-                    } else {
-                        Image(systemName: "arrow.down.circle")
-                    }
+                if reordering {
+                    Button { withAnimation(theme.fade(Motion.smooth)) { reordering = false } } label: { Image(systemName: "checkmark") }
+                        .accessibilityLabel(L10n.t("Fine riordinamento"))
                 }
-                .disabled(p.songs.isEmpty)
-
                 Menu {
+                    if !p.songs.isEmpty {
+                        Button {
+                            withAnimation(theme.fade(Motion.smooth)) {
+                                searchOpen.toggle()
+                                if !searchOpen { query = "" }
+                            }
+                            focused = searchOpen
+                        } label: { Label(L10n.t("Cerca in questa raccolta…"), systemImage: "magnifyingglass") }
+                    }
                     Button {
                         draftName = p.name
                         renaming = true
                     } label: { Label(L10n.t("Rinomina playlist"), systemImage: "pencil") }
 
                     Button {
-                        reordering.toggle()
+                        withAnimation(theme.fade(Motion.smooth)) { reordering.toggle() }
                     } label: {
                         Label(reordering ? L10n.t("Fine riordinamento") : L10n.t("Riordina"), systemImage: "line.3.horizontal")
                     }
@@ -735,9 +889,12 @@ private struct MergePlaylistsSheet: View {
                                 Spacer()
                                 Image(systemName: on ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(on ? theme.accent : .secondary)
+                                    .lflySymbolReplace()
+                                    .lflyBounce(on)
                             }
                         }
                         .buttonStyle(.plain)
+                        .sensoryFeedback(.selection, trigger: on)
                     }
                 }
             }
@@ -763,38 +920,68 @@ private struct MergePlaylistsSheet: View {
 private struct FollowedArtistsView: View {
     @Environment(Library.self) private var library
     @Environment(PhoneTheme.self) private var theme
+    @State private var query = ""
+    @State private var searchOpen = false
+    @FocusState private var focused: Bool
 
     var body: some View {
-        List {
-            ForEach(library.followedArtists) { a in
-                NavigationLink(value: Item(kind: .artist, id: a.id, title: a.name, subtitle: nil, coverUrl: a.coverUrl, song: nil)) {
-                    HStack(spacing: 12) {
-                        Artwork(url: a.coverUrl, radius: 24).frame(width: 48, height: 48)
-                        Text(a.name).font(.system(size: 16, weight: .semibold)).foregroundStyle(theme.ink)
-                    }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shown = q.isEmpty ? library.followedArtists : library.followedArtists.filter { $0.name.localizedCaseInsensitiveContains(q) }
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                if searchOpen {
+                    CollectionSearchField(text: $query).focused($focused)
+                        .transition(theme.transition(.lflyEdge(.top)))
                 }
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .swipeActions {
-                    Button(role: .destructive) {
-                        library.toggleFollowArtist(id: a.id, name: a.name, coverUrl: a.coverUrl)
-                    } label: {
-                        Label(L10n.t("Elimina"), systemImage: "star.slash")
+                if shown.isEmpty {
+                    CollectionEmptyState(icon: q.isEmpty ? "person.fill" : "magnifyingglass",
+                                         title: L10n.t(q.isEmpty ? "Nessun artista seguito" : "Nessun risultato trovato"),
+                                         message: q.isEmpty ? L10n.t("Gli artisti che segui compariranno qui.") : "")
+                }
+                ForEach(shown) { a in
+                    NavigationLink(value: Item(kind: .artist, id: a.id, title: a.name, subtitle: nil, coverUrl: a.coverUrl, song: nil)) {
+                        HStack(spacing: 14) {
+                            ArtistPortrait(url: a.coverUrl, size: 52)
+                            Text(a.name).font(.system(size: 16, weight: .medium)).foregroundStyle(theme.ink).lineLimit(1)
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.tertiaryInk)
+                        }
+                        .padding(.horizontal, Phone.gutter).padding(.vertical, 8)
+                        .contentShape(.rect)
+                        .overlay(alignment: .bottom) {
+                            if a.id != shown.last?.id {
+                                Rectangle().fill(theme.ink.opacity(0.12)).frame(height: 0.5).padding(.leading, Phone.gutter + 66)
+                            }
+                        }
                     }
+                    .buttonStyle(PressScale(scale: Motion.rowPressScale, highlight: theme.pressHighlight))
+                    .contextMenu {
+                        Button(L10n.t("Elimina"), systemImage: "star.slash", role: .destructive) {
+                            withAnimation(theme.fade(Motion.snappy)) {
+                                library.toggleFollowArtist(id: a.id, name: a.name, coverUrl: a.coverUrl)
+                            }
+                        }
+                    }
+                    .transition(theme.transition(.lflyRowRemoval))
                 }
             }
+            .animation(theme.fade(Motion.smooth), value: shown.map(\.id))
+            .padding(.bottom, 24)
         }
-        .listStyle(.plain)
+        .scrollIndicators(.hidden)
         .phonePage()
-        .overlay {
-            if library.followedArtists.isEmpty {
-                ContentUnavailableView(
-                    L10n.t("Nessun artista seguito"),
-                    systemImage: "star",
-                    description: Text(L10n.t("Gli artisti che segui compariranno qui."))
-                )
+        .navigationTitle(L10n.t("Artisti seguiti"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !library.followedArtists.isEmpty {
+                Button {
+                    withAnimation(theme.fade(Motion.smooth)) {
+                        searchOpen.toggle()
+                        if !searchOpen { query = "" }
+                    }
+                    focused = searchOpen
+                } label: { Image(systemName: searchOpen ? "xmark" : "magnifyingglass") }
             }
         }
-        .navigationTitle(L10n.t("Artisti seguiti"))
     }
 }

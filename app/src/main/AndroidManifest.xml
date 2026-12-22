@@ -13,6 +13,15 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- The alarm clock (alarm/): rings on time, over the lock screen, and is set again after a
+         restart. USE_EXACT_ALARM is granted at install from Android 13; before, the listener can
+         revoke SCHEDULE_EXACT_ALARM. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Party (nearby listening session): Bluetooth LE scan/advertise for peer discovery -->
     <uses-permission
@@ -38,6 +47,11 @@
         tools:targetApi="tiramisu" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+
+    <!-- "Che canzone è?" opens Shazam where Google's song search is missing. -->
+    <queries>
+        <package android:name="com.shazam.android" />
+    </queries>
 
     <application
         android:name=".SonoraApp"
@@ -124,9 +138,68 @@
             android:name=".update.InstallStatusReceiver"
             android:exported="false" />
 
+        <!-- The alarm clock that wakes up with a song. -->
+        <service
+            android:name=".alarm.AlarmService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="false" />
+        <activity
+            android:name=".alarm.AlarmActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Sonora"
+            android:turnScreenOn="true"
+            tools:targetApi="o_mr1" />
+        <receiver
+            android:name=".alarm.AlarmReceiver"
+            android:exported="false" />
+        <!-- Turned on by AlarmCenter only while an alarm is set. -->
+        <receiver
+            android:name=".alarm.AlarmRescheduleReceiver"
+            android:enabled="false"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Direct inline reply from LFly Chat notifications. -->
         <receiver
             android:name=".chat.ChatReplyReceiver"
+            android:exported="false" />
+
+        <!-- Home-screen widgets: the player and the recent songs, and their buttons. -->
+        <receiver
+            android:name=".widget.PlayerWidget"
+            android:exported="false"
+            android:label="@string/widget_player">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_player_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.RecentWidget"
+            android:exported="false"
+            android:label="@string/widget_recent">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_recent_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.WidgetActionReceiver"
             android:exported="false" />
 
         <!-- Needed for the system output switcher to offer Cast devices for LFly's music. -->

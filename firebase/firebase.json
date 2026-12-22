@@ -2,5 +2,18 @@
   "firestore": {
     "database": "(default)",
     "rules": "firestore.rules"
+  },
+  "hosting": {
+    "public": "public",
+    "ignore": [
+      "privacy.template.html",
+      "**/.*"
+    ],
+    "rewrites": [
+      {
+        "source": "/privacy",
+        "destination": "/privacy.html"
+      }
+    ]
   }
 }

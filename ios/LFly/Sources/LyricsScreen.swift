@@ -41,11 +41,14 @@ struct LyricsScreen: View {
                     LyricsSyncOffsetBar()
                         .padding(.horizontal, 20)
                         .padding(.bottom, 6)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                        .transition(theme.transition(.opacity.combined(with: .move(edge: .top))))
                 }
                 content.frame(maxHeight: .infinity)
+                    .animation(theme.fade(Motion.smooth), value: contentState)
                 LyricsFooter(sourcesOpen: $sourcesOpen, languagesOpen: $languagesOpen, syncBarOpen: $syncBarOpen)
             }
+            // The bar is toggled from a Menu (no animation there), so animate it here.
+            .animation(theme.fade(Motion.snappy), value: syncBarOpen)
             .padding(.top, insets.top)
             .padding(.bottom, insets.bottom)
         }
@@ -74,6 +77,9 @@ struct LyricsScreen: View {
                 Text(player.current.map { "\($0.artist) — \($0.title)" } ?? "")
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
+                    .id(player.current?.id)
+                    .transition(.opacity)
+                    .animation(theme.fade(Motion.crossfade), value: player.current?.id)
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 12)
@@ -84,6 +90,14 @@ struct LyricsScreen: View {
         .padding(.vertical, 8)
     }
 
+    /// Which state is on screen, so loading → lines → "not found" crossfade instead of swapping.
+    private var contentState: Int {
+        if player.lyricsLoading && player.lyrics == nil { return 0 }
+        if let l = player.lyrics, !l.lines.isEmpty { return 1 }
+        if let plain = player.lyrics?.plain, !plain.isEmpty { return 2 }
+        return 3
+    }
+
     @ViewBuilder
     private var content: some View {
         if player.lyricsLoading && player.lyrics == nil {
@@ -91,6 +105,7 @@ struct LyricsScreen: View {
                 ProgressView().tint(theme.accent).controlSize(.large)
                 Text(L10n.t("Caricamento testi sincronizzati...")).foregroundStyle(.white.opacity(0.7))
             }
+            .transition(theme.transition(.lflyAppear))
         } else if let l = player.lyrics, !l.lines.isEmpty {
             SyncedLyricsList(
                 lines: l.lines,
@@ -99,6 +114,7 @@ struct LyricsScreen: View {
                 romanize: prefs.romanize,
                 syncOffsetMs: prefs.syncOffsetMs
             )
+            .transition(theme.transition(.lflyAppear))
         } else if let plain = player.lyrics?.plain, !plain.isEmpty {
             ScrollView {
                 let rom = prefs.romanize ? LyricsTiming.romanizeText(plain) : ""
@@ -110,6 +126,7 @@ struct LyricsScreen: View {
                     .padding(.horizontal, 24)
                     .padding(.vertical, 16)
             }
+            .transition(theme.transition(.lflyAppear))
         } else {
             VStack(spacing: 8) {
                 Image(systemName: "music.note").font(.system(size: 48)).foregroundStyle(.white.opacity(0.4))
@@ -123,6 +140,7 @@ struct LyricsScreen: View {
                     .multilineTextAlignment(.center)
             }
             .padding(.horizontal, 32)
+            .transition(theme.transition(.lflyAppear))
         }
     }
 
@@ -158,7 +176,7 @@ struct LyricsScreen: View {
                 out[i] = r.targetText
             }
         }
-        withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.3)) { translations = out }
+        withAnimation(theme.motionReduced ? nil : .easeOut(duration: 0.3)) { translations = out }
     }
 }
 
@@ -186,6 +204,7 @@ struct LyricsSyncOffsetBar: View {
                 .font(.system(size: 14, weight: .bold))
                 .monospacedDigit()
                 .foregroundStyle(prefs.syncOffsetMs == 0 ? .white.opacity(0.75) : theme.accent)
+                .lflyNumeric(prefs.syncOffsetMs, countsDown: prefs.syncOffsetMs < 0)
 
             if prefs.syncOffsetMs != 0 {
                 Button {
@@ -195,6 +214,7 @@ struct LyricsSyncOffsetBar: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(theme.accent)
                 }
+                .transition(theme.transition(.lflyPop))
             }
 
             Spacer()
@@ -211,7 +231,9 @@ struct LyricsSyncOffsetBar: View {
             }
         }
         .foregroundStyle(.white)
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale())
+        .animation(theme.fade(Motion.snappy), value: prefs.syncOffsetMs != 0)
+        .sensoryFeedback(.selection, trigger: prefs.syncOffsetMs)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Color.white.opacity(0.10), in: .rect(cornerRadius: 16))
@@ -234,7 +256,7 @@ struct SyncedLyricsList: View {
     @State private var followPausedUntil = Date.distantPast
 
     var body: some View {
-        TimelineView(.animation(paused: !player.isPlaying || theme.reduceMotion)) { tl in
+        TimelineView(.animation(paused: !player.isPlaying || theme.motionReduced)) { tl in
             let now = max(0, Int64(player.livePosition(at: tl.date) * 1000) + Int64(syncOffsetMs))
             let active = LyricsTiming.activeLine(lines, at: now)
             ScrollViewReader { proxy in
@@ -249,7 +271,7 @@ struct SyncedLyricsList: View {
                                     startMs: line.timeMs,
                                     endMs: lines[safe: i + 1]?.timeMs ?? (line.timeMs + 4000),
                                     nowMs: now,
-                                    reduceMotion: theme.reduceMotion
+                                    reduceMotion: theme.motionReduced
                                 )
                                 .id(i)
                             } else {
@@ -263,7 +285,7 @@ struct SyncedLyricsList: View {
                                     romanize: romanize,
                                     translation: translations[i],
                                     fontSize: fontSize,
-                                    reduceMotion: theme.reduceMotion
+                                    reduceMotion: theme.motionReduced
                                 )
                                 .id(i)
                                 .onTapGesture {
@@ -284,7 +306,7 @@ struct SyncedLyricsList: View {
                 }
                 .onChange(of: active, initial: true) { _, i in
                     guard i >= 0, Date.now >= followPausedUntil else { return }
-                    withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.24)) {
+                    withAnimation(theme.anim(Motion.emphasizedSpring)) {
                         proxy.scrollTo(i, anchor: UnitPoint(x: 0.5, y: focalY))
                     }
                 }
@@ -374,6 +396,8 @@ private struct LineView: View {
         .opacity(alpha)
         .blur(radius: blur)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: state)
+        // Neighbouring lines settle one after another (a gentle wave out from the active line).
+        .animation(reduceMotion ? nil : Motion.smooth.delay(Motion.stagger(min(distance, 6))), value: distance)
         .contentShape(.rect)
     }
 }
@@ -396,7 +420,7 @@ private struct KaraokeLine: View {
                         text: w.text,
                         state: i < active ? .sung : i == active ? .active : .future,
                         fontSize: fontSize,
-                        reduceMotion: theme.reduceMotion
+                        reduceMotion: theme.motionReduced
                     )
                 }
             }
@@ -473,6 +497,10 @@ private struct LyricsFooter: View {
     @Binding var languagesOpen: Bool
     @Binding var syncBarOpen: Bool
     @State private var dragFraction: Double?
+    @State private var prevTaps = 0
+    @State private var nextTaps = 0
+    @State private var playTaps = 0
+    @Environment(PhoneTheme.self) private var theme
 
     var body: some View {
         let duration = max(player.duration, 1)
@@ -485,9 +513,12 @@ private struct LyricsFooter: View {
                     Capsule().fill(.white.opacity(0.2))
                     Capsule().fill(.white).frame(width: g.size.width * fraction)
                 }
-                .frame(height: 6)
+                .frame(height: dragFraction == nil ? 6 : 9)
+                .scaleEffect(x: dragFraction == nil ? 1 : Motion.seekGrow, y: 1, anchor: .center)
                 .frame(maxHeight: .infinity)
                 .contentShape(.rect)
+                .animation(theme.motionReduced ? nil : .spring(duration: 0.25), value: dragFraction == nil)
+                .sensoryFeedback(.selection, trigger: dragFraction == nil)
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { dragFraction = min(max($0.location.x / g.size.width, 0), 1) }
@@ -514,16 +545,19 @@ private struct LyricsFooter: View {
                     Image(systemName: "shuffle")
                         .font(.system(size: 22))
                         .foregroundStyle(.white.opacity(player.shuffle ? 1 : 0.55))
+                        .lflyBounce(player.shuffle)
+                        .animation(theme.fade(Motion.snappy), value: player.shuffle)
                         .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(L10n.t("Casuale"))
+                .sensoryFeedback(.selection, trigger: player.shuffle)
                 Spacer()
-                Button { player.previous() } label: {
-                    Image(systemName: "backward.fill").font(.system(size: 30)).frame(width: 48, height: 48)
+                Button { prevTaps += 1; player.previous() } label: {
+                    Image(systemName: "backward.fill").font(.system(size: 30)).lflyBounce(prevTaps).frame(width: 48, height: 48)
                 }
                 .accessibilityLabel(L10n.t("Brano precedente"))
                 Spacer()
-                Button { player.toggle() } label: {
+                Button { playTaps += 1; player.toggle() } label: {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 40))
                         .contentTransition(.symbolEffect(.replace))
@@ -531,14 +565,16 @@ private struct LyricsFooter: View {
                 }
                 .accessibilityLabel(player.isPlaying ? L10n.t("Pausa") : L10n.t("Riproduci"))
                 Spacer()
-                Button { player.next() } label: {
-                    Image(systemName: "forward.fill").font(.system(size: 30)).frame(width: 48, height: 48)
+                Button { nextTaps += 1; player.next() } label: {
+                    Image(systemName: "forward.fill").font(.system(size: 30)).lflyBounce(nextTaps).frame(width: 48, height: 48)
                 }
                 .accessibilityLabel(L10n.t("Brano successivo"))
                 Spacer()
                 LyricsOptionsMenu(sourcesOpen: $sourcesOpen, languagesOpen: $languagesOpen, syncBarOpen: $syncBarOpen)
             }
-            .buttonStyle(PressScale())
+            .buttonStyle(PressScale(scale: Motion.glyphPressScale))
+            .sensoryFeedback(.impact(weight: .medium), trigger: playTaps)
+            .sensoryFeedback(.selection, trigger: prevTaps + nextTaps)
 
             Spacer().frame(height: 18)
         }

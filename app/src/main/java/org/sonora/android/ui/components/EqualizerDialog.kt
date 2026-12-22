@@ -1,5 +1,16 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.pressScale
+import org.sonora.android.ui.theme.MotionTokens
+import org.sonora.android.ui.theme.MotionSpecs
+import org.sonora.android.ui.theme.Durations
+import org.sonora.android.ui.theme.Springs
+import org.sonora.android.ui.theme.LocalMotionPreferences
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import androidx.compose.runtime.key
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -568,11 +579,21 @@ private fun PresetSelectorSection(
             ) {
                 EqualizerPreset.entries.forEach { preset ->
                     val isSelected = preset == currentPreset
-                    val pillBg = if (isSelected) SonoraEmerald else SonoraSurfaceHighlight
-                    val pillText = if (isSelected) Color.Black else SonoraTextPrimary
+                    // The selection cross-fades from pill to pill.
+                    val pillBg by animateColorAsState(
+                        if (isSelected) SonoraEmerald else SonoraSurfaceHighlight,
+                        MotionSpecs.enter(Durations.MICRO),
+                        label = "eqPresetPill"
+                    )
+                    val pillText by animateColorAsState(
+                        if (isSelected) Color.Black else SonoraTextPrimary,
+                        MotionSpecs.enter(Durations.MICRO),
+                        label = "eqPresetPillText"
+                    )
 
                     Box(
                         modifier = Modifier
+                            .pressScale(pressedScale = MotionTokens.CONTROL_PRESS_SCALE)
                             .clip(RoundedCornerShape(20.dp))
                             .background(pillBg)
                             .clickable(enabled = isEnabled) { onPresetSelected(preset) }
@@ -640,9 +661,19 @@ private fun GraphicEqualizerSection(
 
             Spacer(modifier = Modifier.height(14.dp))
 
+            // Picking a preset (or a tap / double tap) glides every band and the curve to the new
+            // gains; a band being dragged follows the finger at once. The glide is drawing only:
+            // gestures, haptics and the readout work on the real gains.
+            var draggingBand by remember { mutableStateOf(-1) }
+            val shownBands = bands.map { band ->
+                key(band.index) {
+                    band.copy(gainDb = rememberGlidingGain(band.gainDb, snap = draggingBand == band.index))
+                }
+            }
+
             // Visual Frequency Response Curve Canvas
             FrequencyCurveGraph(
-                bands = bands,
+                bands = shownBands,
                 isEnabled = isEnabled,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -659,17 +690,36 @@ private fun GraphicEqualizerSection(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                bands.forEach { band ->
+                bands.forEachIndexed { i, band ->
                     VerticalEqualizerBandSlider(
                         band = band,
+                        shownGainDb = shownBands[i].gainDb,
                         isEnabled = isEnabled,
                         onGainChange = { newGain -> onBandGainChange(band.index, newGain) },
+                        onDragActive = { active ->
+                            if (active) draggingBand = band.index
+                            else if (draggingBand == band.index) draggingBand = -1
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
         }
     }
+}
+
+/** Gains that jump more than this glide to the new value; smaller steps (a drag) snap. */
+private const val EQ_GLIDE_THRESHOLD_DB = 1f
+
+@Composable
+private fun rememberGlidingGain(target: Float, snap: Boolean = false): Float {
+    val reduceMotion = LocalMotionPreferences.current.reduceMotion
+    val gain = remember { Animatable(target) }
+    LaunchedEffect(target, snap) {
+        if (snap || reduceMotion || kotlin.math.abs(target - gain.value) <= EQ_GLIDE_THRESHOLD_DB) gain.snapTo(target)
+        else gain.animateTo(target, Springs.smooth())
+    }
+    return gain.value
 }
 
 /**
@@ -785,7 +835,10 @@ private fun VerticalEqualizerBandSlider(
     band: EqualizerBand,
     isEnabled: Boolean,
     onGainChange: (Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Gain drawn by the thumb and fill: glides on a preset change; [band] is the real value. */
+    shownGainDb: Float = band.gainDb,
+    onDragActive: (Boolean) -> Unit = {}
 ) {
     val totalHeight = 150.dp
     val trackWidth = 6.dp
@@ -829,6 +882,8 @@ private fun VerticalEqualizerBandSlider(
 
         val latestGain by rememberUpdatedState(band.gainDb)
         val latestOnChange by rememberUpdatedState(onGainChange)
+        val latestOnDragActive by rememberUpdatedState(onDragActive)
+        val bandHaptics = rememberLFlyHaptics()
 
         // Interactive Vertical Slider Track & Thumb
         BoxWithConstraints(
@@ -864,12 +919,21 @@ private fun VerticalEqualizerBandSlider(
                     // rounded on its own, would round back to where it was.
                     var dragGain = 0f
                     detectVerticalDragGestures(
-                        onDragStart = { dragGain = latestGain }
+                        onDragStart = {
+                            dragGain = latestGain
+                            latestOnDragActive(true)
+                        },
+                        onDragEnd = { latestOnDragActive(false) },
+                        onDragCancel = { latestOnDragActive(false) }
                     ) { change, dragAmount ->
                         change.consume()
                         dragGain = (dragGain - dragAmount / usableTrackHeight * 30f).coerceIn(-15f, 15f)
                         val rounded = (dragGain * 2f).roundToInt() / 2f
-                        if (rounded != latestGain) latestOnChange(rounded)
+                        if (rounded != latestGain) {
+                            // A light tick on each whole dB, like a detented knob.
+                            if (rounded % 1f == 0f) bandHaptics.play(Haptic.Tick)
+                            latestOnChange(rounded)
+                        }
                     }
                 },
             contentAlignment = Alignment.TopCenter
@@ -880,7 +944,7 @@ private fun VerticalEqualizerBandSlider(
             val usableTrackHeight = (trackHeightPx - (2f * thumbRadiusPx)).coerceAtLeast(1f)
 
             // Fraction 0.0 (-15dB, bottom) .. 0.5 (0dB, center) .. 1.0 (+15dB, top)
-            val fraction = ((band.gainDb + 15f) / 30f).coerceIn(0f, 1f)
+            val fraction = ((shownGainDb + 15f) / 30f).coerceIn(0f, 1f)
             val thumbTopPx = usableTrackHeight * (1f - fraction)
             val thumbCenterYPx = thumbTopPx + thumbRadiusPx
 
@@ -912,7 +976,7 @@ private fun VerticalEqualizerBandSlider(
 
                 // 3. Active fill bar from 0dB center to thumb center position
                 if (isEnabled && kotlin.math.abs(centerYPx - thumbCenterYPx) > 1f) {
-                    val activeColor = if (band.gainDb >= 0) emeraldColor else purpleLightColor
+                    val activeColor = if (shownGainDb >= 0) emeraldColor else purpleLightColor
                     drawLine(
                         color = activeColor,
                         start = Offset(cx, centerYPx),

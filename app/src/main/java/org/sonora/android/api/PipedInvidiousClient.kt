@@ -74,13 +74,11 @@ open class PipedInvidiousClient(
             return@withContext pipedResult
         }
 
-        Result.failure(
-            IOException(
-                "Failed to resolve audio stream for '$query' across all Piped and Invidious instances. " +
-                        "Errors: Invidious=[${invidiousResult.exceptionOrNull()?.message}], " +
-                        "Piped=[${pipedResult.exceptionOrNull()?.message}]"
-            )
-        )
+        val message = "Failed to resolve audio stream for '$query' across all Piped and Invidious instances. " +
+            "Errors: Invidious=[${invidiousResult.exceptionOrNull()?.message}], " +
+            "Piped=[${pipedResult.exceptionOrNull()?.message}]"
+        val answered = listOf(invidiousResult, pipedResult).any { it.exceptionOrNull() is NoMatchException }
+        Result.failure(if (answered) NoMatchException(message) else IOException(message))
     }
 
     /**
@@ -119,6 +117,7 @@ open class PipedInvidiousClient(
     private suspend fun resolveViaInvidious(query: String): Result<StreamSource> {
         val instances = getOrderedInvidiousInstances()
         val errors = mutableListOf<String>()
+        var answered = false
 
         for (instance in instances) {
             val start = System.currentTimeMillis()
@@ -140,6 +139,7 @@ open class PipedInvidiousClient(
 
                     val targetVideo = results.firstOrNull()
                     if (targetVideo?.videoId == null) {
+                        answered = true
                         errors.add("$instance returned 0 search items")
                         return@use
                     }
@@ -162,7 +162,8 @@ open class PipedInvidiousClient(
             }
         }
 
-        return Result.failure(IOException("All Invidious attempts failed: ${errors.joinToString("; ")}"))
+        val message = "All Invidious attempts failed: ${errors.joinToString("; ")}"
+        return Result.failure(if (answered) NoMatchException(message) else IOException(message))
     }
 
     private suspend fun resolveInvidiousVideo(videoId: String): Result<StreamSource> {
@@ -242,6 +243,7 @@ open class PipedInvidiousClient(
     private suspend fun resolveViaPiped(query: String): Result<StreamSource> {
         val instances = getOrderedPipedInstances()
         val errors = mutableListOf<String>()
+        var answered = false
 
         for (instance in instances) {
             val start = System.currentTimeMillis()
@@ -270,6 +272,7 @@ open class PipedInvidiousClient(
                     }
 
                     if (videoId.isNullOrBlank()) {
+                        answered = true
                         errors.add("$instance: no videoId in items")
                         return@use
                     }
@@ -291,7 +294,8 @@ open class PipedInvidiousClient(
             }
         }
 
-        return Result.failure(IOException("All Piped attempts failed: ${errors.joinToString("; ")}"))
+        val message = "All Piped attempts failed: ${errors.joinToString("; ")}"
+        return Result.failure(if (answered) NoMatchException(message) else IOException(message))
     }
 
     private suspend fun resolvePipedVideo(videoId: String): Result<StreamSource> {

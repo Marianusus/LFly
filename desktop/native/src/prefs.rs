@@ -111,6 +111,19 @@ impl Prefs {
             cx.set_reduce_motion(reduce);
         })
         .detach();
+        // "Come il sistema": the desktop's own setting, read once off the main thread.
+        cx.spawn(async move |cx| {
+            let reduce = cx.background_executor().spawn(async { system_reduce() }).await;
+            SYSTEM_REDUCE.store(reduce, std::sync::atomic::Ordering::Relaxed);
+            if reduce {
+                cx.update(|cx| {
+                    let reduce = Self::reduce_motion(cx);
+                    cx.set_reduce_motion(reduce);
+                    cx.refresh_windows();
+                });
+            }
+        })
+        .detach();
         e
     }
 
@@ -118,10 +131,14 @@ impl Prefs {
         cx.global::<PrefsGlobal>().0.clone()
     }
 
-    /// Settings → Generale → Animazioni "Ridotte" (GPUI does not read the system's setting, so
-    /// "Come il sistema" means full here).
+    /// Settings → Generale → Animazioni "Ridotte", or "Come il sistema" with the desktop's
+    /// animations off (read on Linux: GNOME and KDE, and on Windows; on macOS it means full).
     pub fn reduce_motion(cx: &App) -> bool {
-        cx.try_global::<PrefsGlobal>().is_some_and(|g| g.0.read(cx).v.motion == "reduce")
+        cx.try_global::<PrefsGlobal>().is_some_and(|g| match g.0.read(cx).v.motion.as_str() {
+            "reduce" => true,
+            "system" => SYSTEM_REDUCE.load(std::sync::atomic::Ordering::Relaxed),
+            _ => false,
+        })
     }
 
     pub fn get(cx: &App) -> PrefsData {
@@ -159,5 +176,69 @@ impl Prefs {
             log::warn!("{KEY}: {e}");
         }
         cx.notify();
+    }
+}
+
+/// The desktop's "reduce animations", once read ([system_reduce]).
+static SYSTEM_REDUCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the desktop asks for no animations: KDE's animation speed at "instant"
+/// (`kdeglobals` [KDE] AnimationDurationFactor=0), GNOME's enable-animations off, or Windows'
+/// "Animation effects" off. Read-only.
+fn system_reduce() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
+        if config.and_then(|d| std::fs::read_to_string(d.join("kdeglobals")).ok()).is_some_and(|t| kde_instant(&t)) {
+            return true;
+        }
+        if let Ok(out) = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "enable-animations"]).output() {
+            if out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "false" {
+                return true;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn SystemParametersInfoW(action: u32, param: u32, out: *mut std::ffi::c_void, flags: u32) -> i32;
+        }
+        const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+        let mut on = 1i32;
+        // SAFETY: this query writes one BOOL (an i32) to the pointer.
+        if unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) } != 0 && on == 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// `kdeglobals` with animations at "instant": [KDE] AnimationDurationFactor=0.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn kde_instant(text: &str) -> bool {
+    let mut in_kde = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_kde = line == "[KDE]";
+        } else if in_kde {
+            if let Some(v) = line.strip_prefix("AnimationDurationFactor=") {
+                return v.trim().parse::<f32>().is_ok_and(|f| f <= 0.);
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod motion_tests {
+    #[test]
+    fn kde_instant_animations_read_as_reduced() {
+        assert!(super::kde_instant("[General]\nfoo=1\n[KDE]\nAnimationDurationFactor=0\n"));
+        assert!(!super::kde_instant("[KDE]\nAnimationDurationFactor=0.5\n"));
+        assert!(!super::kde_instant("[Other]\nAnimationDurationFactor=0\n"));
+        assert!(!super::kde_instant(""));
     }
 }

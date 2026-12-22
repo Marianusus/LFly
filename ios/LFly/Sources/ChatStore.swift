@@ -600,6 +600,28 @@ final class ChatStore {
         Task { await pushFirestoreMoment(id: momentId, imageDataUri: compressed, caption: cleanCaption, track: track) }
     }
 
+    /// Puts a picture LFly made on the profile, once it is saved. [jpeg] must already be small: the
+    /// server refuses more than 400,000 characters of data URI. False when it was not saved.
+    func publishMoment(jpeg: Data, caption: String, track: Song?) async -> Bool {
+        let uri = "data:image/jpeg;base64,\(jpeg.base64EncodedString())"
+        let cleanCaption = String(caption.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+        let momentId = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        if !isDemoMode {
+            guard await pushFirestoreMoment(id: momentId, imageDataUri: uri, caption: cleanCaption, track: track) else { return false }
+        }
+        moments.insert(ChatMoment(
+            id: momentId,
+            userId: myProfile.id,
+            userName: myProfile.name,
+            imageDataUri: uri,
+            caption: cleanCaption,
+            songTitle: track?.title,
+            songArtist: track?.artist,
+            createdAtMs: Self.nowMs()
+        ), at: 0)
+        return true
+    }
+
     func startJam(threadId: String, player: Player) {
         let title = player.current?.title ?? "Nessun brano"
         let artist = player.current?.artist ?? myProfile.name
@@ -1186,15 +1208,16 @@ final class ChatStore {
         _ = try? await fsCommit(token: session.idToken, writes: [write])
     }
 
-    private func pushFirestoreMoment(id: String, imageDataUri: String, caption: String, track: Song?) async {
-        guard let session = try? await validSession() else { return }
+    @discardableResult
+    private func pushFirestoreMoment(id: String, imageDataUri: String, caption: String, track: Song?) async -> Bool {
+        guard let session = try? await validSession() else { return false }
         var fields: [String: Any] = [
             "image": Self.fsStr(imageDataUri),
             "caption": Self.fsStr(caption),
         ]
         if let track { fields["track"] = Self.plainToFs(Self.trackToPlain(track)) }
         let write = Self.fsWriteUpdate(relPath: "users/\(session.uid)/moments/\(id)", fields: fields, mask: nil, serverTimestamps: ["at"], preconditionExists: false)
-        _ = try? await fsCommit(token: session.idToken, writes: [write])
+        return (try? await fsCommit(token: session.idToken, writes: [write])) != nil
     }
 
     private func pushFirestoreJam(threadId: String, player: Player) async {

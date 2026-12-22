@@ -12,13 +12,17 @@ struct Artwork: View {
         Rectangle()
             .fill(theme.glassTint)
             .overlay {
+                // Images fade in only when they arrive from the network; cache hits are instant
+                // (withAnimation is used only on the async path below), so lists never flicker.
                 if let cached {
                     Image(uiImage: cached)
                         .resizable()
                         .scaledToFill()
+                        .transition(theme.transition(.opacity.combined(with: .scale(scale: Motion.imageSettleScale))))
                 } else {
                     Image(systemName: "music.note")
                         .foregroundStyle(theme.tertiaryInk)
+                        .transition(.opacity)
                 }
             }
             .clipShape(.rect(cornerRadius: radius))
@@ -31,7 +35,8 @@ struct Artwork: View {
                 if let c = ArtworkCache.shared.cachedImage(url) {
                     loaded = c
                 } else {
-                    loaded = await ArtworkCache.shared.image(url, u)
+                    let image = await ArtworkCache.shared.image(url, u)
+                    withAnimation(theme.fade(Motion.enter(Motion.standard))) { loaded = image }
                 }
             }
     }
@@ -53,19 +58,26 @@ struct SongRow: View {
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
                     .foregroundStyle(isCurrent ? theme.accent : theme.ink)
+                    .animation(theme.fade(Motion.crossfade), value: isCurrent)
                 Text(song.artist)
                     .font(.system(size: 13))
                     .foregroundStyle(theme.secondaryInk)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
-            if let p = library.downloading[song.id] {
-                ProgressView(value: p).progressViewStyle(.circular).controlSize(.small).tint(theme.accent)
-            } else if library.isDownloaded(song) {
-                Image(systemName: "arrow.down.circle.fill")
-                    .foregroundStyle(theme.secondaryInk)
-                    .accessibilityLabel(L10n.t("Scaricato"))
+            Group {
+                if let p = library.downloading[song.id] {
+                    ProgressView(value: p).progressViewStyle(.circular).controlSize(.small).tint(theme.accent)
+                        .transition(theme.transition(.lflyPop))
+                } else if library.isDownloaded(song) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .foregroundStyle(theme.secondaryInk)
+                        .accessibilityLabel(L10n.t("Scaricato"))
+                        .transition(theme.transition(.lflyPop))
+                }
             }
+            .animation(theme.fade(Motion.snappy), value: library.downloading[song.id] != nil)
+            .animation(theme.fade(Motion.snappy), value: library.isDownloaded(song))
             if song.isVideo {
                 Image(systemName: "play.rectangle")
                     .foregroundStyle(theme.secondaryInk)
@@ -135,47 +147,6 @@ struct PlayShuffleButtons: View {
     }
 }
 
-/// Top-right header actions: Connect devices pill + Settings circular avatar button.
-struct TopHeaderActions: View {
-    @Environment(Account.self) private var account
-    @Environment(ConnectModel.self) private var connect
-    @Environment(PhoneTheme.self) private var theme
-    let onDevices: () -> Void
-    let onSettings: () -> Void
-
-    var body: some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                Button(action: onDevices) {
-                    Image(systemName: connect.following != nil ? "hifispeaker.fill" : "hifispeaker")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(connect.following != nil ? theme.accent : theme.ink)
-                        .frame(width: 38, height: 38)
-                        .phoneGlassCircle(interactive: true)
-                }
-                .accessibilityLabel(L10n.t("Dispositivi"))
-
-                Button(action: onSettings) {
-                    ZStack {
-                        if let avatar = account.profile?.avatarUrl {
-                            Artwork(url: avatar, radius: 19)
-                        } else {
-                            Image(systemName: "person.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(theme.ink)
-                        }
-                    }
-                    .frame(width: 38, height: 38)
-                    .clipShape(.circle)
-                    .phoneGlassCircle(interactive: true)
-                }
-                .accessibilityLabel(L10n.t("Impostazioni"))
-            }
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 /// Animated playing indicator bars (3 bars bouncing gently, frozen under Reduce Motion).
 struct AnimatedPlayingBars: View {
     @Environment(PhoneTheme.self) private var theme
@@ -184,11 +155,11 @@ struct AnimatedPlayingBars: View {
 
     var body: some View {
         let barColor = color ?? theme.accent
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !isPlaying || theme.reduceMotion)) { tl in
-            let t = (!isPlaying || theme.reduceMotion) ? 0.5 : tl.date.timeIntervalSinceReferenceDate * 4.5
+        TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !isPlaying || theme.motionReduced)) { tl in
+            let t = (!isPlaying || theme.motionReduced) ? 0.5 : tl.date.timeIntervalSinceReferenceDate * 4.5
             HStack(alignment: .bottom, spacing: 2.5) {
                 ForEach(0..<3, id: \.self) { i in
-                    let h = (!isPlaying || theme.reduceMotion)
+                    let h = (!isPlaying || theme.motionReduced)
                         ? [0.55, 0.85, 0.45][i]
                         : 0.28 + 0.72 * abs(sin(t + Double(i) * 1.15))
                     Capsule()

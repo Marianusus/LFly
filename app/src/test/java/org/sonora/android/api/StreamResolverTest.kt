@@ -1,5 +1,7 @@
 package org.sonora.android.api
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,6 +10,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.IOException
+
+/** A scope that runs nothing: the health manager under test must not ping the real services. */
+internal fun noHealthSweep() = CoroutineScope(Job().apply { cancel() })
 
 class StreamResolverTest {
 
@@ -33,7 +38,7 @@ class StreamResolverTest {
 
     @Before
     fun setUp() {
-        fakeHealthManager = ApiHealthManager()
+        fakeHealthManager = ApiHealthManager(scope = noHealthSweep())
         fakeMonochrome = FakeMonochromeApiClient()
         fakeJioSaavn = FakeJioSaavnFallbackClient()
         fakeCobalt = FakeCobaltAudioResolver()
@@ -105,7 +110,6 @@ class StreamResolverTest {
         assertEquals(320, resolved?.bitrate)
         assertFalse("Must NOT be marked as preview", resolved!!.isPreview)
         assertTrue("Provider should be JioSaavn", resolved.provider.contains("JioSaavn"))
-        assertEquals("Tier 1 succeeded, downstream resolvers should not be called", 0, fakeCobalt.resolveCount)
     }
 
     @Test
@@ -126,14 +130,13 @@ class StreamResolverTest {
         // When
         val resolved = resolver.resolveStream(testTrack)
 
-        // Then: Resolver automatically rotated to Tier 2 (Cobalt)
+        // Then: the fallbacks are asked together and Cobalt, the only one to have it, wins
         assertNotNull(resolved)
         assertEquals("https://cobalt.stream.org/audio.opus", resolved?.url)
         assertFalse(resolved!!.isPreview)
         assertTrue(resolved.provider.contains("Cobalt"))
         assertEquals(1, fakeJioSaavn.resolveCount)
         assertEquals(1, fakeCobalt.resolveCount)
-        assertEquals(0, fakeInvidious.resolveCount)
     }
 
     @Test
@@ -155,7 +158,7 @@ class StreamResolverTest {
         // When
         val resolved = resolver.resolveStream(testTrack)
 
-        // Then: Resolver rotated to Tier 3 (Invidious)
+        // Then: the fallbacks are asked together and Invidious, the only one to have it, wins
         assertNotNull(resolved)
         assertEquals("https://rr2---sn.googlevideo.com/videoplayback?id=123", resolved?.url)
         assertFalse(resolved!!.isPreview)
@@ -163,7 +166,6 @@ class StreamResolverTest {
         assertEquals(1, fakeJioSaavn.resolveCount)
         assertEquals(1, fakeCobalt.resolveCount)
         assertEquals(1, fakeInvidious.resolveCount)
-        assertEquals(0, fakePiped.resolveCount)
     }
 
     @Test
@@ -186,7 +188,7 @@ class StreamResolverTest {
         // When
         val resolved = resolver.resolveStream(testTrack)
 
-        // Then: Resolver rotated to Tier 4 (Piped)
+        // Then: the fallbacks are asked together and Piped, the only one to have it, wins
         assertNotNull(resolved)
         assertEquals("https://pipedproxy.kavin.rocks/audio.m4a", resolved?.url)
         assertFalse(resolved!!.isPreview)

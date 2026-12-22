@@ -53,6 +53,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DownloadDone
@@ -138,6 +139,7 @@ import org.sonora.android.ui.collection.formatCollectionDuration
 import org.sonora.android.ui.collection.joinCollectionMeta
 import org.sonora.android.ui.components.DownloadMenuEntry
 import org.sonora.android.ui.components.ImportDialog
+import org.sonora.android.ui.components.PhrasePlaylistSheet
 import org.sonora.android.ui.components.LocalBottomChromeInset
 import org.sonora.android.ui.components.SourceSwitchMenuItems
 import org.sonora.android.ui.components.TrackSourceActions
@@ -248,6 +250,9 @@ fun LibraryScreen(
     downloadedTracks: List<Track> = emptyList(),
     savedMixes: List<Mix> = emptyList(),
     onMixClick: (Mix) -> Unit = {},
+    /** The playlist made from a phrase: played from a song, or saved. */
+    onPlaySongs: (name: String, songs: List<Track>, index: Int) -> Unit = { _, _, _ -> },
+    onSaveSongs: (name: String, songs: List<Track>) -> Unit = { _, _ -> },
     /** The account button: opens Settings, which are no longer a tab of the bar. */
     onOpenAccount: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -260,6 +265,7 @@ fun LibraryScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var showImportDialog by remember { mutableStateOf(false) }
+    var showPhraseSheet by rememberSaveable { mutableStateOf(false) }
     var addMenuOpen by remember { mutableStateOf(false) }
     var subPage by remember { mutableStateOf<LibrarySubPage?>(null) }
 
@@ -458,6 +464,10 @@ fun LibraryScreen(
                                 onCreatePlaylist = {
                                     addMenuOpen = false
                                     showCreateDialog = true
+                                },
+                                onPlaylistFromPhrase = {
+                                    addMenuOpen = false
+                                    showPhraseSheet = true
                                 },
                                 onImportPlaylist = {
                                     addMenuOpen = false
@@ -881,6 +891,14 @@ fun LibraryScreen(
             )
         }
 
+        if (showPhraseSheet) {
+            PhrasePlaylistSheet(
+                onDismiss = { showPhraseSheet = false },
+                onPlay = onPlaySongs,
+                onSave = onSaveSongs,
+            )
+        }
+
         // Unified Import Dialog (Spotify / YouTube Music)
         if (showImportDialog) {
             val repository = MusicRepository.getInstance(context)
@@ -923,6 +941,7 @@ private fun LiquidGlassLibraryHeader(
     onOpenAddMenu: () -> Unit,
     onDismissAddMenu: () -> Unit,
     onCreatePlaylist: () -> Unit,
+    onPlaylistFromPhrase: () -> Unit,
     onImportPlaylist: () -> Unit,
     onOpenAccount: (() -> Unit)?,
 ) {
@@ -1003,6 +1022,11 @@ private fun LiquidGlassLibraryHeader(
                         text = { Text(stringResource(R.string.library_new_playlist_dialog_title)) },
                         leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
                         onClick = onCreatePlaylist
+                    )
+                    LFlyMenuItem(
+                        text = { Text(stringResource(R.string.phrase_playlist_title)) },
+                        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                        onClick = onPlaylistFromPhrase
                     )
                     LFlyMenuItem(
                         text = { Text(stringResource(R.string.library_import_playlist_content_description)) },

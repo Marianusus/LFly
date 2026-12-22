@@ -1,5 +1,7 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -291,6 +293,7 @@ fun AddToPlaylistDialog(
     // Modal AlertDialog for Creating New Playlist
     if (showCreateDialog) {
         AlertDialog(
+            modifier = Modifier.dialogEnter(),
             onDismissRequest = {
                 showCreateDialog = false
                 newPlaylistName = ""

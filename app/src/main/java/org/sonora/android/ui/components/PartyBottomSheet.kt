@@ -1,5 +1,8 @@
 package org.sonora.android.ui.components
 
+import androidx.compose.runtime.mutableFloatStateOf
+import org.sonora.android.ui.theme.LocalMotionPreferences
+import org.sonora.android.ui.theme.rememberContinuousFloat
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.animation.core.LinearEasing
@@ -264,14 +267,14 @@ private fun LivePill(
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalBackgroundScheme.current
-    val infinite = rememberInfiniteTransition(label = "partyLivePill")
-    val alpha by infinite.animateFloat(
+    val alpha by rememberContinuousFloat(
         initialValue = 0.35f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(900, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ),
+        still = 1f,
         label = "partyLiveDot"
     )
 
@@ -316,8 +319,10 @@ private fun PartyRadarCard(
 ) {
     val scheme = LocalBackgroundScheme.current
     val accent = scheme.accent
-    val infinite = rememberInfiniteTransition(label = "partyRadar")
-    val wave by infinite.animateFloat(
+    // Under Reduce Motion the radar holds still: three fixed rings, no breathing.
+    val continuous = LocalMotionPreferences.current.allowContinuousMotion
+    val infinite = if (continuous) rememberInfiniteTransition(label = "partyRadar") else null
+    val wave by infinite?.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -325,8 +330,8 @@ private fun PartyRadarCard(
             repeatMode = RepeatMode.Restart
         ),
         label = "partyRadarWave"
-    )
-    val pulse by infinite.animateFloat(
+    ) ?: remember { mutableFloatStateOf(0f) }
+    val pulse by infinite?.animateFloat(
         initialValue = 0.97f,
         targetValue = 1.03f,
         animationSpec = infiniteRepeatable(
@@ -334,7 +339,7 @@ private fun PartyRadarCard(
             repeatMode = RepeatMode.Reverse
         ),
         label = "partyRadarPulse"
-    )
+    ) ?: remember { mutableFloatStateOf(1f) }
 
     val orbitCount = when (role) {
         PartyRole.HOST -> guestCount
@@ -1019,14 +1024,14 @@ private fun PartyGuestContent(
 ) {
     val scheme = LocalBackgroundScheme.current
     val host = state.hostNick ?: "Host"
-    val spin = rememberInfiniteTransition(label = "partySyncSpin")
-    val rotation by spin.animateFloat(
+    val rotation by rememberContinuousFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
             animation = tween(1800, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
+        still = 0f,
         label = "partySyncRotation"
     )
 

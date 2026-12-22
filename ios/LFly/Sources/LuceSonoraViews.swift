@@ -65,11 +65,11 @@ struct GeminiArtworkMesh: View {
     @State private var palette = GeminiMeshPalette.from(gradient: .fallback, hasCover: false, fallbackAccent: RGB(0x1D, 0xB9, 0x54).color)
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: theme.reduceMotion)) { tl in
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: theme.motionReduced)) { tl in
             let now = tl.date.timeIntervalSinceReferenceDate
-            let phaseA = theme.reduceMotion ? 0.18 : (now.truncatingRemainder(dividingBy: 19.0) / 19.0)
-            let phaseB = theme.reduceMotion ? 0.62 : (now.truncatingRemainder(dividingBy: 27.0) / 27.0)
-            let phaseC = theme.reduceMotion ? 0.84 : (now.truncatingRemainder(dividingBy: 35.0) / 35.0)
+            let phaseA = theme.motionReduced ? 0.18 : (now.truncatingRemainder(dividingBy: 19.0) / 19.0)
+            let phaseB = theme.motionReduced ? 0.62 : (now.truncatingRemainder(dividingBy: 27.0) / 27.0)
+            let phaseC = theme.motionReduced ? 0.84 : (now.truncatingRemainder(dividingBy: 35.0) / 35.0)
 
             Canvas { ctx, size in
                 let w = size.width
@@ -132,7 +132,7 @@ struct GeminiArtworkMesh: View {
         .task(id: coverUrl) {
             let g = await ArtworkCache.shared.gradient(coverUrl)
             let next = GeminiMeshPalette.from(gradient: g, hasCover: coverUrl != nil, fallbackAccent: theme.accent)
-            withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.95)) {
+            withAnimation(theme.motionReduced ? nil : .easeInOut(duration: 0.95)) {
                 palette = next
             }
         }
@@ -242,7 +242,7 @@ struct LuceSonoraCollectionView: View {
         .toolbar(.hidden, for: .navigationBar)
         .task(id: list.coverUrl ?? item.coverUrl) {
             let g = await ArtworkCache.shared.gradient(list.coverUrl ?? item.coverUrl)
-            withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.5)) {
+            withAnimation(theme.motionReduced ? nil : .easeInOut(duration: 0.5)) {
                 artworkGradient = g
             }
         }
@@ -268,7 +268,7 @@ struct LuceSonoraCollectionView: View {
                     .foregroundStyle(theme.ink)
                     .lineLimit(1)
                     .opacity(barCollapsed ? 1 : 0)
-                    .animation(theme.reduceMotion ? nil : .easeInOut(duration: 0.18), value: barCollapsed)
+                    .animation(theme.motionReduced ? nil : .easeInOut(duration: 0.18), value: barCollapsed)
 
                 Spacer()
 
@@ -287,20 +287,27 @@ struct LuceSonoraCollectionView: View {
                                         .progressViewStyle(.circular)
                                         .controlSize(.small)
                                         .tint(vividAccent)
+                                        .transition(theme.transition(.lflyPop))
                                 } else if dl.total > 0 && dl.done == dl.total {
                                     Image(systemName: "checkmark.circle.fill")
                                         .font(.system(size: 20))
                                         .foregroundStyle(vividAccent)
+                                        .lflyBounce(dl.done == dl.total)
+                                        .transition(theme.transition(.lflyPop))
                                 } else {
                                     Image(systemName: "arrow.down.circle")
                                         .font(.system(size: 20))
                                         .foregroundStyle(vividAccent)
+                                        .transition(theme.transition(.lflyPop))
                                 }
                             }
+                            .animation(theme.fade(Motion.snappy), value: dl.active)
+                            .animation(theme.fade(Motion.snappy), value: dl.total > 0 && dl.done == dl.total)
                             .frame(width: 38, height: 38)
                             .phoneGlassCircle(interactive: true)
                         }
                         .disabled(list.songs.isEmpty)
+                        .sensoryFeedback(.success, trigger: dl.total > 0 && dl.done == dl.total) { _, done in done }
 
                         Menu {
                             if let onToggleSave {
@@ -313,6 +320,7 @@ struct LuceSonoraCollectionView: View {
                             }
                             Button {
                                 list.songs.forEach { player.addToQueue($0) }
+                                ToastCenter.shared.show(L10n.t("Aggiunto alla coda"), icon: "text.line.last.and.arrowtriangle.forward")
                             } label: {
                                 Label(L10n.t("Aggiungi alla coda"), systemImage: "text.line.last.and.arrowtriangle.forward")
                             }
@@ -333,15 +341,13 @@ struct LuceSonoraCollectionView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(
-                barCollapsed
-                ? AnyShapeStyle(.ultraThinMaterial)
-                : AnyShapeStyle(Color.clear)
-            )
+            .background(.ultraThinMaterial.opacity(barCollapsed ? 1 : 0))
             if barCollapsed {
                 Divider().overlay(theme.glassBorder)
+                    .transition(.opacity)
             }
         }
+        .animation(theme.fade(Motion.crossfade), value: barCollapsed)
     }
 
     private func headerBlock(coverSide: CGFloat) -> some View {
@@ -349,6 +355,7 @@ struct LuceSonoraCollectionView: View {
             Artwork(url: list.coverUrl ?? item.coverUrl, radius: 10)
                 .frame(width: coverSide, height: coverSide)
                 .shadow(color: .black.opacity(theme.isLight ? 0.22 : 0.48), radius: 22, y: 12)
+                .shrinksOnScrollAway(enabled: !theme.motionReduced)
 
             Spacer().frame(height: 20)
 
@@ -387,7 +394,7 @@ struct LuceSonoraCollectionView: View {
                         .multilineTextAlignment(.center)
                         .lineLimit(descExpanded ? nil : 2)
                     Button {
-                        withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                        withAnimation(theme.motionReduced ? nil : .easeInOut(duration: 0.2)) {
                             descExpanded.toggle()
                         }
                     } label: {
@@ -468,6 +475,7 @@ struct LuceSonoraCollectionView: View {
                                     .font(.system(size: 16, weight: isCurrent ? .semibold : .regular))
                                     .foregroundStyle(isCurrent ? vividAccent : theme.ink)
                                     .lineLimit(1)
+                                    .animation(theme.fade(Motion.crossfade), value: isCurrent)
                                 if !isAlbum && !song.artist.isEmpty {
                                     Text(song.artist)
                                         .font(.system(size: 13))
@@ -541,6 +549,8 @@ struct LuceSonoraPlayerView: View {
     @State private var syncBarOpen = false
     @State private var translations: [Int: String] = [:]
     @State private var translationConfig: TranslationSession.Configuration?
+    /// The big cover flies into the compact header (and back) when the mode changes.
+    @Namespace private var coverNS
 
     init() {
         let d = UserDefaults.standard
@@ -572,11 +582,14 @@ struct LuceSonoraPlayerView: View {
                                     LyricsSyncOffsetBar()
                                         .padding(.horizontal, 22)
                                         .padding(.top, 8)
+                                        .transition(theme.transition(.lflyEdge(.top)))
                                 }
                                 lyricsBody
                                     .frame(maxHeight: .infinity)
+                                    .animation(theme.fade(Motion.smooth), value: lyricsState)
                                 compactPlaybackDeck
                             }
+                            .animation(theme.fade(Motion.snappy), value: syncBarOpen)
                         case .queue:
                             VStack(spacing: 0) {
                                 compactHeader(isLyrics: false)
@@ -587,7 +600,7 @@ struct LuceSonoraPlayerView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .animation(theme.reduceMotion ? nil : .easeInOut(duration: 0.26), value: mode)
+                    .animation(theme.fade(Motion.emphasizedSpring), value: mode)
 
                     bottomBar
                         .padding(.bottom, max(geo.safeAreaInsets.bottom, 10))
@@ -630,10 +643,10 @@ struct LuceSonoraPlayerView: View {
                     if v.translation.height > 0 { dragDismissY = v.translation.height }
                 }
                 .onEnded { v in
-                    if v.translation.height > 120 {
+                    if v.translation.height > Motion.dismissDistance || v.predictedEndTranslation.height > Motion.dismissFlick {
                         dismiss()
                     } else {
-                        withAnimation(theme.reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)) {
+                        withAnimation(theme.fade(Motion.release(velocity: v.velocity.height, distance: -dragDismissY))) {
                             dragDismissY = 0
                         }
                     }
@@ -649,7 +662,7 @@ struct LuceSonoraPlayerView: View {
 
         return VStack(spacing: 0) {
             Spacer(minLength: 4)
-            SwipeableSquareCover(coverSide: coverSide, scale: scale)
+            SwipeableSquareCover(coverSide: coverSide, scale: scale, coverNS: coverNS, matchID: coverMatchID("big"))
             Spacer(minLength: 14)
 
             if let song = player.current {
@@ -686,6 +699,18 @@ struct LuceSonoraPlayerView: View {
         .padding(.horizontal, 28)
     }
 
+    /// One shared id while motion is on (the cover flies between the two places); distinct ids
+    /// under reduced motion, so the change is a plain crossfade.
+    private func coverMatchID(_ place: String) -> String { theme.motionReduced ? "cover-\(place)" : "cover" }
+
+    /// Which lyrics state is on screen, so loading → lines → "not found" crossfade.
+    private var lyricsState: Int {
+        if player.lyricsLoading && player.lyrics == nil { return 0 }
+        if let l = player.lyrics, !l.lines.isEmpty { return 1 }
+        if let plain = player.lyrics?.plain, !plain.isEmpty { return 2 }
+        return 3
+    }
+
     private func metaRow(song: Song) -> some View {
         let fav = library.isFavorite(song)
         return HStack(spacing: 10) {
@@ -699,6 +724,9 @@ struct LuceSonoraPlayerView: View {
                     .foregroundStyle(Color.white.opacity(0.60))
                     .lineLimit(1)
             }
+            .id(song.id)
+            .transition(.opacity)
+            .animation(theme.fade(Motion.crossfade), value: song.id)
             .frame(maxWidth: .infinity, alignment: .leading)
 
             GlassEffectContainer(spacing: 8) {
@@ -707,12 +735,13 @@ struct LuceSonoraPlayerView: View {
                         Image(systemName: fav ? "heart.fill" : "heart")
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(fav ? theme.accent : .white)
-                            .scaleEffect(fav ? 1.12 : 1.0)
-                            .animation(theme.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.5), value: fav)
+                            .lflySymbolReplace()
+                            .lflyBounce(fav)
                             .frame(width: 36, height: 36)
                             .phoneGlassCircle(interactive: true)
                     }
                     .accessibilityLabel(fav ? L10n.t("Rimuovi dai preferiti") : L10n.t("Aggiungi ai preferiti"))
+                    .sensoryFeedback(.impact(weight: .light), trigger: fav)
 
                     Button { menuOpen = true } label: {
                         Image(systemName: "ellipsis")
@@ -735,6 +764,7 @@ struct LuceSonoraPlayerView: View {
             Button { mode = .nowPlaying } label: {
                 HStack(spacing: 12) {
                     Artwork(url: player.current?.coverUrl, radius: 6)
+                        .matchedGeometryEffect(id: coverMatchID(isLyrics ? "lyrics" : "queue"), in: coverNS)
                         .frame(width: 44, height: 44)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(player.current?.title ?? "")
@@ -746,6 +776,9 @@ struct LuceSonoraPlayerView: View {
                             .foregroundStyle(Color.white.opacity(0.65))
                             .lineLimit(1)
                     }
+                    .id(player.current?.id)
+                    .transition(.opacity)
+                    .animation(theme.fade(Motion.crossfade), value: player.current?.id)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(.rect)
@@ -760,9 +793,12 @@ struct LuceSonoraPlayerView: View {
                             Image(systemName: fav ? "heart.fill" : "heart")
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(fav ? theme.accent : .white)
+                                .lflySymbolReplace()
+                                .lflyBounce(fav)
                                 .frame(width: 36, height: 36)
                                 .phoneGlassCircle(interactive: true)
                         }
+                        .sensoryFeedback(.impact(weight: .light), trigger: fav)
                     }
 
                     if isLyrics {
@@ -799,6 +835,7 @@ struct LuceSonoraPlayerView: View {
                     .foregroundStyle(Color.white.opacity(0.7))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .transition(theme.transition(.lflyAppear))
         } else if let l = player.lyrics, !l.lines.isEmpty {
             SyncedLyricsList(
                 lines: l.lines,
@@ -821,6 +858,7 @@ struct LuceSonoraPlayerView: View {
                     endPoint: .bottom
                 )
             )
+            .transition(theme.transition(.lflyAppear))
         } else if let plain = player.lyrics?.plain, !plain.isEmpty {
             ScrollView {
                 let rom = lyricsPrefs.romanize ? LyricsTiming.romanizeText(plain) : ""
@@ -833,6 +871,7 @@ struct LuceSonoraPlayerView: View {
                     .padding(.horizontal, 24)
                     .padding(.vertical, 20)
             }
+            .transition(theme.transition(.lflyAppear))
         } else {
             VStack(spacing: 8) {
                 Image(systemName: "music.note").font(.system(size: 42)).foregroundStyle(Color.white.opacity(0.4))
@@ -843,6 +882,7 @@ struct LuceSonoraPlayerView: View {
             }
             .padding(.horizontal, 28)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .transition(theme.transition(.lflyAppear))
         }
     }
 
@@ -881,7 +921,9 @@ struct LuceSonoraPlayerView: View {
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                     } else {
-                        ForEach(Array(player.queue.enumerated()), id: \.offset) { i, song in
+                        // Stable per-entry ids (a song can be queued twice) so rows animate correctly.
+                        ForEach(stableEntries(player.queue) { $0.id }) { entry in
+                            let i = entry.index, song = entry.value
                             if i >= player.index {
                                 Button { player.jump(to: i) } label: {
                                     HStack(spacing: 12) {
@@ -899,8 +941,10 @@ struct LuceSonoraPlayerView: View {
                                         Spacer()
                                         if i == player.index {
                                             AnimatedPlayingBars(color: theme.accent, isPlaying: player.isPlaying)
+                                                .transition(theme.transition(.lflyPop))
                                         }
                                     }
+                                    .animation(theme.fade(Motion.crossfade), value: i == player.index)
                                     .contentShape(.rect)
                                 }
                                 .buttonStyle(.plain)
@@ -909,7 +953,7 @@ struct LuceSonoraPlayerView: View {
                             }
                         }
                         .onDelete { offsets in
-                            player.removeFromQueue(at: offsets)
+                            withAnimation(theme.fade(Motion.snappy)) { player.removeFromQueue(at: offsets) }
                         }
                         .onMove { from, to in
                             player.moveInQueue(from: from, to: to)
@@ -924,7 +968,7 @@ struct LuceSonoraPlayerView: View {
                         Spacer()
                         if player.index + 1 < player.queue.count {
                             Button(L10n.t("Svuota successivi")) {
-                                player.clearUpcoming()
+                                withAnimation(theme.fade(Motion.snappy)) { player.clearUpcoming() }
                             }
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(Color.white.opacity(0.75))
@@ -968,10 +1012,13 @@ struct LuceSonoraPlayerView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
                 .background(active ? theme.accent : Color.white.opacity(0.14), in: .capsule)
+                .lflyBounce(active)
+                .animation(theme.fade(Motion.snappy), value: active)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale())
         .accessibilityLabel(label)
         .accessibilityAddTraits(active ? .isSelected : [])
+        .sensoryFeedback(.selection, trigger: active)
     }
 
     private var compactPlaybackDeck: some View {
@@ -993,6 +1040,7 @@ struct LuceSonoraPlayerView: View {
             } label: {
                 Image(systemName: mode == .lyrics ? "quote.bubble.fill" : "quote.bubble")
                     .font(.system(size: 20, weight: .semibold))
+                    .lflySymbolReplace()
                     .foregroundStyle(mode == .lyrics ? .white : Color.white.opacity(0.65))
                     .frame(width: 48, height: 48)
                     .background(mode == .lyrics ? Color.white.opacity(0.18) : .clear, in: .circle)
@@ -1028,7 +1076,9 @@ struct LuceSonoraPlayerView: View {
             }
             .accessibilityLabel(L10n.t("Coda"))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale(scale: Motion.glyphPressScale))
+        .animation(theme.fade(Motion.snappy), value: mode)
+        .sensoryFeedback(.selection, trigger: mode)
         .padding(.horizontal, 34)
         .padding(.top, 4)
     }
@@ -1067,7 +1117,7 @@ struct LuceSonoraPlayerView: View {
                 out[i] = r.targetText
             }
         }
-        withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.3)) { translations = out }
+        withAnimation(theme.motionReduced ? nil : .easeOut(duration: 0.3)) { translations = out }
     }
 }
 
@@ -1076,6 +1126,8 @@ private struct SwipeableSquareCover: View {
     @Environment(PhoneTheme.self) private var theme
     let coverSide: CGFloat
     let scale: CGFloat
+    let coverNS: Namespace.ID
+    let matchID: String
     @State private var dragX: CGFloat = 0
 
     var body: some View {
@@ -1089,14 +1141,16 @@ private struct SwipeableSquareCover: View {
             Artwork(url: player.current?.coverUrl, radius: 12)
                 .id(player.current?.coverUrl)
                 .transition(.opacity)
-                .animation(theme.reduceMotion ? nil : .easeInOut(duration: 0.45), value: player.current?.coverUrl)
+                .animation(theme.motionReduced ? nil : .easeInOut(duration: 0.45), value: player.current?.coverUrl)
                 .offset(x: dragX)
         }
-        .frame(width: coverSide, height: coverSide)
         .clipShape(.rect(cornerRadius: 12))
+        // Inside the fixed frame, so the cover itself resizes while flying to/from the header.
+        .matchedGeometryEffect(id: matchID, in: coverNS)
+        .frame(width: coverSide, height: coverSide)
         .shadow(color: .black.opacity(player.isPlaying ? 0.52 : 0.28), radius: player.isPlaying ? 26 : 12, y: player.isPlaying ? 14 : 6)
         .scaleEffect(scale)
-        .animation(theme.reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.72), value: scale)
+        .animation(theme.motionReduced ? nil : .spring(response: 0.38, dampingFraction: 0.72), value: scale)
         .gesture(
             DragGesture(minimumDistance: 12)
                 .onChanged { v in
@@ -1111,7 +1165,7 @@ private struct SwipeableSquareCover: View {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         if dragX < 0 { player.next() } else { player.previous() }
                     }
-                    withAnimation(theme.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85)) {
+                    withAnimation(theme.fade(Motion.release(velocity: v.velocity.width * 0.65, distance: -dragX))) {
                         dragX = 0
                     }
                 }
@@ -1134,6 +1188,7 @@ private struct LuceSeekBar: View {
                     Capsule().fill(Color.white.opacity(0.92)).frame(width: g.size.width * fraction)
                 }
                 .frame(height: seeking == nil ? 4.5 : 8)
+                .scaleEffect(x: seeking == nil ? 1 : Motion.seekGrow, y: 1, anchor: .center)
                 .frame(maxHeight: .infinity)
                 .contentShape(.rect)
                 .gesture(
@@ -1144,7 +1199,8 @@ private struct LuceSeekBar: View {
                             seeking = nil
                         }
                 )
-                .animation(theme.reduceMotion ? nil : .spring(duration: 0.22), value: seeking == nil)
+                .animation(theme.motionReduced ? nil : .spring(duration: 0.22), value: seeking == nil)
+                .sensoryFeedback(.selection, trigger: seeking == nil)
             }
             .frame(height: 24)
 
@@ -1167,12 +1223,15 @@ private struct LuceTransportControls: View {
     @Environment(Player.self) private var player
     let playSize: CGFloat
     let skipSize: CGFloat
+    @State private var prevTaps = 0
+    @State private var nextTaps = 0
+    @State private var playTaps = 0
 
     var body: some View {
         HStack {
             Spacer()
-            Button { player.previous() } label: {
-                Image(systemName: "backward.fill").font(.system(size: skipSize)).frame(width: 58, height: 58)
+            Button { prevTaps += 1; player.previous() } label: {
+                Image(systemName: "backward.fill").font(.system(size: skipSize)).lflyBounce(prevTaps).frame(width: 58, height: 58)
             }
             .accessibilityLabel(L10n.t("Brano precedente"))
             Spacer()
@@ -1180,7 +1239,7 @@ private struct LuceTransportControls: View {
                 if player.isLoading {
                     ProgressView().tint(.white).controlSize(.large)
                 } else {
-                    Button { player.toggle() } label: {
+                    Button { playTaps += 1; player.toggle() } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: playSize))
                             .contentTransition(.symbolEffect(.replace))
@@ -1190,20 +1249,23 @@ private struct LuceTransportControls: View {
                 }
             }
             Spacer()
-            Button { player.next() } label: {
-                Image(systemName: "forward.fill").font(.system(size: skipSize)).frame(width: 58, height: 58)
+            Button { nextTaps += 1; player.next() } label: {
+                Image(systemName: "forward.fill").font(.system(size: skipSize)).lflyBounce(nextTaps).frame(width: 58, height: 58)
             }
             .accessibilityLabel(L10n.t("Brano successivo"))
             Spacer()
         }
         .foregroundStyle(.white)
-        .buttonStyle(PressScale())
+        .buttonStyle(PressScale(scale: Motion.glyphPressScale))
+        .sensoryFeedback(.impact(weight: .medium), trigger: playTaps)
+        .sensoryFeedback(.selection, trigger: prevTaps + nextTaps)
     }
 }
 
 /// Live system volume bar synced via MPVolumeView's UISlider + AVAudioSession.outputVolume,
 /// with a visible custom track so both real hardware and Simulator display the bar cleanly.
 private struct LuceVolumeBar: View {
+    @Environment(PhoneTheme.self) private var theme
     @State private var volume: Float = AVAudioSession.sharedInstance().outputVolume
     @State private var dragging = false
     @State private var hiddenSlider: UISlider?
@@ -1213,6 +1275,8 @@ private struct LuceVolumeBar: View {
             Image(systemName: volume <= 0.01 ? "speaker.slash.fill" : "speaker.fill")
                 .font(.system(size: 13))
                 .foregroundStyle(Color.white.opacity(0.62))
+                .lflySymbolReplace()
+                .lflyBounce(volume <= 0.01)
 
             GeometryReader { geo in
                 let w = max(geo.size.width, 1)
@@ -1228,6 +1292,7 @@ private struct LuceVolumeBar: View {
                 }
                 .frame(maxHeight: .infinity)
                 .contentShape(.rect)
+                .animation(theme.motionReduced ? nil : .spring(duration: 0.22), value: dragging)
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { g in

@@ -212,6 +212,7 @@ object ProfileStore {
         scope = null
         uid = null
         _me.value = null
+        org.sonora.android.data.FriendMixes.clear()
         lastCardAt = 0L
     }
 

@@ -1,0 +1,4 @@
+# Third-party Opus decoder, vendored: not LFly code
+desktop/crates/lfly-audio/vendor/
+# GPUI (Zed) patched and vendored for the desktop app: not LFly code
+desktop/native/vendor/

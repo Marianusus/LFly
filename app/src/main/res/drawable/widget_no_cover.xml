@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape>
+            <size android:width="96dp" android:height="96dp" />
+            <solid android:color="#2A2A2E" />
+            <corners android:radius="12dp" />
+        </shape>
+    </item>
+    <item android:bottom="28dp" android:drawable="@drawable/ic_notification" android:left="28dp" android:right="28dp" android:top="28dp" />
+</layer-list>

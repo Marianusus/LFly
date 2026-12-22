@@ -1,5 +1,7 @@
 package org.sonora.android.ui.settings
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import android.text.format.DateUtils
 import android.util.Log
 import androidx.compose.foundation.background
@@ -102,6 +104,7 @@ internal fun YouTubeAccountSection() {
 
     signingOut?.let { account ->
         AlertDialog(
+            modifier = Modifier.dialogEnter(),
             onDismissRequest = { signingOut = null },
             title = { Text(stringResource(R.string.yt_account_sign_out_confirm_title, displayName(account))) },
             text = { Text(stringResource(R.string.yt_account_sign_out_confirm_body)) },

@@ -1,5 +1,12 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import org.sonora.android.ui.theme.enterOnce
+import org.sonora.android.ui.theme.MotionTokens
+import org.sonora.android.ui.components.shimmer
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.animation.AnimatedContent
 import org.sonora.android.ui.components.LFlyMenuSeparator
 import androidx.compose.material3.LocalContentColor
 import org.sonora.android.ui.components.LFlyMenuItem
@@ -351,26 +358,26 @@ fun LyricsView(
             }
 
             // ── Body ───────────────────────────────────────────────────────────────────────────
+            val lyricsTx = rememberMotionTransitions()
             Box(modifier = Modifier.weight(1f)) {
-                when {
-                    isLoading -> {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(
-                                    color = SonoraEmerald,
-                                    modifier = Modifier.size(44.dp)
-                                )
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Text(
-                                    text = stringResource(R.string.lyrics_loading),
-                                    color = SonoraTextSecondary,
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                            }
-                        }
-                    }
+                // Loading -> lyrics (or the empty note) rise into place instead of cutting; updates
+                // within one state (a translation arriving) do not replay it.
+                val bodyState = when {
+                    isLoading -> LyricsBodyState.LOADING
+                    lyrics == null || (lyrics.lines.isEmpty() && lyrics.plainLyrics.isNullOrBlank()) -> LyricsBodyState.EMPTY
+                    lyrics.hasSynced -> LyricsBodyState.SYNCED
+                    else -> LyricsBodyState.PLAIN
+                }
+                AnimatedContent(
+                    targetState = bodyState,
+                    transitionSpec = { lyricsTx.state() },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "lyricsBody"
+                ) { state ->
+                when (state) {
+                    LyricsBodyState.LOADING -> LyricsLoadingSkeleton()
 
-                    lyrics == null || (lyrics.lines.isEmpty() && lyrics.plainLyrics.isNullOrBlank()) -> {
+                    LyricsBodyState.EMPTY -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -381,7 +388,9 @@ fun LyricsView(
                                     imageVector = Icons.Default.MusicNote,
                                     contentDescription = null,
                                     tint = SonoraTextTertiary,
-                                    modifier = Modifier.size(56.dp)
+                                    modifier = Modifier
+                                        .enterOnce(delayMs = MotionTokens.FOLLOW_DELAY_MS, fromScale = MotionTokens.POP_SCALE)
+                                        .size(56.dp)
                                 )
                                 Spacer(modifier = Modifier.height(16.dp))
                                 Text(
@@ -401,7 +410,8 @@ fun LyricsView(
                         }
                     }
 
-                    lyrics.hasSynced -> {
+                    LyricsBodyState.SYNCED -> {
+                        if (lyrics == null) return@AnimatedContent
                         SyncedLyricsList(
                             lyrics = lyrics,
                             position = effectivePosition,
@@ -417,7 +427,8 @@ fun LyricsView(
                         )
                     }
 
-                    else -> {
+                    LyricsBodyState.PLAIN -> {
+                        if (lyrics == null) return@AnimatedContent
                         val plainTranslated = lyrics.translatedPlainLines
                         if (!plainTranslated.isNullOrEmpty()) {
                             Column(
@@ -479,6 +490,7 @@ fun LyricsView(
                             }
                         }
                     }
+                }
                 }
             }
 
@@ -1148,5 +1160,32 @@ private fun SyncStepChip(label: String, onClick: () -> Unit) {
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
             color = Color.White,
         )
+    }
+}
+
+internal enum class LyricsBodyState { LOADING, EMPTY, SYNCED, PLAIN }
+
+/** Line widths of the lyrics skeleton, as fractions of the column. */
+private val LYRICS_SKELETON_WIDTHS = floatArrayOf(0.70f, 0.90f, 0.60f, 0.80f, 0.50f, 0.75f)
+
+/** Shimmering lines where the lyrics will be, instead of a spinner. */
+@Composable
+private fun LyricsLoadingSkeleton() {
+    val loading = stringResource(R.string.lyrics_loading)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp, vertical = 24.dp)
+            .semantics { contentDescription = loading },
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        LYRICS_SKELETON_WIDTHS.forEach { width ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(width)
+                    .height(22.dp)
+                    .shimmer(RoundedCornerShape(8.dp))
+            )
+        }
     }
 }

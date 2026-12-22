@@ -1,5 +1,7 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -61,6 +63,7 @@ fun TranslationLanguageDialog(
     val accent = LocalBackgroundScheme.current.accent
 
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
         containerColor = SonoraOpaqueSurfaceCard,
         title = {

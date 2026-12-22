@@ -162,6 +162,7 @@ pub fn slider(
                 .when_some(style.mix, |s, (a, b)| s.child(mix_tint(a, b, style.accent)))
                 .child(
                     div()
+                        .id("fill")
                         .h_full()
                         .rounded_full()
                         .w(pct)
@@ -173,6 +174,7 @@ pub fn slider(
         .when(!disabled, |s| {
             s.child(
                 div()
+                    .id("knob")
                     .absolute()
                     .top(px(3.))
                     .left(pct)
@@ -241,6 +243,7 @@ pub fn bar_slider(
                 .when_some(mix, |s, (a, b, accent)| s.child(mix_tint(a, b, accent)))
                 .child(
                     div()
+                        .id("fill")
                         .h_full()
                         .rounded_full()
                         .w(relative(frac.clamp(0., 1.)))

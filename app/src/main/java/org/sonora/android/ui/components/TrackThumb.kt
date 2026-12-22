@@ -17,7 +17,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 
 /**
@@ -59,16 +59,15 @@ fun TrackThumb(
             .background(scheme.glassTint),
         contentAlignment = Alignment.Center
     ) {
-        if (resolved == null) {
-            PlaceholderIcon(size)
-        } else {
-            SubcomposeAsyncImage(
+        // The note sits underneath: the cover fades in over it on its first load (the app-wide
+        // Coil cross-fade; a cached cover shows at once), and it stays visible if loading fails.
+        PlaceholderIcon(size)
+        if (resolved != null) {
+            AsyncImage(
                 model = resolved,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                loading = { PlaceholderIcon(size) },
-                error = { PlaceholderIcon(size) }
+                modifier = Modifier.fillMaxSize()
             )
         }
     }

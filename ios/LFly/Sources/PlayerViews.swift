@@ -11,10 +11,17 @@ struct MiniPlayer: View {
     @Environment(ChatStore.self) private var chat
     @Environment(PhoneTheme.self) private var theme
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    /// The horizontal skip drag: the track block follows the finger at half speed and fades.
+    @State private var dragX: CGFloat = 0
+    /// Direction of the last track change (the new title pushes in from that side).
+    @State private var forward = true
+    @State private var playTaps = 0
+    @State private var skips = 0
 
     var body: some View {
         let inline = placement == .inline
         HStack(spacing: inline ? 8 : 10) {
+            HStack(spacing: inline ? 8 : 10) {
             Artwork(url: player.current?.coverUrl, radius: inline ? 6 : 8)
                 .frame(width: inline ? 28 : 40, height: inline ? 28 : 40)
             VStack(alignment: .leading, spacing: 0) {
@@ -42,21 +49,27 @@ struct MiniPlayer: View {
                 }
             }
             Spacer(minLength: 0)
+            }
+            .id(player.current?.id)
+            .transition(theme.transition(.push(from: forward ? .trailing : .leading)))
+            .offset(x: dragX * 0.5)
+            .opacity(1 - min(abs(dragX) / 300, 0.6))
             if !inline, let song = player.current {
                 let fav = library.isFavorite(song)
                 Button { library.toggleFavorite(song) } label: {
                     Image(systemName: fav ? "heart.fill" : "heart").font(.system(size: 17))
                         .foregroundStyle(fav ? AnyShapeStyle(theme.accent) : AnyShapeStyle(theme.secondaryInk))
-                        .scaleEffect(fav ? 1.2 : 1)
-                        .animation(theme.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.5), value: fav)
+                        .lflySymbolReplace()
+                        .lflyBounce(fav)
                         .frame(width: 32, height: 32)
                 }
                 .accessibilityLabel(fav ? L10n.t("Togli dai preferiti") : L10n.t("Aggiungi ai preferiti"))
+                .sensoryFeedback(.impact(weight: .light), trigger: fav)
             }
             if player.isLoading {
                 ProgressView().tint(theme.accent).frame(width: 32)
             } else {
-                Button { player.toggle() } label: {
+                Button { playTaps += 1; player.toggle() } label: {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: inline ? 17 : 22))
                         .foregroundStyle(theme.ink)
@@ -65,26 +78,31 @@ struct MiniPlayer: View {
                 }
                 .accessibilityLabel(player.isPlaying ? L10n.t("Pausa") : L10n.t("Riproduci"))
                 .disabled(player.current == nil)
+                .sensoryFeedback(.impact(weight: .light), trigger: playTaps)
             }
             if !inline {
-                Button { player.next() } label: {
+                Button { skips += 1; player.next() } label: {
                     Image(systemName: "forward.end.fill")
                         .font(.system(size: 18))
                         .foregroundStyle(theme.ink)
+                        .lflyBounce(skips)
                         .frame(width: 32, height: 32)
                 }
                 .accessibilityLabel(L10n.t("Brano successivo"))
                 .disabled(player.current == nil)
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale(scale: Motion.glyphPressScale))
+        .animation(theme.fade(Motion.snappy), value: player.current?.id)
         .padding(.horizontal, inline ? 10 : 14)
         .overlay(alignment: .top) {
             if !inline {
                 TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                    let progress = player.duration > 0 ? min(max(player.position / player.duration, 0), 1) : 0
                     GeometryReader { g in
                         Capsule().fill(theme.accent)
-                            .frame(width: g.size.width * (player.duration > 0 ? min(max(player.position / player.duration, 0), 1) : 0), height: 2)
+                            .frame(width: g.size.width * progress, height: 2)
+                            .lflyProgressGlide(progress, tick: 0.5)
                     }
                     .frame(height: 2)
                     .padding(.horizontal, 18)
@@ -92,11 +110,25 @@ struct MiniPlayer: View {
             }
         }
         .gesture(
-            DragGesture(minimumDistance: 20).onEnded { v in
-                guard abs(v.translation.width) > 72, abs(v.translation.width) > abs(v.translation.height) else { return }
-                if v.translation.width < 0 { player.next() } else { player.previous() }
-            }
+            DragGesture(minimumDistance: 20)
+                .onChanged { v in
+                    if abs(v.translation.width) > abs(v.translation.height) { dragX = v.translation.width }
+                }
+                .onEnded { v in
+                    defer {
+                        withAnimation(theme.fade(Motion.release(velocity: v.velocity.width * 0.5, distance: -dragX * 0.5))) { dragX = 0 }
+                    }
+                    guard abs(v.translation.width) > 72, abs(v.translation.width) > abs(v.translation.height) else { return }
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    let before = player.index
+                    forward = v.translation.width < 0
+                    if v.translation.width < 0 { player.next() } else { player.previous() }
+                    // "Previous" past 3 s only rewinds: no track change, so keep the default direction.
+                    if player.index == before { forward = true }
+                }
         )
+        // After any change (already transitioned) the default direction is forward again.
+        .onChange(of: player.index) { _, _ in forward = true }
     }
 }
 
@@ -105,13 +137,16 @@ struct NowPlayingView: View {
     @Environment(InterfaceChoices.self) private var interfaceChoices
 
     var body: some View {
-        switch interfaceChoices.playerStyle {
-        case .luceSonora:
-            LuceSonoraPlayerView()
-        case .immersive:
-            ClassicOrImmersivePlayerView(immersive: true)
-        case .classic:
-            ClassicOrImmersivePlayerView(immersive: false)
+        ZStack {
+            switch interfaceChoices.playerStyle {
+            case .luceSonora:
+                LuceSonoraPlayerView()
+            case .immersive:
+                ClassicOrImmersivePlayerView(immersive: true)
+            case .classic:
+                ClassicOrImmersivePlayerView(immersive: false)
+            }
+            ToastHost()
         }
     }
 }
@@ -150,7 +185,7 @@ private struct ClassicOrImmersivePlayerView: View {
                 backdrop(coverFraction: coverH / h)
 
                 if immersive {
-                    ImmersiveFloatingCover(width: w, height: coverH, top: top, queueOpen: queueOpen) { dismiss() }
+                    ImmersiveFloatingCover(width: w, height: coverH, top: top, queueOpen: queueOpen, dismissDrag: $dismissDrag) { dismiss() }
                         .opacity(queueOpen ? 0 : 1)
                     if queueOpen {
                         Artwork(url: player.current?.coverUrl, radius: 8)
@@ -158,7 +193,7 @@ private struct ClassicOrImmersivePlayerView: View {
                             .position(x: 56 + 24, y: top + 8 + 24)
                     }
                 } else {
-                    HeroCover(width: w, height: coverH, gradient: gradient) { dismiss() }
+                    HeroCover(width: w, height: coverH, gradient: gradient, dismissDrag: $dismissDrag) { dismiss() }
                         .scaleEffect(1 + (48 / w - 1) * p, anchor: .topLeading)
                         .offset(x: 56 * p, y: (top + 8) * p)
                 }
@@ -168,7 +203,7 @@ private struct ClassicOrImmersivePlayerView: View {
 
                 chrome(width: w, coverH: coverH, top: top, p: p, bottomInset: geo.safeAreaInsets.bottom)
                     .opacity(lyricsOpen ? 0 : 1)
-                    .animation(theme.reduceMotion ? nil : .easeInOut(duration: 0.22), value: lyricsOpen)
+                    .animation(theme.motionReduced ? nil : .easeInOut(duration: 0.22), value: lyricsOpen)
 
                 queueHeader(top: top)
                     .opacity(max(0, (p - 0.48) / 0.52))
@@ -180,7 +215,7 @@ private struct ClassicOrImmersivePlayerView: View {
                             HStack {
                                 Spacer()
                                 Button(L10n.t("Svuota successivi")) {
-                                    player.clearUpcoming()
+                                    withAnimation(theme.fade(Motion.snappy)) { player.clearUpcoming() }
                                 }
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.white.opacity(0.8))
@@ -222,13 +257,16 @@ private struct ClassicOrImmersivePlayerView: View {
             .frame(width: w, height: h)
             .ignoresSafeArea()
         }
+        // Pull-to-dismiss: the whole player follows the finger and shrinks a little, as Music does.
+        .scaleEffect(1 - min(dismissDrag, Motion.dismissFlick) / Motion.dismissShrink, anchor: .top)
         .offset(y: dismissDrag)
-        .animation(theme.reduceMotion ? nil : .timingCurve(0.4, 0, 0.2, 1, duration: 0.42), value: queueOpen)
-        .animation(theme.reduceMotion ? nil : .spring(duration: 0.32), value: lyricsOpen)
+        .sensoryFeedback(.impact(weight: .light), trigger: dismissDrag > Motion.dismissDistance)
+        .animation(theme.motionReduced ? nil : .timingCurve(0.4, 0, 0.2, 1, duration: 0.42), value: queueOpen)
+        .animation(theme.motionReduced ? nil : .spring(duration: 0.32), value: lyricsOpen)
         .preferredColorScheme(.dark)
         .task(id: player.current?.coverUrl) {
             let g = await ArtworkCache.shared.gradient(player.current?.coverUrl)
-            withAnimation(theme.reduceMotion ? nil : .easeInOut(duration: Self.trackChange)) { gradient = g }
+            withAnimation(theme.motionReduced ? nil : .easeInOut(duration: Self.trackChange)) { gradient = g }
         }
         .sheet(isPresented: $menuOpen) {
             if let song = player.current { TrackActionsSheet(song: song) }
@@ -253,7 +291,7 @@ private struct ClassicOrImmersivePlayerView: View {
                 .scaleEffect(immersive ? 1.2 : 1.0)
                 .id(player.current?.coverUrl)
                 .transition(.opacity)
-                .animation(theme.reduceMotion ? nil : .easeInOut(duration: Self.trackChange), value: player.current?.coverUrl)
+                .animation(theme.motionReduced ? nil : .easeInOut(duration: Self.trackChange), value: player.current?.coverUrl)
         }
         .ignoresSafeArea()
     }
@@ -341,47 +379,58 @@ private struct ImmersiveFloatingCover: View {
     let height: CGFloat
     let top: CGFloat
     let queueOpen: Bool
+    @Binding var dismissDrag: CGFloat
     let onClose: () -> Void
     @State private var dragX: CGFloat = 0
+    @State private var vertical = false
+    @State private var skips = 0
 
     var body: some View {
         let side = min(width - 64, height - top - 24)
         let scale: CGFloat = player.isPlaying ? 1.0 : 0.85
-        Artwork(url: player.current?.coverUrl, radius: 18)
+        ZStack {
+            Artwork(url: player.current?.coverUrl, radius: 18)
+                .id(player.current?.coverUrl)
+                .transition(theme.transition(.opacity.combined(with: .scale(scale: Motion.enterScale))))
+        }
+            .animation(theme.fade(Motion.smooth), value: player.current?.coverUrl)
             .frame(width: max(180, side), height: max(180, side))
             .shadow(color: .black.opacity(player.isPlaying ? 0.55 : 0.30), radius: player.isPlaying ? 26 : 12, y: player.isPlaying ? 14 : 6)
             .scaleEffect(scale)
             .offset(x: dragX)
-            .animation(theme.reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.72), value: scale)
+            .animation(theme.motionReduced ? nil : .spring(response: 0.38, dampingFraction: 0.72), value: scale)
             .frame(width: width, height: height, alignment: .bottom)
             .padding(.bottom, 8)
+            .sensoryFeedback(.impact(weight: .medium), trigger: skips)
             .gesture(
                 DragGesture(minimumDistance: 12)
                     .onChanged { v in
-                        if abs(v.translation.width) > abs(v.translation.height) {
+                        if dragX == 0 && !vertical {
+                            vertical = abs(v.translation.height) > abs(v.translation.width) && v.translation.height > 0
+                        }
+                        if vertical {
+                            dismissDrag = max(0, v.translation.height)
+                        } else if abs(v.translation.width) > abs(v.translation.height) {
                             dragX = max(-width * 0.4, min(width * 0.4, v.translation.width * 0.65))
                         }
                     }
                     .onEnded { v in
-                        if v.translation.height > 120 && abs(v.translation.height) > abs(v.translation.width) {
-                            onClose()
-                        } else if abs(dragX) > width * 0.2 {
+                        defer { vertical = false }
+                        if vertical {
+                            if v.translation.height > Motion.dismissDistance || v.predictedEndTranslation.height > Motion.dismissFlick {
+                                onClose()
+                            } else {
+                                withAnimation(theme.fade(Motion.release(velocity: v.velocity.height, distance: -dismissDrag))) { dismissDrag = 0 }
+                            }
+                            return
+                        }
+                        if abs(dragX) > width * 0.2 {
+                            skips += 1
                             if dragX < 0 { player.next() } else { player.previous() }
                         }
-                        withAnimation(theme.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85)) { dragX = 0 }
+                        withAnimation(theme.motionReduced ? nil : .spring(response: 0.3, dampingFraction: 0.85)) { dragX = 0 }
                     }
             )
-    }
-}
-
-/// Buttons that shrink a little under the finger.
-struct PressScale: ButtonStyle {
-    var scale: CGFloat = 0.88
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? scale : 1)
-            .animation(.spring(duration: 0.25, bounce: 0.4), value: configuration.isPressed)
     }
 }
 
@@ -391,10 +440,15 @@ private struct HeroCover: View {
     let width: CGFloat
     let height: CGFloat
     let gradient: ArtworkGradient
+    @Binding var dismissDrag: CGFloat
     let onClose: () -> Void
     @State private var offset: CGFloat = 0
-    @State private var vertical: CGFloat = 0
     @State private var axis: Axis?
+    /// True while a committed swipe slides out, so a second swipe can't skip twice.
+    @State private var committing = false
+    /// The render right after a committed swipe: the peek already shows the new cover, so no crossfade.
+    @State private var instantSwap = false
+    @State private var skips = 0
 
     var body: some View {
         let progress = min(abs(offset) / max(width, 1), 1)
@@ -408,7 +462,7 @@ private struct HeroCover: View {
                 Artwork(url: player.current?.coverUrl, radius: 0)
                     .id(player.current?.coverUrl)
                     .transition(.opacity)
-                    .animation(theme.reduceMotion ? nil : .easeInOut(duration: ClassicOrImmersivePlayerView.trackChange), value: player.current?.coverUrl)
+                    .animation(theme.motionReduced || instantSwap ? nil : .easeInOut(duration: ClassicOrImmersivePlayerView.trackChange), value: player.current?.coverUrl)
             }
             .offset(x: offset)
             .scaleEffect(1 + 0.02 * progress)
@@ -416,37 +470,58 @@ private struct HeroCover: View {
         .frame(width: width, height: height)
         .clipped()
         .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.76), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
-        .offset(y: max(vertical, 0))
         .contentShape(.rect)
+        .sensoryFeedback(.impact(weight: .medium), trigger: skips)
+        .onChange(of: player.current?.coverUrl) { _, _ in instantSwap = false }
         .gesture(
             DragGesture(minimumDistance: 10)
                 .onChanged { g in
+                    guard !committing else { return }
                     if axis == nil { axis = abs(g.translation.width) > abs(g.translation.height) ? .horizontal : .vertical }
                     if axis == .horizontal {
                         let goingNext = g.translation.width < 0
                         let can = goingNext ? player.index + 1 < player.queue.count || player.autoplay : player.index > 0
                         if can { offset = max(-width, min(width, g.translation.width)) }
                     } else {
-                        vertical = g.translation.height
+                        // Pull-to-dismiss moves the whole player (ClassicOrImmersivePlayerView).
+                        dismissDrag = max(0, g.translation.height)
                     }
                 }
                 .onEnded { g in
                     defer { axis = nil }
+                    guard !committing else { return }
                     if axis == .vertical {
-                        if g.translation.height > 120 { onClose() }
-                        withAnimation(theme.reduceMotion ? nil : .spring(duration: 0.3)) { vertical = 0 }
+                        if g.translation.height > Motion.dismissDistance || g.predictedEndTranslation.height > Motion.dismissFlick {
+                            onClose()
+                        } else {
+                            withAnimation(theme.fade(Motion.release(velocity: g.velocity.height, distance: -dismissDrag))) { dismissDrag = 0 }
+                        }
                         return
                     }
                     if abs(offset) > width * 0.24 {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        skips += 1
                         let forward = offset < 0
-                        withAnimation(theme.reduceMotion ? nil : .linear(duration: 0.18)) { offset = forward ? -width : width }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                            if forward { player.next() } else { player.previous() }
-                            offset = 0
+                        committing = true
+                        // The flick's velocity carries into the slide-out; the peek is then the new cover.
+                        withAnimation(theme.fade(Motion.release(velocity: g.velocity.width, distance: (forward ? -width : width) - offset))) {
+                            offset = forward ? -width : width
+                        } completion: {
+                            // The peek already shows the new cover in place: swap without the crossfade.
+                            // instantSwap goes back to false once the new cover has been rendered (onChange below).
+                            let before = player.current?.coverUrl
+                            var swap = Transaction(animation: nil)
+                            swap.disablesAnimations = true
+                            withTransaction(swap) {
+                                instantSwap = true
+                                if forward { player.next() } else { player.previous() }
+                                offset = 0
+                            }
+                            committing = false
+                            // No cover change (a rewind, or a queue still loading): keep the crossfade for later.
+                            if player.current?.coverUrl == before { instantSwap = false }
                         }
                     } else {
-                        withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.18)) { offset = 0 }
+                        withAnimation(theme.fade(Motion.release(velocity: g.velocity.width, distance: -offset))) { offset = 0 }
                     }
                 }
         )
@@ -475,7 +550,7 @@ private struct TrackMetaRow: View {
             }
             .id(player.current?.id)
             .transition(.opacity)
-            .animation(theme.reduceMotion ? nil : .easeInOut(duration: ClassicOrImmersivePlayerView.trackChange / 2), value: player.current?.id)
+            .animation(theme.fade(.easeInOut(duration: ClassicOrImmersivePlayerView.trackChange / 2)), value: player.current?.id)
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if let song = player.current {
@@ -484,11 +559,12 @@ private struct TrackMetaRow: View {
                     Image(systemName: liked ? "heart.fill" : "heart")
                         .font(.system(size: 24))
                         .foregroundStyle(liked ? accent : inkSecondary)
-                        .scaleEffect(liked ? 1.10 : 1)
-                        .animation(theme.reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.5), value: liked)
+                        .lflySymbolReplace()
+                        .lflyBounce(liked)
                         .frame(width: 40, height: 40)
                 }
                 .accessibilityLabel(liked ? L10n.t("Togli da Mi piace") : L10n.t("Mi piace"))
+                .sensoryFeedback(.impact(weight: .light), trigger: liked)
                 .opacity(controlsAlpha)
                 .disabled(controlsAlpha < 0.2)
             }
@@ -514,7 +590,7 @@ private struct CurrentLyricStrip: View {
     let onTap: () -> Void
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !player.isPlaying || theme.reduceMotion)) { tl in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !player.isPlaying || theme.motionReduced)) { tl in
             let lines = player.lyrics?.lines ?? []
             let now = max(0, Int64(player.livePosition(at: tl.date) * 1000) + Int64(lyricsPrefs.syncOffsetMs))
             let i = lines.lastIndex { $0.timeMs <= now }
@@ -544,12 +620,12 @@ private struct CurrentLyricStrip: View {
                     }
                 }
                 .id(i ?? -1)
-                .transition(theme.reduceMotion ? .identity : .asymmetric(
+                .transition(theme.motionReduced ? .identity : .asymmetric(
                     insertion: .offset(y: 15).combined(with: .opacity).combined(with: .scale(scale: 0.97, anchor: .leading)),
                     removal: .offset(y: -10).combined(with: .opacity).combined(with: .scale(scale: 1.01, anchor: .leading))
                 ))
             }
-            .animation(theme.reduceMotion ? nil : .timingCurve(0.4, 0, 0.2, 1, duration: 0.3), value: i)
+            .animation(theme.motionReduced ? nil : .timingCurve(0.4, 0, 0.2, 1, duration: 0.3), value: i)
             .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 30, alignment: .leading)
             .contentShape(.rect)
             .onTapGesture(perform: onTap)
@@ -577,6 +653,7 @@ private struct SeekSection: View {
                     Capsule().fill(ink).frame(width: g.size.width * fraction)
                 }
                 .frame(height: seeking == nil ? 6 : 9)
+                .scaleEffect(x: seeking == nil ? 1 : Motion.seekGrow, y: 1, anchor: .center)
                 .frame(maxHeight: .infinity)
                 .contentShape(.rect)
                 .gesture(
@@ -587,7 +664,8 @@ private struct SeekSection: View {
                             seeking = nil
                         }
                 )
-                .animation(theme.reduceMotion ? nil : .spring(duration: 0.25), value: seeking == nil)
+                .animation(theme.motionReduced ? nil : .spring(duration: 0.25), value: seeking == nil)
+                .sensoryFeedback(.selection, trigger: seeking == nil)
             }
             .frame(height: 30)
             HStack {
@@ -598,6 +676,7 @@ private struct SeekSection: View {
                 }
                 Spacer()
                 Text(timeText(player.duration))
+                    .lflyNumeric(player.duration)
             }
             .font(.system(size: 11).monospacedDigit())
             .foregroundStyle(inkSecondary)
@@ -610,18 +689,23 @@ private struct TransportRow: View {
     @Environment(Player.self) private var player
     let ink: Color
     let accent: Color
+    @State private var prevTaps = 0
+    @State private var nextTaps = 0
+    @State private var playTaps = 0
 
     var body: some View {
         HStack {
             Spacer()
-            Button { player.previous() } label: { Image(systemName: "backward.fill").font(.system(size: 34)).frame(width: 62, height: 62) }
+            Button { prevTaps += 1; player.previous() } label: {
+                Image(systemName: "backward.fill").font(.system(size: 34)).lflyBounce(prevTaps).frame(width: 62, height: 62)
+            }
                 .accessibilityLabel(L10n.t("Brano precedente"))
             Spacer()
             ZStack {
                 if player.isLoading {
                     ProgressView().tint(accent).controlSize(.large)
                 } else {
-                    Button { player.toggle() } label: {
+                    Button { playTaps += 1; player.toggle() } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 44))
                             .contentTransition(.symbolEffect(.replace))
                             .frame(width: 72, height: 72)
@@ -631,12 +715,16 @@ private struct TransportRow: View {
             }
             .frame(width: 76, height: 76)
             Spacer()
-            Button { player.next() } label: { Image(systemName: "forward.fill").font(.system(size: 34)).frame(width: 62, height: 62) }
+            Button { nextTaps += 1; player.next() } label: {
+                Image(systemName: "forward.fill").font(.system(size: 34)).lflyBounce(nextTaps).frame(width: 62, height: 62)
+            }
                 .accessibilityLabel(L10n.t("Brano successivo"))
             Spacer()
         }
         .foregroundStyle(ink)
-        .buttonStyle(PressScale())
+        .buttonStyle(PressScale(scale: Motion.glyphPressScale))
+        .sensoryFeedback(.impact(weight: .medium), trigger: playTaps)
+        .sensoryFeedback(.selection, trigger: prevTaps + nextTaps)
     }
 }
 
@@ -651,6 +739,7 @@ private struct ActionRow: View {
     let ink: Color
     let inkSecondary: Color
     let accent: Color
+    @Namespace private var glassNS
 
     var body: some View {
         GlassEffectContainer(spacing: 10) {
@@ -667,8 +756,10 @@ private struct ActionRow: View {
                     }
                     Spacer(minLength: 8)
                     glyph("list.bullet", L10n.t("Coda"), on: true) { queueOpen = false }
+                        .glassEffectID("queue", in: glassNS)
                 } else {
                     glyph("quote.bubble", L10n.t("Testo"), on: lyricsOpen) { lyricsOpen.toggle() }
+                        .glassEffectID("lyrics", in: glassNS)
                     Spacer(minLength: 8)
                     pill {
                         RoutePicker(tint: UIColor(inkSecondary), active: UIColor(accent))
@@ -679,9 +770,11 @@ private struct ActionRow: View {
                     }
                     Spacer(minLength: 8)
                     glyph("list.bullet", L10n.t("Coda"), on: false) { queueOpen = true }
+                        .glassEffectID("queue", in: glassNS)
                 }
             }
-            .animation(theme.reduceMotion ? nil : .timingCurve(0.4, 0, 0.2, 1, duration: 0.24), value: queueOpen)
+            // The Liquid Glass pill morphs between route/devices and shuffle/repeat (same glass ID).
+            .animation(theme.fade(Motion.emphasizedSpring), value: queueOpen)
         }
         .buttonStyle(.plain)
     }
@@ -699,6 +792,7 @@ private struct ActionRow: View {
         HStack(spacing: 0) { content() }
             .frame(height: 44)
             .phoneGlassCapsule(interactive: true)
+            .glassEffectID("pill", in: glassNS)
     }
 
     private var divider: some View { Rectangle().fill(ink.opacity(0.18)).frame(width: 1, height: 44) }
@@ -707,11 +801,14 @@ private struct ActionRow: View {
         Button(action: action) {
             Image(systemName: icon).font(.system(size: 19)).foregroundStyle(on ? accent : inkSecondary)
                 .contentTransition(.symbolEffect(.replace))
+                .lflyBounce(on)
                 .frame(width: 52, height: 44)
                 .background(on ? Color.white.opacity(0.08) : .clear)
+                .animation(theme.fade(Motion.snappy), value: on)
         }
         .accessibilityLabel(label)
         .accessibilityAddTraits(on ? .isSelected : [])
+        .sensoryFeedback(.selection, trigger: on)
     }
 }
 
@@ -743,8 +840,12 @@ struct QueueList: View {
     var accent: Color = RGB(0x1D, 0xB9, 0x54).color
 
     var body: some View {
+        // Stable per-entry ids (the same song can be queued twice) so delete/move/insert animate the right rows.
+        let entries = stableEntries(player.queue) { $0.id }
+        ScrollViewReader { proxy in
         List {
-            ForEach(Array(player.queue.enumerated()), id: \.offset) { i, song in
+            ForEach(entries) { entry in
+                let i = entry.index, song = entry.value
                 Button { player.jump(to: i) } label: {
                     HStack(spacing: 12) {
                         Artwork(url: song.coverUrl, radius: 6).frame(width: 46, height: 46)
@@ -757,20 +858,31 @@ struct QueueList: View {
                         Spacer()
                         if i == player.index {
                             AnimatedPlayingBars(color: accent, isPlaying: player.isPlaying)
+                                .transition(theme.transition(.lflyPop))
                         }
                     }
+                    .animation(theme.fade(Motion.crossfade), value: i == player.index)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
             }
-            .onDelete { player.removeFromQueue(at: $0) }
+            .onDelete { offsets in withAnimation(theme.fade(Motion.snappy)) { player.removeFromQueue(at: offsets) } }
             .onMove { player.moveInQueue(from: $0, to: $1) }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .environment(\.editMode, .constant(.active))
+        .onAppear {
+            if let id = entries[safe: player.index]?.id { proxy.scrollTo(id, anchor: .top) }
+        }
+        .onChange(of: player.current?.id) { _, _ in
+            let now = stableEntries(player.queue) { $0.id }
+            guard let id = now[safe: player.index]?.id else { return }
+            withAnimation(theme.fade(Motion.emphasizedSpring)) { proxy.scrollTo(id, anchor: .top) }
+        }
+        }
     }
 }
 
@@ -822,13 +934,21 @@ struct TrackActionsSheet: View {
                             icon: "text.line.first.and.arrowtriangle.forward",
                             label: L10n.t("Riproduci dopo"),
                             active: false
-                        ) { player.playNext(song); dismiss() }
+                        ) {
+                            player.playNext(song)
+                            ToastCenter.shared.show(L10n.t("Subito dopo questo brano"), icon: "text.line.first.and.arrowtriangle.forward")
+                            dismiss()
+                        }
 
                         quickTile(
                             icon: "text.line.last.and.arrowtriangle.forward",
                             label: L10n.t("Coda"),
                             active: false
-                        ) { player.addToQueue(song); dismiss() }
+                        ) {
+                            player.addToQueue(song)
+                            ToastCenter.shared.show(L10n.t("Aggiunto alla coda"), icon: "text.line.last.and.arrowtriangle.forward")
+                            dismiss()
+                        }
 
                         quickTile(
                             icon: library.isDownloaded(song) ? "checkmark.circle.fill" : "arrow.down.circle",
@@ -853,11 +973,17 @@ struct TrackActionsSheet: View {
                         )
                     }
                     Menu {
-                        Button { library.createPlaylist(song.title, songs: [song]) } label: {
+                        Button {
+                            library.createPlaylist(song.title, songs: [song])
+                            ToastCenter.shared.show(L10n.tf("Aggiunto a %@", song.title), icon: "text.badge.plus")
+                        } label: {
                             Label(L10n.t("Nuova playlist"), systemImage: "plus")
                         }
                         ForEach(library.playlists) { p in
-                            Button(p.name) { library.add(song, to: p) }
+                            Button(p.name) {
+                                library.add(song, to: p)
+                                ToastCenter.shared.show(L10n.tf("Aggiunto a %@", p.name), icon: "text.badge.plus")
+                            }
                         }
                     } label: { Label(L10n.t("Aggiungi a una playlist"), systemImage: "text.badge.plus") }
 
@@ -962,6 +1088,8 @@ struct TrackActionsSheet: View {
                 Image(systemName: icon)
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(active ? theme.accent : .primary)
+                    .lflySymbolReplace()
+                    .lflyBounce(active)
                 Text(label)
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
@@ -971,7 +1099,8 @@ struct TrackActionsSheet: View {
             .padding(.vertical, 10)
             .background(Color.secondary.opacity(0.14), in: .rect(cornerRadius: 12))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale())
+        .sensoryFeedback(.impact(weight: .light), trigger: active)
     }
 
     private func openArtist() async {

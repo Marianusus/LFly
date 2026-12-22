@@ -234,6 +234,8 @@ pub fn download_button(id: impl Into<ElementId>, tracks: Vec<TrackRef>, s: &crat
     let accent = s.accent.hsla(1.);
     let ink = if all { s.on_accent.hsla(1.) } else { s.text };
     let group: SharedString = "dl-btn".into();
+    // The tick pops when the last one lands (on the change only).
+    let done_key = crate::motion::key_of(&format!("dl-{}-{n}", tracks.first().map_or("", |t| t.id.as_str())));
     div()
         .flex()
         .items_center()
@@ -258,8 +260,18 @@ pub fn download_button(id: impl Into<ElementId>, tracks: Vec<TrackRef>, s: &crat
                         dl.update(cx, |m, cx| if all { m.remove(tracks.iter().map(|t| t.id.clone()).collect(), cx) } else { m.add(tracks, cx) })
                     })
                 })
-                .when(going > 0, |d| d.child(ring(frac, 44., 2.5, s.text.opacity(0.14), accent)))
-                .child(crate::icons::icon(if all { "check" } else { "download" }, 20., ink)),
+                // The ring fades in and its arc glides to each new step.
+                .when(going > 0, |d| {
+                    let (track, fill) = (s.text.opacity(0.14), accent);
+                    d.child(crate::motion::fade_in(
+                        div().absolute().inset_0().child(
+                            div().absolute().inset_0().with_spring("dl-ring", SpringAnimation::new(crate::motion::SMOOTH).to(frac), move |d, v| d.child(ring(v.clamp(0., 1.), 44., 2.5, track, fill))),
+                        ),
+                        "dl-ring-in",
+                        crate::motion::STANDARD_MS,
+                    ))
+                })
+                .child(crate::motion::heart(crate::icons::icon(if all { "check" } else { "download" }, 20., ink), done_key, all)),
         )
         .when(going > 0, |d| d.child(div().text_size(px(11.5)).text_color(s.text2).child(format!("{done}/{n}"))))
         .into_any_element()

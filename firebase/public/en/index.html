@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LFly — Listen &amp; Fly · Music player for Android and computers</title>
+<meta name="description" content="LFly is a free, open-source, unofficial YouTube Music client for Android, Windows, Mac and Linux: DJ transitions, word-by-word lyrics, listening together.">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
+<link rel="canonical" href="https://lfly-c6a50.web.app/en/">
+<link rel="alternate" hreflang="it" href="https://lfly-c6a50.web.app/">
+<link rel="alternate" hreflang="en" href="https://lfly-c6a50.web.app/en/">
+<link rel="alternate" hreflang="x-default" href="https://lfly-c6a50.web.app/en/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="LFly">
+<meta property="og:url" content="https://lfly-c6a50.web.app/en/">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="it_IT">
+<meta property="og:title" content="LFly — Listen &amp; Fly">
+<meta property="og:description" content="Music that mixes itself like a DJ, word-by-word lyrics, listening together. Free and open source.">
+<meta property="og:image" content="https://lfly-c6a50.web.app/share-en.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="LFly: your music, mixed like a DJ. The app's player on a phone.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" sizes="96x96" href="../favicon.png">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<link rel="stylesheet" href="../style.css?v=4">
+<noscript><style>.reveal { opacity: 1; transform: none; }</style></noscript>
+</head>
+<body>
+
+<a class="skip" href="#top">Skip to content</a>
+
+<header class="nav" id="nav">
+  <a class="brand" href="#top"><img src="../logo-288.webp" alt="" width="28" height="28"><span>LFly</span></a>
+  <nav aria-label="Sections">
+    <a href="#mix">Mix</a>
+    <a href="#lyrics">Lyrics</a>
+    <a href="#together">Together</a>
+    <a href="#computer">Computer</a>
+    <a class="lang" href="../" hreflang="it" lang="it" aria-label="IT, versione italiana">IT</a>
+    <a class="pill" href="#download">Download</a>
+  </nav>
+</header>
+
+<main id="top" tabindex="-1">
+
+  <!-- HERO -->
+  <section class="hero">
+    <div class="aurora" aria-hidden="true"></div>
+    <div class="hero-copy reveal">
+      <img class="hero-logo" src="../logo-288.webp" alt="LFly logo" width="96" height="96">
+      <h1>Your music, <br><span class="grad">mixed like a&nbsp;DJ.</span></h1>
+      <p class="lead">LFly is a music player for Android and computers that blends songs on the beat, lights up the lyrics word by word and lets you listen together with friends. Free, open source, no ads.</p>
+      <div class="cta">
+        <a class="btn primary" id="hero-download" href="https://github.com/Marianusus/LFly/releases/download/v1.10.2.6/LFly-v1.10.2.6-arm64.apk">Download for Android</a>
+        <a class="btn ghost" href="#computer">For your computer</a>
+      </div>
+      <p class="fine" id="hero-version">Version 1.10.2.6 · Android 8.0 or later · in-app updates</p>
+    </div>
+
+    <div class="phone-wrap reveal">
+      <div class="phone" role="img" aria-label="The LFly player">
+        <div class="screen player">
+          <div class="player-bg"></div>
+          <div class="status"><span>21:30</span><span class="dots">●●●</span></div>
+          <div class="player-top">
+            <span class="round">⌄</span>
+            <div class="from"><small>PLAYING FROM</small><b>Late night mix</b></div>
+            <span class="round">⋯</span>
+          </div>
+          <div class="cover art-a"><div class="cover-shine"></div></div>
+          <div class="meta">
+            <div><b>Midnight Lights</b><span>Aurora Vale</span></div>
+            <span class="heart">♥</span>
+          </div>
+          <div class="progress"><i id="hero-progress"></i></div>
+          <div class="times"><span id="hero-time">1:12</span><span>3:41</span></div>
+          <div class="controls"><span>⤨</span><span>⏮</span><span class="play">❚❚</span><span>⏭</span><span>↻</span></div>
+          <div class="mini-lyric" id="mini-lyric">and the city slowly glows</div>
+        </div>
+      </div>
+      <div class="float-card fc-1" aria-hidden="true"><span class="dot live"></span>Transition in <b>8 bars</b></div>
+      <div class="float-card fc-2" aria-hidden="true"><b>124 BPM</b> · 8A → 9A</div>
+    </div>
+  </section>
+
+  <!-- STRIP -->
+  <section class="strip reveal" aria-label="In short">
+    <div><b>€0</b><span>forever</span></div>
+    <div><b>No ads</b><span>in the app</span></div>
+    <div><b>Open source</b><span>public code, GPL-3.0</span></div>
+    <div><b>Phone and PC</b><span>Android, Windows, Linux, Mac</span></div>
+  </section>
+
+  <!-- AUTOMIX -->
+  <section class="feature" id="mix">
+    <div class="feature-copy reveal">
+      <p class="eyebrow">Automix</p>
+      <h2>Every song flows <br>into the next, on beat.</h2>
+      <p>LFly listens to your songs on the phone: it finds the beats, the phrases, the energy and the key. Then it lines up the bars and makes the transition like in a club. Basslines that swap, filters, the new song's intro coming in while the old one leaves.</p>
+      <ul class="ticks">
+        <li>Styles: Automatic, Fade, Bass swap, EQ swap, Filter, Rise</li>
+        <li>Tempo matched up to 10%, then gently eased back</li>
+        <li>In your playlists you see every transition with BPM and key</li>
+      </ul>
+    </div>
+
+    <div class="editor glass reveal" role="img" aria-label="The LFly transition editor">
+      <div class="ed-head">
+        <div class="song"><div class="mini-cover art-a"></div><div><b>Midnight Lights</b><span>124 BPM · <em class="key k1">8A</em></span></div></div>
+        <span class="arrow">→</span>
+        <div class="song"><div class="mini-cover art-b"></div><div><b>Southern Wind</b><span>122 BPM · <em class="key k2">9A</em></span></div></div>
+      </div>
+      <div class="timeline">
+        <canvas id="wave" width="1200" height="300" aria-hidden="true"></canvas>
+        <div class="playhead" id="playhead"></div>
+      </div>
+      <div class="ed-row">
+        <span class="chip on">Auto</span><span class="chip">Fade</span><span class="chip">Bass</span><span class="chip">Filter</span><span class="chip">Rise</span>
+      </div>
+      <div class="ed-foot"><span class="playbtn">▶</span><span>Transition preview · 8 bars</span></div>
+    </div>
+  </section>
+
+  <!-- LYRICS -->
+  <section class="feature flip" id="lyrics">
+    <div class="feature-copy reveal">
+      <p class="eyebrow">Synced lyrics</p>
+      <h2>Words light up <br>as they are sung.</h2>
+      <p>For songs with word timings, the lyrics follow the voice word by word, with a soft light that sweeps across and lines that rise in time. You can read them translated into your language, line by line. Turn the phone sideways and they become an ambient screen with a clock.</p>
+    </div>
+    <div class="lyrics glass reveal" id="lyrics-demo" role="img" aria-label="Example of synced lyrics (sample text)">
+      <div class="lyrics-bg"></div>
+      <div class="lyrics-lines" id="lyrics-lines"></div>
+    </div>
+  </section>
+
+  <!-- MORE FEATURES -->
+  <section class="grid-section">
+    <h2 class="center reveal">And everything else, <br><span class="grad">made with care.</span></h2>
+    <div class="grid">
+      <article class="card glass reveal">
+        <div class="ic" aria-hidden="true">🎙️</div>
+        <h3>The DJ</h3>
+        <p>A radio that starts from the songs you play most and introduces them with a natural voice, in an island that drops from the camera.</p>
+      </article>
+      <article class="card glass reveal">
+        <div class="ic" aria-hidden="true">⇪</div>
+        <h3>Bring your music</h3>
+        <p>Import your Spotify playlists and Liked Songs, and sounds from TikTok. Search the whole YouTube Music catalogue.</p>
+      </article>
+      <article class="card glass reveal">
+        <div class="ic" aria-hidden="true">◐</div>
+        <h3>Liquid glass</h3>
+        <p>AMOLED black, colours taken from the cover, glass that reflects what lies beneath. With a reduced-motion mode too.</p>
+      </article>
+      <article class="card glass reveal">
+        <div class="ic" aria-hidden="true">🚗</div>
+        <h3>In the car, on your wrist</h3>
+        <p>Android Auto (with “Unknown sources” turned on), Wear OS, lock screen, Bluetooth headphones and Quick Settings with the cover.</p>
+      </article>
+      <article class="card glass reveal">
+        <div class="ic" aria-hidden="true">⇣</div>
+        <h3>Offline too</h3>
+        <p>Download songs with their lyrics and play them without a connection. Files already on your phone play just like the rest.</p>
+      </article>
+      <article class="card glass reveal">
+        <div class="ic" aria-hidden="true">☁︎</div>
+        <h3>Backup to your Drive</h3>
+        <p>Your library goes to the app's hidden folder on <em>your</em> Google Drive. LFly cannot see your other files.</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- TOGETHER -->
+  <section class="feature" id="together">
+    <div class="feature-copy reveal">
+      <p class="eyebrow">Party and LFly Connect</p>
+      <h2>Listen together, <br>on the same beat.</h2>
+      <p>Start a Party on your phone and nearby friends with LFly on Android join with a tap, a QR code or a 6-character code. Everyone hears the same song in their own headphones, in sync. With LFly Connect, on the same network, the phone controls the computer and the other way round. And there is a chat to send each other songs.</p>
+    </div>
+    <div class="party reveal" aria-hidden="true">
+      <div class="ring r1"></div><div class="ring r2"></div><div class="ring r3"></div>
+      <div class="center-dot"><img src="../logo-288.webp" alt=""></div>
+      <div class="peer p1"><span>Giulia</span></div>
+      <div class="peer p2"><span>Andrei</span></div>
+      <div class="peer p3"><span>Marco</span></div>
+      <div class="code">K7Q-2MX</div>
+    </div>
+  </section>
+
+  <!-- COMPUTER -->
+  <section class="computer" id="computer">
+    <div class="center reveal">
+      <p class="eyebrow">LFly for computer</p>
+      <h2>On a computer it becomes <br><span class="grad">a DJ console.</span></h2>
+      <p class="lead narrow">The same library, in a full window. Two decks, separate stems, an Autopilot that mixes on its own and a video output with timed lyrics to project at a party.</p>
+    </div>
+    <div class="laptop reveal" role="img" aria-label="The DJ console of LFly for computer">
+      <div class="lid">
+        <div class="console">
+          <div class="deck">
+            <div class="platter spin art-a"></div>
+            <div class="deck-meta"><b>Midnight Lights</b><span>124.0 BPM · 8A</span></div>
+            <div class="mini-wave"></div>
+          </div>
+          <div class="mixer">
+            <div class="fader"><i style="height:72%"></i></div>
+            <div class="knobs"><span></span><span></span><span></span></div>
+            <div class="xfader"><i></i></div>
+            <small>AUTOPILOT</small>
+          </div>
+          <div class="deck">
+            <div class="platter spin slow art-b"></div>
+            <div class="deck-meta"><b>Southern Wind</b><span>124.0 BPM · 9A</span></div>
+            <div class="mini-wave b"></div>
+          </div>
+        </div>
+      </div>
+      <div class="base"></div>
+    </div>
+  </section>
+
+  <!-- DOWNLOAD -->
+  <section class="download" id="download">
+    <h2 class="center reveal">Download LFly</h2>
+    <p class="center lead narrow reveal">Free, no account required. An unofficial YouTube Music client.</p>
+    <div class="dl-grid">
+      <div class="dl glass reveal" data-os="android">
+        <div class="dl-ic" aria-hidden="true">📱</div>
+        <h3>Android</h3>
+        <p>Phones with Android 8.0 or later.</p>
+        <a class="btn primary" id="dl-android" href="https://github.com/Marianusus/LFly/releases/download/v1.10.2.6/LFly-v1.10.2.6-arm64.apk">Download the APK</a>
+        <small><span id="dl-android-ver">Version 1.10.2.6</span> · Won't install? <a id="dl-android-all" href="https://github.com/Marianusus/LFly/releases/download/v1.10.2.6/LFly-v1.10.2.6.apk">Universal APK</a></small>
+      </div>
+      <div class="dl glass reveal" data-os="windows">
+        <div class="dl-ic" aria-hidden="true">⊞</div>
+        <h3>Windows</h3>
+        <p>Installer for Windows 10 and 11, 64-bit.</p>
+        <a class="btn primary" id="dl-windows" href="https://github.com/Marianusus/LFly/releases/download/desktop-v0.3.0/LFly-0.3.0-windows-x64-setup.exe">Download the installer</a>
+        <small id="dl-desktop-ver">Version 0.3.0</small>
+      </div>
+      <div class="dl glass reveal" data-os="mac">
+        <div class="dl-ic" aria-hidden="true">⌘</div>
+        <h3>Mac</h3>
+        <p>Apple chip (M1 or later), macOS 13.4 or later.</p>
+        <a class="btn primary" id="dl-mac" href="https://github.com/Marianusus/LFly/releases/download/desktop-v0.3.0/LFly-0.3.0-macos-arm64.dmg">Download the .dmg</a>
+        <small>First launch: Privacy &amp; Security › Open Anyway</small>
+      </div>
+      <div class="dl glass reveal" data-os="linux">
+        <div class="dl-ic" aria-hidden="true">🐧</div>
+        <h3>Linux</h3>
+        <p>A single AppImage file, x86-64, for recent distributions (Ubuntu 24.04 or later).</p>
+        <a class="btn primary" id="dl-linux" href="https://github.com/Marianusus/LFly/releases/download/desktop-v0.3.0/LFly-0.3.0-x86_64.AppImage">Get the AppImage</a>
+        <small>Make it executable and open it</small>
+      </div>
+    </div>
+
+    <div class="faq reveal">
+      <details>
+        <summary>Is it an official YouTube Music app?</summary>
+        <p>No. LFly is an unofficial client: an independent project, not affiliated with YouTube, Google or Spotify. It hosts no music; it finds and plays it from outside services. When those services change, some songs may not play until an update comes out.</p>
+      </details>
+      <details>
+        <summary>Android says the app comes from an unknown source</summary>
+        <p>LFly is not on the Play Store, so the first time Android asks for permission to install apps from your browser or file manager. Allow it just for the installation. After that, LFly itself offers its updates.</p>
+      </details>
+      <details>
+        <summary>Windows says it “protected your PC”</summary>
+        <p>This happens with new, unsigned programs. Click <em>More info</em> › <em>Run anyway</em>. The installer does not ask for administrator rights, and you can uninstall LFly from Settings › Apps.</p>
+      </details>
+      <details>
+        <summary>Do I need an account?</summary>
+        <p>No. The LFly account (with Google) is optional and only needed for the friends chat and the Drive backup. Everything else works without it.</p>
+      </details>
+      <details>
+        <summary>What data does it collect?</summary>
+        <p>The minimum: your library stays on your device. If you use the account, LFly receives your name, email and photo, and stores what you write to or share with friends. To count active installs the app sends, at most every 12 hours and on each new version, a random code, the version and whether it is a phone or a computer: no name, no account. If you translate lyrics, that text goes through Google Translate. No ads. The details are in the <a href="../privacy.html#english">privacy policy</a>.</p>
+      </details>
+      <details>
+        <summary>Which languages does LFly speak?</summary>
+        <p>English, Italian and Romanian. On Android it follows your phone's language, and Italian when it speaks none of yours. The computer app starts in Italian. To change it: Android, <span lang="it">Impostazioni › Lingua e Paese</span>; computer, <span lang="it">Impostazioni › Generale › Lingua dell'app</span>.</p>
+      </details>
+    </div>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <div class="foot-brand"><img src="../logo-288.webp" alt="" width="24" height="24"> LFly — Listen &amp; Fly</div>
+  <nav aria-label="Links">
+    <a href="../privacy.html#english">Privacy</a>
+    <a href="https://github.com/Marianusus/LFly">Source code</a>
+    <a href="https://github.com/Marianusus/LFly/releases">What's new</a>
+    <a href="https://github.com/Marianusus/LFly/issues">Support</a>
+    <a href="../" hreflang="it" lang="it">Italiano</a>
+  </nav>
+  <p>Unofficial YouTube Music client, not affiliated with YouTube, Google or Spotify.<br>Free software under the GPL-3.0 licence. Songs, artists and covers on this page are made up.</p>
+</footer>
+
+<!-- Without the script the sections would stay hidden. -->
+<script src="../app.js?v=4" defer onerror="document.querySelectorAll('.reveal').forEach(e => e.classList.add('in'))"></script>
+</body>
+</html>

@@ -56,6 +56,8 @@ pub struct Collection {
     error: Option<String>,
     loading: bool,
     glow: Option<Arc<Image>>,
+    /// When the songs landed, for their first rows coming in.
+    landed: crate::motion::Landed,
     list: ListState,
     pub width: f32,
     /// LocalPlaylist.svelte: the name being edited, and its field's subscription.
@@ -129,6 +131,7 @@ impl Collection {
             rename: None,
             confirm_delete: None,
             mixed: false,
+            landed: Default::default(),
             _subs: subs,
         }
     }
@@ -155,6 +158,10 @@ impl Collection {
     }
 
     fn set_tracks(&mut self, tracks: Vec<Track>, cx: &mut Context<Self>) {
+        // From nothing (a new page, a placeholder): the first rows come in.
+        if self.tracks.is_empty() {
+            self.landed.now();
+        }
         // LFLY_DOWNLOAD_PAGE=1 (tests, with LFLY_DOWNLOADS_DIR): the page downloads itself (what is
         // there or on its way already is skipped).
         if std::env::var_os("LFLY_DOWNLOAD_PAGE").is_some() && std::env::var_os("LFLY_DOWNLOADS_DIR").is_some() && !tracks.is_empty() && self.source != Source::Downloads {
@@ -291,6 +298,9 @@ impl Collection {
             let Some(bytes) = core.fetch(url).await else { return };
             let g = cx.background_executor().spawn(async move { art::glow(&bytes) }).await;
             let _ = this.update(cx, |this, cx| {
+                if let Some(g) = &g {
+                    crate::motion::arrived_now(g.id());
+                }
                 this.glow = g;
                 cx.notify();
             });
@@ -324,7 +334,10 @@ impl Collection {
             .items_end()
             .gap(px(gap))
             // The cover's own colours glow behind it and fade into the page.
-            .children(self.glow.clone().map(|g| div().absolute().top_0().left_0().right_0().bottom(px(-40.)).child(img(g).size_full().object_fit(ObjectFit::Fill))))
+            .children(self.glow.clone().map(|g| {
+                let id = g.id();
+                crate::motion::fade_on_arrival(div().absolute().top_0().left_0().right_0().bottom(px(-40.)).child(img(g).size_full().object_fit(ObjectFit::Fill)), id)
+            }))
             .child(
                 div()
                     .relative()
@@ -452,7 +465,7 @@ impl Collection {
                 .justify_center()
                 .cursor_pointer()
                 .hover(|d| d.bg(s.glass_tint)).active(|d| d.bg(s.text.opacity(0.12)))
-                .child(icon(name, if name == "plus" { 20. } else { 18. }, s.text2).group_hover(id, |d| d.text_color(s.text)))
+                .child(icon(name, if name == "plus" { 20. } else { 18. }, s.text2).id("glyph").group_hover(id, |d| d.text_color(s.text)))
         };
         let mut row = div().ml(px(4.)).flex().flex_wrap().items_center().gap(px(6.));
         // DownloadButton.svelte, on every page but the downloads themselves.
@@ -721,15 +734,15 @@ impl Render for Collection {
                 };
                 let last = i + 1 == this.tracks.len();
                 let facts = this.header.meta.clone();
-                div()
+                let row_el = div()
                     .relative()
                     // `.p-footer`: the facts again under the last song.
                     .when(last, |d| d.pb(px(104. + 32.)))
                     .when(last && matches!(this.source, Source::Liked | Source::Local(_) | Source::Downloads), move |d| {
                         d.child(div().absolute().bottom(px(104.)).left(px(24.)).text_size(px(12.)).text_color(s.text3).child(facts))
                     })
-                    .child(track_row(("track", i), row, show_album, &s, move |_, _, _| core.play(&tracks, i)))
-                    .into_any_element()
+                    .child(track_row(("track", i), row, show_album, &s, move |_, _, _| core.play(&tracks, i)));
+                crate::motion::landed(row_el, &this.landed, "row-in", i)
             })
             .unwrap_or_else(|_| div().into_any_element())
         })

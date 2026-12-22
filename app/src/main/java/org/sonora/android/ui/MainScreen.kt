@@ -1,5 +1,11 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.dialogEnter
+
+import org.sonora.android.ui.theme.Durations
+import org.sonora.android.ui.theme.MotionSpecs
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import androidx.compose.animation.core.MutableTransitionState
 import org.sonora.android.ui.theme.PushEasing
 import org.sonora.android.ui.theme.TabMotion
 import org.sonora.android.ui.theme.pushTransition
@@ -241,6 +247,7 @@ fun MainScreen(
     val searchFocusRequests by viewModel.searchFocusRequests.collectAsState()
     val activityContext = LocalContext.current
     val motion = LocalMotionPreferences.current
+    val motionTx = rememberMotionTransitions()
     val interfaceChoices = org.sonora.android.ui.theme.LocalInterfaceChoices.current
     val playbackState by viewModel.playbackState.collectAsState()
     val trackMetadata by viewModel.trackMetadata.collectAsState()
@@ -423,6 +430,11 @@ fun MainScreen(
         rotationArmed = ambientRotationArmed
     )
     AmbientWindowEffect(active = ambientVisible, forceLandscape = ambientOpenedFromMenu)
+    // Ambient fades in over the player; the player stops composing only once Ambient fully
+    // covers it (and composes again as soon as Ambient starts to leave).
+    val ambientTransition = remember { MutableTransitionState(false) }
+    ambientTransition.targetState = ambientVisible
+    val ambientCovering = ambientVisible && ambientTransition.isIdle && ambientTransition.currentState
     // Only the open player in portrait arms the rotation: a window that is already wide is not a turn.
     LaunchedEffect(isLandscape, isPlayerExpanded, ambientOpenedFromMenu) {
         when {
@@ -565,6 +577,7 @@ fun MainScreen(
     val mainContextTopEu = stringResource(R.string.main_context_top_eu)
     val mainContextTop50 = stringResource(R.string.main_context_top_50)
     val mainContextYoutubeMusic = stringResource(R.string.main_context_youtube_music)
+    val monthContext = stringResource(R.string.month_context)
     val mainContextSearch = stringResource(R.string.main_context_search)
     val mainContextDownloaded = stringResource(R.string.main_context_downloaded)
     val mainContextFavorites = stringResource(R.string.main_context_favorites)
@@ -877,6 +890,7 @@ fun MainScreen(
                                     mixes = mixes,
                                     djState = djState,
                                     onDjClick = viewModel::toggleDj,
+                                    onPlayList = { tracks, index -> viewModel.playQueue(tracks, index, monthContext) },
                                     onPlaylistClick = { playlist -> viewModel.navigateToPlaylist(playlist.id) },
                                     onMixClick = { mix -> viewModel.navigateToMix(mix.id, fromLibrary = false) },
                                     onMixSaveToggle = { mix -> viewModel.toggleMixSaved(mix.id) },
@@ -1059,6 +1073,10 @@ fun MainScreen(
                                     downloadedTracks = offlineTracks,
                                     savedMixes = savedMixes,
                                     onMixClick = { mix -> viewModel.navigateToPlaylist(mix.id) },
+                                    onPlaySongs = { name, songs, index ->
+                                        viewModel.playQueue(songs, index, activityContext.getString(R.string.main_context_playlist_fmt, name))
+                                    },
+                                    onSaveSongs = { name, songs -> viewModel.createPlaylistWithTracks(name, songs) },
                                     onPlayDownloads = { tracks ->
                                         if (tracks.isNotEmpty()) viewModel.playQueue(tracks, 0, mainContextDownloaded)
                                     },
@@ -1713,8 +1731,8 @@ fun MainScreen(
         // It slides away while a chat conversation is open (its composer owns the bottom).
         AnimatedVisibility(
             visible = !chatFullScreen,
-            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            enter = motionTx.riseFromBottom(),
+            exit = motionTx.sinkToBottom(),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
         Column(
@@ -1808,13 +1826,18 @@ fun MainScreen(
             visible = (isPlayerExpanded || playerDragVisible) && playbackState.currentTrack != null,
             enter = if (playerDragSession || morphReady) {
                 EnterTransition.None
+            } else if (motion.reduceMotion) {
+                // Reduce Motion: the sheet fades in instead of sliding.
+                fadeIn(MotionSpecs.enter(Durations.MICRO))
             } else {
-                slideInVertically(initialOffsetY = { fullHeight -> fullHeight })
+                slideInVertically(Springs.smooth()) { fullHeight -> fullHeight }
             },
             exit = if (playerCustomExit || morphReady) {
                 ExitTransition.None
+            } else if (motion.reduceMotion) {
+                fadeOut(MotionSpecs.exit(Durations.MICRO))
             } else {
-                slideOutVertically(targetOffsetY = { fullHeight -> fullHeight })
+                slideOutVertically(Springs.smooth()) { fullHeight -> fullHeight }
             }
         ) {
             val visibilityScope = this
@@ -1826,7 +1849,7 @@ fun MainScreen(
             val morphing = morphReady && !playerDragSession
             SideEffect { playerMorph.progress = if (morphing) ({ morph }) else ({ 1f }) }
             // Ambient is opaque and can stay on for hours: nothing hidden under it should recompose.
-            if (track != null && !ambientVisible) {
+            if (track != null && !ambientCovering) {
                 PlayerScreenV2(
                     playbackState = playbackState,
                     mixPoint = mixPoint,
@@ -1921,7 +1944,7 @@ fun MainScreen(
                         }
                 )
             }
-            if (morphing && track != null && !ambientVisible) {
+            if (morphing && track != null && !ambientCovering) {
                 MorphingPlayerArtwork(track.artworkUrl, playerMorph) { morph }
             }
         }
@@ -1982,6 +2005,7 @@ fun MainScreen(
         pendingLocalDelete?.let { track ->
             val scheme = LocalBackgroundScheme.current
             androidx.compose.material3.AlertDialog(
+                modifier = Modifier.dialogEnter(),
                 onDismissRequest = { pendingLocalDelete = null },
                 containerColor = org.sonora.android.ui.theme.SonoraOpaqueSurfaceCard,
                 title = { Text(stringResource(R.string.track_delete_confirm_title), color = scheme.onBackground) },
@@ -2043,7 +2067,11 @@ fun MainScreen(
         }
 
         // Last child, outside the providers and the morph host: covers the player and the chrome.
-        if (ambientVisible) {
+        AnimatedVisibility(
+            visibleState = ambientTransition,
+            enter = motionTx.overlayIn(),
+            exit = motionTx.overlayOut()
+        ) {
             AmbientScreen(
                 playbackState = playbackState,
                 lyrics = lyrics,
@@ -2053,7 +2081,8 @@ fun MainScreen(
                 onPlayPrevious = { viewModel.playPrevious() },
                 onClose = { viewModel.closeAmbient() }
             )
-        } else {
+        }
+        if (!ambientVisible) {
             // Above everything, like the system's own island: the DJ talking.
             DjIsland(state = djState, backdrop = if (glassActive) appBackdrop else null)
         }

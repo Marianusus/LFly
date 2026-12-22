@@ -1,5 +1,10 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.sheetPushTransition
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import org.sonora.android.ui.theme.LocalMotionPreferences
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Headset
@@ -140,6 +145,7 @@ fun AudioOutputSheet(
     val castSupported by CastDiscovery.supported.collectAsStateWithLifecycle()
     val castActiveName by CastDiscovery.activeName.collectAsStateWithLifecycle()
     var page by remember { mutableStateOf(AudioSheetPage.OUTPUTS) }
+    val reduceMotion = LocalMotionPreferences.current.reduceMotion
 
     DisposableEffect(Unit) {
         CastDiscovery.ensureStarted(context)
@@ -164,7 +170,13 @@ fun AudioOutputSheet(
         containerColor = SonoraOpaqueSurfaceCard,
         shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
     ) {
-        if (page == AudioSheetPage.CAST) {
+        // Outputs and Cast push sideways and the sheet's height glides between them.
+        AnimatedContent(
+            targetState = page,
+            transitionSpec = { sheetPushTransition(back = targetState == AudioSheetPage.OUTPUTS, reduceMotion = reduceMotion) },
+            label = "audioSheetPage",
+        ) { shownPage ->
+        if (shownPage == AudioSheetPage.CAST) {
             CastPickerPage(
                 devices = castDevices,
                 activeName = castActiveName,
@@ -190,6 +202,7 @@ fun AudioOutputSheet(
                     }
                 },
             )
+        }
         }
     }
 }
@@ -637,6 +650,7 @@ private fun OutputRow(
     clickableWhenActive: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val motionTx = rememberMotionTransitions()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -692,7 +706,8 @@ private fun OutputRow(
                 )
             }
         }
-        if (active) {
+        // The check pops in on the new output and out of the old one.
+        AnimatedVisibility(visible = active, enter = motionTx.popIn(), exit = motionTx.popOut()) {
             Icon(
                 imageVector = Icons.Default.Check,
                 contentDescription = null,

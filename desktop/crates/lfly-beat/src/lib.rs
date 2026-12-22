@@ -23,8 +23,9 @@ pub(crate) fn env() -> ort::Result<ort::environment::Environment> {
 
 /// Runs [f] on a thread of its own at the lowest priority (nice 19 on Linux) and waits for it.
 /// ONNX Runtime's worker threads are started from the thread that first runs a model and inherit
-/// its priority, so the heavy work (beats, stems) always yields to the interface and the audio:
-/// with it at the same priority the decks crackled while a song was being split.
+/// its priority (on Linux: on Windows they keep the normal one, and only this thread yields), so
+/// the heavy work (beats, stems) always yields to the interface and the audio: with it at the same
+/// priority the decks crackled while a song was being split.
 pub fn in_background<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| {
         std::thread::Builder::new()
@@ -39,7 +40,8 @@ pub fn in_background<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     })
 }
 
-/// Puts the calling thread behind every other (Linux: nice 19; it cannot be raised again).
+/// Puts the calling thread behind every other (Linux: nice 19, it cannot be raised again;
+/// Windows: the lowest priority).
 pub fn lower_this_thread() {
     #[cfg(target_os = "linux")]
     // SAFETY: plain syscalls on this thread's own id, no memory involved.
@@ -47,6 +49,19 @@ pub fn lower_this_thread() {
         let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
         if libc::setpriority(libc::PRIO_PROCESS, tid, 19) != 0 {
             log::debug!("nice 19 refused");
+        }
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> *mut std::ffi::c_void;
+            fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+        }
+        const THREAD_PRIORITY_LOWEST: i32 = -2;
+        // SAFETY: the pseudo handle of this very thread, no memory involved.
+        if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) } == 0 {
+            log::debug!("lowest thread priority refused");
         }
     }
 }
@@ -183,18 +198,17 @@ mod tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod priority_tests {
+    /// This thread's own nice value.
+    fn nice() -> i32 {
+        // SAFETY: reads this thread's own priority.
+        unsafe { libc::getpriority(libc::PRIO_PROCESS, libc::syscall(libc::SYS_gettid) as libc::id_t) }
+    }
+
     #[test]
     fn heavy_work_runs_at_the_lowest_priority() {
-        let nice = super::in_background(|| {
-            // SAFETY: reads this thread's own priority.
-            unsafe {
-                let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
-                libc::getpriority(libc::PRIO_PROCESS, tid)
-            }
-        });
-        assert_eq!(nice, 19);
-        // The caller keeps its own.
-        let here = unsafe { libc::getpriority(libc::PRIO_PROCESS, libc::syscall(libc::SYS_gettid) as libc::id_t) };
-        assert_ne!(here, 19);
+        let before = nice();
+        assert_eq!(super::in_background(nice), 19);
+        // The caller keeps its own (19 already when the tests run under `nice -n 19`).
+        assert_eq!(nice(), before);
     }
 }

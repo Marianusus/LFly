@@ -97,6 +97,9 @@ pub enum PlayerEvent {
     /// Loading or playing failed for good (after retries). Re-resolve the URL and `load` again
     /// at the last position.
     Error { message: String },
+    /// No output device could be opened, at a load or under a song: the song is fine, and goes on
+    /// by itself once there is one (`DeviceChanged` then). See [`Player::no_output`].
+    NoOutput { message: String },
     /// Waiting for audio data (true), or flowing again (false).
     Buffering(bool),
     /// The preloaded song took over gaplessly (`key` is its [`Source::key`]).
@@ -168,6 +171,12 @@ impl Player {
 
     pub fn is_playing(&self) -> bool {
         self.sh.out.playing.load(Ordering::SeqCst)
+    }
+
+    /// No output device could be opened: whatever [`Player::is_playing`] says, nothing is heard
+    /// until one is back.
+    pub fn no_output(&self) -> bool {
+        self.sh.no_output.load(Ordering::SeqCst)
     }
 
     /// Seeks in the current song; for HTTP sources the container's index gives the byte offset,

@@ -14,11 +14,13 @@ struct ChatInboxView: View {
 
     @State private var search = ""
     @State private var filter: ChatFilter = .all
-    @State private var selectedThreadId: String?
+    /// `-thread <id>` opens a conversation at launch, as `-settingsPage` does for Settings.
+    @State private var selectedThreadId: String? = UserDefaults.standard.string(forKey: "thread")
     @State private var addFriendOpen = false
     @State private var profileOpen = false
     @State private var myNoteComposerOpen = false
     @State private var viewingNote: ChatNote?
+    @Namespace private var chipsNS
 
     init(conversationOpen: Binding<Bool> = .constant(false)) {
         _conversationOpen = conversationOpen
@@ -177,16 +179,16 @@ struct ChatInboxView: View {
 
     private func filterChip(_ f: ChatFilter, title: String) -> some View {
         let on = filter == f
-        return Button { filter = f } label: {
+        return Button { withAnimation(theme.fade(Motion.snappy)) { filter = f } } label: {
             Text(title)
                 .font(.system(size: 13.5, weight: on ? .semibold : .medium))
                 .foregroundStyle(on ? theme.onAccent : theme.ink)
                 .padding(.horizontal, 14)
                 .frame(height: 34)
-                .background(on ? theme.accent : theme.glassTint, in: .capsule)
-                .overlay(Capsule().strokeBorder(on ? Color.clear : theme.glassBorder, lineWidth: 1))
+                .background { SlidingChipBackground(on: on, id: "chatFilter", namespace: chipsNS, place: title) }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale())
+        .sensoryFeedback(.selection, trigger: on) { _, now in now }
     }
 
     // MARK: 24h Notes Rail
@@ -227,7 +229,7 @@ struct ChatInboxView: View {
                     }
                     .frame(width: 84)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScale())
 
                 ForEach(chat.notes.filter { $0.userId != chat.myProfile.id }) { note in
                     Button { viewingNote = note } label: {
@@ -251,9 +253,11 @@ struct ChatInboxView: View {
                         }
                         .frame(width: 84)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScale())
+                    .transition(theme.transition(.lflyPop))
                 }
             }
+            .animation(theme.fade(Motion.smooth), value: chat.notes.map(\.id))
             .padding(.horizontal, Phone.gutter)
             .padding(.vertical, 4)
         }
@@ -269,6 +273,7 @@ struct ChatInboxView: View {
                 Image(systemName: "bubble.left.and.bubble.right")
                     .font(.system(size: 32))
                     .foregroundStyle(theme.accent)
+                    .lflyBounce(filter)
                 Text(L10n.t("Nessuna conversazione"))
                     .font(.headline)
                     .foregroundStyle(theme.ink)
@@ -284,7 +289,7 @@ struct ChatInboxView: View {
                         .frame(height: 38)
                         .background(theme.accent, in: .capsule)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScale())
                 .padding(.top, 4)
             }
             .frame(maxWidth: .infinity)
@@ -292,6 +297,7 @@ struct ChatInboxView: View {
             .phoneGlass(radius: 22)
             .padding(.horizontal, Phone.gutter)
             .padding(.top, 12)
+            .transition(theme.transition(.lflyAppear))
         } else {
             LazyVStack(spacing: 0) {
                 ForEach(Array(visibleThreads.enumerated()), id: \.element.id) { idx, thread in
@@ -301,6 +307,9 @@ struct ChatInboxView: View {
                     }
                 }
             }
+            // A new message bumps its thread to the top: rows slide instead of jumping.
+            .animation(theme.fade(Motion.smooth), value: visibleThreads.map(\.id))
+            .transition(theme.transition(.lflyLift))
         }
     }
 
@@ -315,8 +324,10 @@ struct ChatInboxView: View {
                             .fill(Color(red: 0x2E / 255, green: 0xD5 / 255, blue: 0x73 / 255))
                             .frame(width: 14, height: 14)
                             .overlay(Circle().strokeBorder(theme.isLight ? .white : .black, lineWidth: 2))
+                            .transition(theme.transition(.lflyPop))
                     }
                 }
+                .animation(theme.fade(Motion.snappy), value: thread.peer.isOnline)
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
@@ -354,18 +365,21 @@ struct ChatInboxView: View {
                             Text("\(thread.unreadCount)")
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(theme.onAccent)
+                                .lflyNumeric(thread.unreadCount)
                                 .padding(.horizontal, 7)
                                 .frame(minWidth: 22, minHeight: 22)
                                 .background(theme.accent, in: .capsule)
+                                .transition(theme.transition(.lflyPop))
                         }
                     }
+                    .animation(theme.fade(Motion.snappy), value: thread.unreadCount > 0)
                 }
             }
             .padding(.horizontal, Phone.gutter)
             .padding(.vertical, 10)
             .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale(scale: Motion.rowPressScale, highlight: theme.pressHighlight))
     }
 
     private func relativeTime(ms: Int64) -> String {
@@ -390,6 +404,11 @@ struct ChatConversationView: View {
     @State private var infoOpen = false
     @State private var jamSheetOpen = false
     @State private var attachSongOpen = false
+    /// Messages already on screen: only a few new ones animate in (not a whole thread loading at once).
+    @State private var shownCount = 0
+    /// Per-message double-tap count, for the heart burst.
+    @State private var heartBursts: [String: Int] = [:]
+    @State private var sentCount = 0
 
     private var thread: ChatThread? {
         chat.threads.first { $0.id == threadId }
@@ -400,23 +419,32 @@ struct ChatConversationView: View {
             if let thread {
                 if let jam = chat.activeJam, jam.threadId == thread.id {
                     jamBanner(jam)
+                        .transition(theme.transition(.lflyEdge(.top)))
                 }
 
+                let fewNew = thread.messages.count > shownCount && thread.messages.count - shownCount <= 3
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 10) {
                             ForEach(thread.messages) { msg in
+                                let mine = msg.fromUid == chat.myProfile.id || msg.fromUid == "me"
                                 messageBubble(msg, thread: thread)
                                     .id(msg.id)
+                                    .transition(theme.transition(.asymmetric(
+                                        insertion: .scale(scale: Motion.bubbleEnterScale, anchor: mine ? .bottomTrailing : .bottomLeading).combined(with: .opacity),
+                                        removal: .opacity
+                                    )))
                             }
                         }
+                        .animation(fewNew ? theme.fade(Motion.bouncy) : nil, value: thread.messages.count)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
                     }
                     .scrollDismissesKeyboard(.interactively)
-                    .onChange(of: thread.messages.count, initial: true) { _, _ in
+                    .onChange(of: thread.messages.count, initial: true) { _, count in
+                        shownCount = count
                         if let last = thread.messages.last {
-                            withAnimation(theme.reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                            withAnimation(theme.motionReduced ? nil : .easeOut(duration: 0.2)) {
                                 proxy.scrollTo(last.id, anchor: .bottom)
                             }
                         }
@@ -428,6 +456,7 @@ struct ChatConversationView: View {
                 ContentUnavailableView(L10n.t("Nessuna conversazione"), systemImage: "bubble.left")
             }
         }
+        .animation(theme.fade(Motion.smooth), value: chat.activeJam?.threadId == threadId)
         .phonePage()
         .toolbar(.hidden, for: .tabBar)
         .navigationBarTitleDisplayMode(.inline)
@@ -489,10 +518,14 @@ struct ChatConversationView: View {
                 Image(systemName: "person.2.wave.2.fill")
                     .foregroundStyle(theme.onAccent)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(L10n.t("JAM LIVE"))
-                        .font(.system(size: 10, weight: .black))
-                        .tracking(0.8)
-                        .foregroundStyle(theme.onAccent.opacity(0.85))
+                    HStack(spacing: 4) {
+                        Circle().fill(theme.onAccent).frame(width: 5, height: 5)
+                            .lflyLivePulse()
+                        Text(L10n.t("JAM LIVE"))
+                            .font(.system(size: 10, weight: .black))
+                            .tracking(0.8)
+                            .foregroundStyle(theme.onAccent.opacity(0.85))
+                    }
                     Text("\(jam.trackTitle) · \(jam.trackArtist)")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(theme.onAccent)
@@ -512,7 +545,7 @@ struct ChatConversationView: View {
             .padding(.horizontal, 12)
             .padding(.top, 6)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale())
     }
 
     private func messageBubble(_ msg: ChatMessage, thread: ChatThread) -> some View {
@@ -600,12 +633,14 @@ struct ChatConversationView: View {
                     RoundedRectangle(cornerRadius: 18)
                         .strokeBorder(mine ? Color.clear : theme.glassBorder, lineWidth: 0.7)
                 )
+                .lflyHeartBurst(heartBursts[msg.id, default: 0])
                 .onTapGesture(count: 2) {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    if !hearted { heartBursts[msg.id, default: 0] += 1 }
                     chat.toggleHeart(threadId: thread.id, messageId: msg.id)
                 }
                 .contextMenu {
-                    Button { replyingTo = msg } label: { Label("Rispondi", systemImage: "arrowshape.turn.up.left") }
+                    Button { withAnimation(theme.fade(Motion.snappy)) { replyingTo = msg } } label: { Label("Rispondi", systemImage: "arrowshape.turn.up.left") }
                     Button { chat.toggleHeart(threadId: thread.id, messageId: msg.id) } label: {
                         Label(L10n.t("Mi piace"), systemImage: "heart")
                     }
@@ -632,8 +667,10 @@ struct ChatConversationView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .phoneGlassCapsule(interactive: false)
+                    .transition(theme.transition(.lflyPop))
                 }
             }
+            .animation(theme.fade(Motion.bouncy), value: hearted || !msg.reactions.isEmpty)
 
             if !mine { Spacer(minLength: 48) }
         }
@@ -648,13 +685,15 @@ struct ChatConversationView: View {
                         .foregroundStyle(theme.secondaryInk)
                         .lineLimit(1)
                     Spacer()
-                    Button { replyingTo = nil } label: {
+                    Button { withAnimation(theme.fade(Motion.snappy)) { replyingTo = nil } } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(theme.tertiaryInk)
                     }
+                    .buttonStyle(PressScale(scale: Motion.glyphPressScale))
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
                 .background(theme.glassTint)
+                .transition(theme.transition(.lflyEdge(.bottom)))
             }
 
             HStack(spacing: 8) {
@@ -683,14 +722,19 @@ struct ChatConversationView: View {
                     Image(systemName: "paperplane.fill")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(theme.onAccent)
+                        .lflyBounce(sentCount)
                         .frame(width: 38, height: 38)
                         .background(theme.accent, in: .circle)
                 }
+                .buttonStyle(PressScale(scale: Motion.glyphPressScale))
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .animation(theme.fade(Motion.crossfade), value: draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .sensoryFeedback(.impact(weight: .light), trigger: sentCount)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
+        .animation(theme.fade(Motion.snappy), value: replyingTo?.id)
         .background(.ultraThinMaterial)
     }
 
@@ -698,6 +742,7 @@ struct ChatConversationView: View {
         let clean = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         chat.sendMessage(threadId: threadId, text: clean, track: nil, playlistTitle: nil, replyTo: replyingTo)
+        sentCount += 1
         draft = ""
         replyingTo = nil
     }
@@ -835,6 +880,7 @@ struct ChatProfileView: View {
     @State private var pickedData: Data?
     @State private var composerOpen = false
     @State private var viewingMoment: ChatMoment?
+    @State private var monthOpen = false
 
     var body: some View {
         ScrollView {
@@ -895,7 +941,20 @@ struct ChatProfileView: View {
                 .phoneGlass(radius: 18)
                 .padding(.horizontal, Phone.gutter)
 
+                Button { monthOpen = true } label: {
+                    Text(L10n.t("Il tuo mese"))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(theme.ink)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 38)
+                        .background(theme.ink.opacity(0.1), in: .rect(cornerRadius: 12))
+                }
+                .buttonStyle(PressScale())
+                .padding(.horizontal, Phone.gutter)
+
                 // Moments 3:4 grid
+                // Read on the main actor here: PhotosPicker's label closure is Sendable.
+                let momentsAccent = theme.accent
                 HStack {
                     Text(L10n.t("Momenti"))
                         .font(.system(size: 20, weight: .bold))
@@ -904,7 +963,7 @@ struct ChatProfileView: View {
                     PhotosPicker(selection: $selectedPhoto, matching: .images) {
                         Label(L10n.t("Nuovo momento"), systemImage: "camera.fill")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(theme.accent)
+                            .foregroundStyle(momentsAccent)
                     }
                 }
                 .padding(.horizontal, Phone.gutter)
@@ -985,6 +1044,9 @@ struct ChatProfileView: View {
                 }
             }
         }
+        .fullScreenCover(isPresented: $monthOpen) { MonthRecapView() }
+        // The root's toasts are behind this sheet.
+        .overlay { ToastHost() }
         .fullScreenCover(item: $viewingMoment) { m in
             ZStack(alignment: .topTrailing) {
                 Color.black.ignoresSafeArea()

@@ -147,6 +147,10 @@ pub struct ChatPage {
     pub(crate) song_results: Vec<TrackRef>,
     pub(crate) song_searching: bool,
     pub(crate) song_search_seq: u64,
+    /// The messages of the open chat and when each arrived while it was open (None: there when
+    /// it opened), so only new ones come in.
+    msg_seen: std::collections::HashMap<String, Option<std::time::Instant>>,
+    msg_seen_chat: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -265,6 +269,8 @@ impl ChatPage {
             song_results: Vec::new(),
             song_searching: false,
             song_search_seq: 0,
+            msg_seen: Default::default(),
+            msg_seen_chat: None,
             _subs: subs,
         }
     }
@@ -1816,6 +1822,18 @@ impl ChatPage {
 
         let mut msg_els: Vec<AnyElement> = Vec::with_capacity(msgs.len() + 10);
         msg_els.push(intro.into_any_element());
+        // What was there when the chat opened is simply there; what arrives after comes in.
+        if self.msg_seen_chat.as_deref() != Some(chat_id.as_str()) {
+            self.msg_seen_chat = Some(chat_id.to_string());
+            self.msg_seen = msgs.iter().map(|m| (m.id.clone(), None)).collect();
+        }
+        let arrived: Vec<bool> = msgs
+            .iter()
+            .map(|m| {
+                let at = *self.msg_seen.entry(m.id.clone()).or_insert_with(|| Some(std::time::Instant::now()));
+                at.is_some_and(|a| a.elapsed() < crate::motion::ms(crate::motion::LANDED_MS))
+            })
+            .collect();
 
         for (i, m) in msgs.iter().enumerate() {
             let prev = i.checked_sub(1).and_then(|p| msgs.get(p));
@@ -1842,7 +1860,7 @@ impl ChatPage {
             let is_last_mine = last_mine_id.as_deref() == Some(m.id.as_str());
             let is_seen = last_seen_id.as_deref() == Some(m.id.as_str());
 
-            msg_els.push(self.render_message(
+            let el = self.render_message(
                 m,
                 first,
                 last,
@@ -1854,7 +1872,22 @@ impl ChatPage {
                 playing_voice_id.as_deref(),
                 ink,
                 cx,
-            ));
+            );
+            // A new message rises in (mine from the right, theirs from the left a little).
+            msg_els.push(if arrived[i] {
+                let side = if m.from_me { 1. } else { -1. };
+                let reduce = crate::motion::reduce(cx);
+                div()
+                    .w_full()
+                    .child(el)
+                    .with_animation(("msg-in", crate::motion::key_of(&m.id)), crate::motion::entering(crate::motion::STANDARD_MS), move |d, t| {
+                        let t = if reduce { 1. } else { t };
+                        d.opacity(t).relative().top(px(crate::motion::ENTER_RISE * 1.5 * (1. - t))).left(px(side * crate::motion::ENTER_RISE * (1. - t)))
+                    })
+                    .into_any_element()
+            } else {
+                el
+            });
         }
 
         // Animated typing bubble at bottom when friend is typing
@@ -1885,10 +1918,12 @@ impl ChatPage {
                             .flex()
                             .items_center()
                             .gap(px(5.))
-                            .child(div().size(px(6.)).rounded_full().bg(ink.text2.opacity(0.7)))
-                            .child(div().size(px(6.)).rounded_full().bg(ink.text2.opacity(0.5)))
-                            .child(div().size(px(6.)).rounded_full().bg(ink.text2.opacity(0.35))),
+                            // The dots come in one after the other (once: no loop in a cached page).
+                            .children([0.7, 0.5, 0.35].into_iter().enumerate().map(|(k, a)| {
+                                crate::motion::appear(div().size(px(6.)).rounded_full().bg(ink.text2.opacity(a)), ("typing-dot", k as u64), crate::motion::stagger(k + 1) * 2)
+                            })),
                     )
+                    .with_animation("typing-in", crate::motion::entering(crate::motion::STANDARD_MS), |d, t| d.opacity(t).relative().top(px(crate::motion::ENTER_RISE * (1. - t))))
                     .into_any_element(),
             );
         }
@@ -2418,6 +2453,12 @@ impl ChatPage {
 
         let my_react = m.effective_my_reaction().map(str::to_string);
         let reactions = m.reactions_summary();
+        let react_key = crate::motion::key_of(&format!("react\u{1}{}", m.id));
+        let react_state = crate::motion::key_of(&reactions.iter().map(|(e, c)| format!("{e}{c}")).collect::<Vec<_>>().join(","));
+        if reactions.is_empty() {
+            // Seen with none: the first reaction then comes in.
+            let _ = crate::motion::changed_since(react_key, react_state, 0);
+        }
         let show_time = self.expanded_time_id.as_deref() == Some(m.id.as_str());
 
         let chat_id = m.chat_id.clone();
@@ -2857,6 +2898,7 @@ impl ChatPage {
             .flex()
             .items_center()
             .gap(px(1.))
+            .id("hover-actions")
             .opacity(0.)
             .group_hover(row_group.clone(), |s| s.opacity(1.))
             .children(quick_emojis.iter().enumerate().map(|(idx, emoji)| {
@@ -3038,9 +3080,10 @@ impl ChatPage {
             .flex_col()
             .children(quoted_el)
             .child(row_line)
-            // Overlapping reaction badge pill (shown only when present!)
+            // Overlapping reaction badge pill (shown only when present!); it comes in when a
+            // reaction is added or changes (seen with none first, so a new one moves too).
             .when(!reactions.is_empty(), |d| {
-                d.child(
+                d.child(crate::motion::on_change(
                     div()
                         .w_full()
                         .mt(px(-6.))
@@ -3066,7 +3109,9 @@ impl ChatPage {
                                     div().child(if cnt > 1 { format!("{em} {cnt}") } else { em })
                                 })),
                         ),
-                )
+                    react_key,
+                    react_state,
+                ))
             })
             // Expanded timestamp on click
             .when(show_time, |d| {

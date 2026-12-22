@@ -1002,14 +1002,18 @@ impl Render for Lyrics {
 
         match self.status {
             Status::Loading => {
-                return div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(18.))
-                    .p(px(24.))
-                    .px(px(PAD_X))
-                    .children([72., 54., 80., 46., 64.].map(|w: f32| div().w(relative(w / 100.)).h(px(size * 0.8)).rounded(px(10.)).bg(ink(0.12))))
-                    .into_any_element()
+                // The placeholders breathe as the pages' do.
+                return crate::skeleton::breathe(
+                    "lyrics-loading",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(18.))
+                        .p(px(24.))
+                        .px(px(PAD_X))
+                        .children([72., 54., 80., 46., 64.].map(|w: f32| div().w(relative(w / 100.)).h(px(size * 0.8)).rounded(px(10.)).bg(ink(0.12)))),
+                    cx,
+                )
             }
             Status::None => {
                 let me_h = cx.entity().downgrade();

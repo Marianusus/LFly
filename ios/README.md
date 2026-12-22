@@ -38,6 +38,7 @@ With a free Apple ID the app stays installed for 7 days, then Xcode installs it 
 The simulator takes no taps from a script, so launch arguments drive it:
 `xcrun simctl launch <device> org.sonora.lfly -autoplay "query" -showPlayer YES -showLyrics YES
 -like YES -download YES -tab library|search -artist "query" -devices YES -follow "name"`.
+`-testMonth` runs the checks of "Il tuo mese" and prints `[MONTH] PASS` or what failed.
 `cargo run --example connect_smoke` lists the LFly devices on the network.
 
 - LFly Connect (core: lfly-connect plus lfly-core's library, library_merge and libsync compiled

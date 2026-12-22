@@ -1,5 +1,7 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -91,6 +93,7 @@ fun LyricsSourcesDialog(
     ) {
         Surface(
             modifier = Modifier
+                .dialogEnter()
                 .fillMaxWidth(0.94f)
                 .fillMaxHeight(0.9f)
                 .padding(vertical = 18.dp),

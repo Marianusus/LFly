@@ -15,6 +15,11 @@ const OUT: f32 = 0.16;
 pub struct Toasts {
     look: Entity<Look>,
     notice: Option<(SharedString, Instant)>,
+    /// The message a new one replaced while it was showing, and when: the two crossfade in
+    /// place (the pill does not rise again) and the dot pulses.
+    replaced: Option<(SharedString, Instant)>,
+    /// The notice replaced one in place: it is already up (no rise), and still shows [SHOW] s.
+    in_place: bool,
     /// Over the full player it sits lower (no player bar there).
     pub raised: bool,
 }
@@ -24,7 +29,7 @@ impl Global for ToastsGlobal {}
 
 impl Toasts {
     pub fn new(look: Entity<Look>, cx: &mut App) -> Entity<Self> {
-        let e = cx.new(|_| Self { look, notice: None, raised: true });
+        let e = cx.new(|_| Self { look, notice: None, replaced: None, in_place: false, raised: true });
         cx.set_global(ToastsGlobal(e.clone()));
         e
     }
@@ -34,7 +39,12 @@ impl Toasts {
         let Some(e) = cx.try_global::<ToastsGlobal>().map(|g| g.0.clone()) else { return };
         let text = text.into();
         e.update(cx, |t, cx| {
-            t.notice = Some((text, Instant::now()));
+            let now = Instant::now();
+            // One already up (not fading yet): it stays where it is and its words change.
+            let showing = t.notice.as_ref().filter(|(_, at)| at.elapsed().as_secs_f32() < SHOW).map(|(old, _)| old.clone());
+            t.in_place = showing.is_some();
+            t.replaced = showing.map(|old| (old, now));
+            t.notice = Some((text, now));
             cx.notify();
             // Wake when it should fade, and once more when it is gone.
             cx.spawn(async move |this, cx| {
@@ -56,7 +66,8 @@ impl Render for Toasts {
         }
         // In: up from 16 px below (cubicOut), only a fade with reduced motion; out: a fade.
         let travel = if crate::prefs::Prefs::reduce_motion(cx) { 0. } else { 1. };
-        let (dy, alpha) = if t < IN {
+        let rising = t < IN && !self.in_place;
+        let (dy, alpha) = if rising {
             let e = crate::motion::CUBIC_OUT.at((t / IN) as f64) as f32;
             (16. * (1. - e) * travel, e)
         } else if t > SHOW {
@@ -64,9 +75,20 @@ impl Render for Toasts {
         } else {
             (0., 1.)
         };
-        if t < IN || t > SHOW {
+        // A replaced message fades out over the new one fading in; the dot pulses once.
+        let swap = self.replaced.as_ref().map(|(old, at)| (old.clone(), (at.elapsed().as_secs_f32() * 1000. / crate::motion::CROSSFADE_MS as f32).min(1.)));
+        if swap.as_ref().is_some_and(|(_, p)| *p >= 1.) {
+            self.replaced = None;
+        }
+        let swap = swap.filter(|(_, p)| *p < 1.);
+        if rising || t > SHOW || swap.is_some() {
             window.request_animation_frame();
         }
+        let (old_text, new_a) = match &swap {
+            Some((old, p)) => (Some(old.clone()), crate::motion::enter(*p)),
+            None => (None, 1.),
+        };
+        let pulse = swap.as_ref().map_or(0., |(_, p)| (p * std::f32::consts::PI).sin());
         let (s, mut look) = {
             let l = self.look.read(cx);
             (l.scheme.clone(), l.glass())
@@ -106,9 +128,14 @@ impl Render for Toasts {
                                     .flex_none()
                                     .rounded_full()
                                     .bg(accent)
-                                    .shadow(vec![BoxShadow { color: accent, offset: point(px(0.), px(0.)), blur_radius: px(10.), spread_radius: px(0.), inset: false }]),
+                                    .shadow(vec![BoxShadow { color: accent, offset: point(px(0.), px(0.)), blur_radius: px(10. + 8. * pulse), spread_radius: px(3. * pulse), inset: false }]),
                             )
-                            .child(text),
+                            .child(
+                                div()
+                                    .relative()
+                                    .child(div().opacity(new_a).child(text))
+                                    .children(old_text.map(|o| div().absolute().top_0().left_0().whitespace_nowrap().opacity(1. - new_a).child(o))),
+                            ),
                     ),
             )
             .into_any_element()

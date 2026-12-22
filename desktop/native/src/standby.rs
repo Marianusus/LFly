@@ -79,6 +79,9 @@ impl StandBy {
     }
 }
 
+/// Where a new minute brightens from (it does not blink out).
+const CLOCK_DIM: f32 = 0.4;
+
 /// "21:07" (24 h, as Italian clocks read).
 fn clock_text() -> String {
     use chrono::Timelike;
@@ -235,6 +238,8 @@ impl Render for StandBy {
             let cut = text.char_indices().nth(((n as f32) * frac).round() as usize).map_or(text.len(), |(b, _)| b);
             let rest = ink.hsla(0.64);
             let runs = vec![(0..cut, HighlightStyle { color: Some(ink.hsla(1.)), ..Default::default() }), (cut..text.len(), HighlightStyle { color: Some(rest), ..Default::default() })];
+            // A new line rises in.
+            let key = crate::motion::key_of(&text);
             div()
                 .text_size(px(20. * k))
                 .font_weight(FontWeight::MEDIUM)
@@ -242,6 +247,9 @@ impl Render for StandBy {
                 .line_clamp(2)
                 .text_ellipsis()
                 .child(StyledText::new(SharedString::from(text)).with_highlights(runs.into_iter().filter(|(r, _)| !r.is_empty())))
+                .with_animation(("sb-line", key), crate::motion::entering(crate::motion::EMPHASIZED_MS), move |d, t| {
+                    d.opacity(t).relative().top(px(crate::motion::ENTER_RISE * 1.5 * k * (1. - t)))
+                })
         });
 
         div()
@@ -315,7 +323,16 @@ impl Render for StandBy {
                             .flex()
                             .flex_col()
                             .justify_center()
-                            .child(div().text_size(px(clock_size)).font_weight(FontWeight::MEDIUM).font_features(crate::ui::tnum()).line_height(relative(1.)).child(clock_text()))
+                            .child({
+                                // A new minute fades in.
+                                let now = clock_text();
+                                let key = crate::motion::key_of(&now);
+                                div().text_size(px(clock_size)).font_weight(FontWeight::MEDIUM).font_features(crate::ui::tnum()).line_height(relative(1.)).child(now).with_animation(
+                                    ("sb-clock", key),
+                                    crate::motion::entering(crate::motion::EMPHASIZED_MS),
+                                    |d, t| d.opacity(CLOCK_DIM + (1. - CLOCK_DIM) * t),
+                                )
+                            })
                             .child(div().mt(px(8. * k)).text_size(px(26. * k)).font_weight(FontWeight::SEMIBOLD).truncate().child(track.as_ref().map(|t| t.title.clone()).unwrap_or_default()))
                             .child(div().mt(px(4. * k)).text_size(px(18. * k)).text_color(Rgb::hex(INK2).hsla(1.)).truncate().child(track.as_ref().map(|t| t.artist.clone()).unwrap_or_default()))
                             .children(lyric_box.map(|b| b.children(lyric_el)))

@@ -74,11 +74,14 @@ open class MonochromeApiClient(
                 val queries = buildSearchQueries(title, artist)
                 var bestCandidate: MonochromeTrack? = null
                 var bestScore = 0
+                var searchError: String? = null
+                var reached = false
 
                 for (query in queries) {
                     val searchResult = searchTracks(query, limit = 8, baseUrl = instance)
                     if (searchResult.isSuccess) {
                         answered = true
+                        reached = true
                         val candidates = searchResult.getOrNull() ?: emptyList()
                         for (candidate in candidates) {
                             val score = scoreCandidate(candidate, title, artist, durationMs, isrc)
@@ -87,6 +90,8 @@ open class MonochromeApiClient(
                                 bestCandidate = candidate
                             }
                         }
+                    } else {
+                        searchError = searchResult.exceptionOrNull()?.message
                     }
                     if (bestScore >= 120) break // High confidence match found
                 }
@@ -113,6 +118,7 @@ open class MonochromeApiClient(
                     val latency = System.currentTimeMillis() - start
                     val msg = "No matching track found on $instance (best score was $bestScore, threshold is 75)"
                     lastError = msg
+                    if (!reached) healthCallback?.invoke(instance, false, latency, searchError)
                     Log.d(TAG, msg)
                 }
             } catch (e: Exception) {
@@ -127,7 +133,7 @@ open class MonochromeApiClient(
         if (!answered) {
             return@withContext Result.failure(MonochromeUnreachableException("No Monochrome instance answered (${lastError ?: "no instances"})"))
         }
-        Result.failure(IOException(lastError ?: "Monochrome stream resolution failed across all instances"))
+        Result.failure(NoMatchException(lastError ?: "Monochrome stream resolution failed across all instances"))
     }
 
     /**

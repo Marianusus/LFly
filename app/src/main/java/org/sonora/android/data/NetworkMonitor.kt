@@ -27,6 +27,14 @@ object NetworkMonitor {
     private val _isWifiOrEthernet = MutableStateFlow(false)
     val isWifiOrEthernet: StateFlow<Boolean> = _isWifiOrEthernet.asStateFlow()
 
+    private val _network = MutableStateFlow<Long?>(null)
+
+    /**
+     * The network in use while it reaches the internet, null otherwise. It changes only when the
+     * phone moves to another network, not at every change of signal the system reports.
+     */
+    val network: StateFlow<Long?> = _network.asStateFlow()
+
     fun init(context: Context) {
         val manager = context.applicationContext
             .getSystemService(ConnectivityManager::class.java)
@@ -54,8 +62,10 @@ object NetworkMonitor {
 
     private fun refresh() {
         val manager = connectivityManager ?: return
+        var handle: Long? = null
         val capabilities = try {
             val network = manager.activeNetwork ?: return offline()
+            handle = network.networkHandle
             manager.getNetworkCapabilities(network)
         } catch (e: Exception) {
             Log.w(TAG, "Network capabilities unavailable: ${e.message}")
@@ -65,16 +75,21 @@ object NetworkMonitor {
         val online = capabilities != null &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        Log.i(TAG, "Network changed: online=$online")
-        _isOnline.value = online
-        _isWifiOrEthernet.value = capabilities?.let {
+        val wifiOrEthernet = capabilities?.let {
             it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                 it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
         } ?: false
+        update(handle, online, wifiOrEthernet)
     }
 
-    private fun offline() {
-        _isOnline.value = false
-        _isWifiOrEthernet.value = false
+    private fun offline() = update(null, online = false, wifiOrEthernet = false)
+
+    internal fun update(handle: Long?, online: Boolean, wifiOrEthernet: Boolean) {
+        val current = handle.takeIf { online }
+        if (current != _network.value) Log.i(TAG, "Network changed: online=$online, wifi=$wifiOrEthernet")
+        _isOnline.value = online
+        _isWifiOrEthernet.value = wifiOrEthernet
+        // Last: who follows the network finds the other two already up to date.
+        _network.value = current
     }
 }
