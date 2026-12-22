@@ -378,6 +378,10 @@ impl Render for NowPlaying {
             .when(!cfg!(target_os = "windows"), |d| {
                 d.on_mouse_down(MouseButton::Left, |e, window, _| crate::handle_drag_mouse_down(e, window))
             })
+            // Windows has no handler on the bar itself: its top padding needs its own strip.
+            .when(cfg!(target_os = "windows"), |d| {
+                d.child(crate::window_drag(div().id("np-drag-top").absolute().top_0().left_0().right_0().h(px(18.))))
+            })
             .child(close)
             .child({
                 let drag = div().id("np-drag").flex_1().h(px(40.));

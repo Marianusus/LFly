@@ -843,6 +843,8 @@ impl Lfly {
             .pt(px(14.))
             .px(px(24.))
             .pb(px(10.))
+            // The padding above the buttons moves the window too: it is where people grab it.
+            .child(window_drag(div().id("drag-top").absolute().top_0().left_0().right_0().h(px(14.))))
             // The back/forward pair (App.svelte `.nav-pair`): a glass pill, 3 px around 32 px discs.
             .child(
                 div()
@@ -1855,7 +1857,57 @@ fn cannot_start(why: &str) {
     }
 }
 
+/// One LFly at a time on Windows: a second start brings the open window to the front and ends,
+/// as two would play over each other and write the same files. Waits a little for one that is
+/// closing or has no window yet. An update is not held back: its installer ends the old one.
+#[cfg(windows)]
+fn only_one() {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(attributes: *const c_void, owner: i32, name: *const u16) -> *mut c_void;
+        fn GetLastError() -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
+        fn IsIconic(window: *mut c_void) -> i32;
+        fn ShowWindow(window: *mut c_void, how: i32) -> i32;
+        fn SetForegroundWindow(window: *mut c_void) -> i32;
+    }
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const SW_RESTORE: i32 = 9;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    // GPUI's window class, and the title given in `main`.
+    let (name, class, title) = (wide("Local\\org.sonora.lfly"), wide("Zed::Window"), wide("LFly"));
+    for _ in 0..30 {
+        // SAFETY: NUL-terminated strings that outlive the calls; handles only as Windows gave them.
+        unsafe {
+            let mutex = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            if mutex.is_null() || GetLastError() != ERROR_ALREADY_EXISTS {
+                // Kept open: Windows closes it when this process ends, however it ends.
+                return;
+            }
+            CloseHandle(mutex);
+            let window = FindWindowW(class.as_ptr(), title.as_ptr());
+            if !window.is_null() {
+                if IsIconic(window) != 0 {
+                    ShowWindow(window, SW_RESTORE);
+                }
+                SetForegroundWindow(window);
+                std::process::exit(0);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::process::exit(0);
+}
+
 fn main() {
+    // Before the log, which would start the other one's file over.
+    #[cfg(windows)]
+    only_one();
     let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
     if cfg!(all(windows, not(debug_assertions))) {
         log_to_file(&mut logger);

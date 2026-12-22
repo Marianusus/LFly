@@ -117,6 +117,19 @@ enum Found {
     Probe(String),
 }
 
+/// LFly's icon for the sign-in windows on Windows (without it they show the generic one): the
+/// `lfly.ico` the setup puts beside the app. None elsewhere, or where the file is missing.
+fn app_icon() -> Option<tao::window::Icon> {
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::IconExtWindows;
+        let icon = std::env::current_exe().ok()?.with_file_name("lfly.ico");
+        return tao::window::Icon::from_path(icon, None).ok();
+    }
+    #[cfg(not(windows))]
+    None
+}
+
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     #[cfg(windows)]
@@ -198,6 +211,7 @@ fn interactive_event_loop() -> EventLoop<Found> {
 fn login() {
     let event_loop = interactive_event_loop();
     let window = WindowBuilder::new()
+        .with_window_icon(app_icon())
         .with_title("Spotify · LFly")
         .with_inner_size(LogicalSize::new(480.0, 720.0))
         .build(&event_loop)
@@ -231,6 +245,7 @@ fn ytmusic_login() {
     let event_loop = interactive_event_loop();
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
+        .with_window_icon(app_icon())
         .with_title("YouTube Music · LFly")
         .with_inner_size(LogicalSize::new(520.0, 720.0))
         .build(&event_loop)
@@ -314,6 +329,7 @@ fn firebase_login() {
     let event_loop = interactive_event_loop();
     let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
+        .with_window_icon(app_icon())
         .with_title("Account LFly · Google")
         .with_inner_size(LogicalSize::new(520.0, 720.0))
         .build(&event_loop)
