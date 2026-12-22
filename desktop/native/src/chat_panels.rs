@@ -37,6 +37,11 @@ impl ChatPage {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let drawer = self.drawer.clone()?;
+        let kind = match &drawer {
+            Drawer::Profile { .. } => 0u64,
+            Drawer::ChatInfo { .. } => 1,
+            Drawer::Jam { .. } => 2,
+        };
         let body = match drawer {
             Drawer::Profile { uid, own, tab } => {
                 self.render_profile_drawer(my_uid, &uid, own, tab, threads, now, ink, window, cx)
@@ -58,6 +63,11 @@ impl ChatPage {
                 .border_color(ink.border)
                 .child(glass::glass_layer(glass_look, px(22.), glass::Pointer::default()))
                 .child(div().relative().size_full().flex().flex_col().child(body))
+                // It slides in from the right edge, fading (its column opens at once: the chat
+                // beside it is not reflowed on every frame).
+                .with_animation(("drawer-in", kind), crate::motion::entering(crate::motion::EMPHASIZED_MS), |d, t| {
+                    d.opacity(t).left(px(crate::motion::DRAWER_SHIFT * (1. - t)))
+                })
                 .into_any_element(),
         )
     }
@@ -1501,6 +1511,17 @@ impl ChatPage {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let modal = self.modal.clone()?;
+        // Each kind of dialog comes in on its own (one following another comes in again).
+        let kind = match &modal {
+            Modal::EditProfile { .. } => 0u64,
+            Modal::MyNote { .. } => 1,
+            Modal::FriendNote { .. } => 2,
+            Modal::SongPicker { .. } => 3,
+            Modal::PlaylistPicker => 4,
+            Modal::SharedPlaylistView { .. } => 5,
+            Modal::PhotoLightbox { .. } => 6,
+            Modal::NewMoment { .. } => 7,
+        };
         let content = match modal {
             Modal::EditProfile { photo_change, preview_photo } => {
                 self.modal_edit_profile(photo_change, preview_photo, ink, cx)
@@ -1522,7 +1543,7 @@ impl ChatPage {
 
         let me_bg = cx.entity().downgrade();
         Some(
-            div()
+            crate::motion::scrim_in(div()
                 .id("chat-modal-backdrop")
                 .absolute()
                 .inset_0()
@@ -1537,14 +1558,15 @@ impl ChatPage {
                         cx.notify();
                     });
                 })
-                .child(
+                .child(crate::motion::card_in(
                     div()
                         .id("chat-modal-card")
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(content),
-                )
+                    ("chat-modal-card-in", kind),
+                )), ("chat-modal-in", kind))
                 .into_any_element(),
         )
     }

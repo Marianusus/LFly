@@ -154,8 +154,11 @@ pub fn sign_in() -> Result<Saved, Error> {
         cmd.creation_flags(0x0800_0000);
     }
     let out = cmd.output().map_err(|e| Error::Other(e.to_string()))?;
-    if !out.status.success() {
-        return Err(Error::Other("closed".into()));
+    // 1: the window was closed (or its time ran out). Anything else: it could not run.
+    match out.status.code() {
+        Some(0) => {}
+        Some(1) => return Err(Error::Other("closed".into())),
+        _ => return Err(Error::Other(format!("lfly-web: {}", out.status))),
     }
     let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| Error::Other(e.to_string()))?;
     let cookie = v.get("sp_dc").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or(Error::SignedOut)?;
@@ -191,7 +194,9 @@ fn harvest(cookie: &str) -> Result<Tokens, Error> {
     let out = child.wait_with_output().map_err(|e| Error::Other(e.to_string()))?;
     if !out.status.success() {
         log::warn!("Spotify: the web player gave no signed-in token ({})", out.status);
-        return Err(Error::SignedOut);
+        // 2: the page gave only anonymous tokens, the cookie is over. Anything else says nothing
+        // about the account (the helper could not run).
+        return Err(if out.status.code() == Some(2) { Error::SignedOut } else { Error::Other(format!("lfly-web: {}", out.status)) });
     }
     let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| Error::Other(e.to_string()))?;
     let bearer = v.get("accessToken").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or(Error::SignedOut)?;

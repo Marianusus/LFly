@@ -52,6 +52,8 @@ pub struct WindowsWindowState {
     pub background_appearance: Cell<WindowBackgroundAppearance>,
     pub scale_factor: Cell<f32>,
     pub restore_from_minimized: Cell<Option<Box<dyn FnMut(RequestFrameOptions)>>>,
+    /// LFly patch: inside the modal loop of a window being moved or resized.
+    pub in_size_move: Cell<bool>,
 
     pub callbacks: Callbacks,
     pub frame_signal: Arc<PlatformFrameSignal>,
@@ -168,6 +170,7 @@ impl WindowsWindowState {
             background_appearance: Cell::new(WindowBackgroundAppearance::Opaque),
             scale_factor: Cell::new(scale_factor),
             restore_from_minimized: Cell::new(restore_from_minimized),
+            in_size_move: Cell::new(false),
             min_size,
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
@@ -224,13 +227,17 @@ impl WindowsWindowState {
                 .log_err();
             placement
         };
+        // LFly patch: while minimized, only the flags tell that the window was maximized.
+        let maximized = placement.showCmd == SW_SHOWMAXIMIZED.0 as u32
+            || (placement.showCmd == SW_SHOWMINIMIZED.0 as u32
+                && placement.flags.contains(WPF_RESTORETOMAXIMIZED));
         (
             calculate_client_rect(
                 placement.rcNormalPosition,
                 &self.border_offset,
                 self.scale_factor.get(),
             ),
-            placement.showCmd == SW_SHOWMAXIMIZED.0 as u32,
+            maximized,
         )
     }
 

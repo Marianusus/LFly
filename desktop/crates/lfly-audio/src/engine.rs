@@ -138,6 +138,7 @@ pub(crate) fn spawn(
         out: None,
         device: None,
         last_output_try: None,
+        waiting: None,
         written: 0,
         pending: Vec::new(),
         pend_pos: 0,
@@ -240,6 +241,8 @@ struct Engine {
     out: Option<Output>,
     device: Option<String>,
     last_output_try: Option<Instant>,
+    /// A song (and where it starts) asked for while no output could be opened.
+    waiting: Option<(Source, u64)>,
     /// Frames pushed into the ring so far (same counter space as `OutShared::consumed`).
     written: u64,
     /// Resampled stereo samples waiting for room in the ring.
@@ -372,10 +375,6 @@ impl Engine {
         true
     }
 
-    fn ensure_output(&mut self) -> bool {
-        self.open_output(true)
-    }
-
     fn open_output(&mut self, report: bool) -> bool {
         if self.out.is_some() {
             return true;
@@ -389,9 +388,10 @@ impl Engine {
                 true
             }
             Err(e) => {
-                log::warn!("audio output: {e}");
+                // Not reported: one of the tries made every second until a device is back.
                 if report {
-                    self.sh.emit(PlayerEvent::Error { message: e });
+                    log::warn!("audio output: {e}");
+                    self.sh.emit(PlayerEvent::NoOutput { message: e });
                 }
                 false
             }
@@ -419,7 +419,8 @@ impl Engine {
                 o.flush_ack.store(req, Ordering::Release);
                 self.out = None;
                 o.failed.store(false, Ordering::SeqCst);
-                self.ensure_output();
+                // Still none: load() says so, check_output() keeps trying for a song under way.
+                self.open_output(false);
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -429,6 +430,7 @@ impl Engine {
 
     fn load(&mut self, source: Source, start_ms: u64, autoplay: bool) {
         self.plan = None;
+        self.waiting = None;
         self.flush();
         self.cur = None;
         self.sh.timeline().reset();
@@ -436,7 +438,9 @@ impl Engine {
         self.sh.loaded.store(false, Ordering::SeqCst);
         self.sh.emit(PlayerEvent::Loading);
         self.sh.out.playing.store(autoplay, Ordering::SeqCst);
-        if !self.ensure_output() {
+        if !self.open_output(true) {
+            self.last_output_try = Some(Instant::now());
+            self.waiting = Some((source, start_ms));
             return;
         }
         let out_rate = self.out.as_ref().map(|o| o.rate).unwrap_or(48_000);
@@ -510,6 +514,9 @@ impl Engine {
     }
 
     fn seek(&mut self, ms: u64) {
+        if let Some((_, start_ms)) = self.waiting.as_mut() {
+            *start_ms = ms;
+        }
         if self.cur.is_none() {
             return;
         }
@@ -577,6 +584,7 @@ impl Engine {
 
     fn stop(&mut self) {
         self.plan = None;
+        self.waiting = None;
         self.flush();
         self.cur = None;
         if self.next.as_ref().is_some_and(|n| n.started) {
@@ -667,10 +675,16 @@ impl Engine {
         if self.out.is_some() && self.sh.out.failed.load(Ordering::SeqCst) {
             log::warn!("output device failed, reopening");
             self.reopen_output();
-        } else if self.out.is_none() && self.cur.is_some() {
+        } else if self.out.is_none() && (self.cur.is_some() || self.waiting.is_some()) {
             let due = self.last_output_try.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
             if due {
                 self.reopen_output();
+            }
+        }
+        if self.out.is_some() {
+            if let Some((source, start_ms)) = self.waiting.take() {
+                let autoplay = self.sh.out.playing.load(Ordering::SeqCst);
+                self.load(source, start_ms, autoplay);
             }
         }
     }
@@ -686,7 +700,7 @@ impl Engine {
         // Nothing from the old ring will play: acknowledge any flush and drop it.
         let req = self.sh.out.flush_req.load(Ordering::Acquire);
         self.sh.out.flush_ack.store(req, Ordering::Release);
-        if self.cur.is_none() && self.next.is_none() {
+        if self.cur.is_none() && self.next.is_none() && self.waiting.is_none() {
             // Opened lazily at the next load.
             return;
         }

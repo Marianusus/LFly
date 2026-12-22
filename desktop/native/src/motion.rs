@@ -634,3 +634,456 @@ mod tests {
         assert_eq!(line_blur(6), line_blur(20));
     }
 }
+
+// --- LFly motion tokens --------------------------------------------------------------------
+//
+// The one place for the app's durations, curves and springs (the motion language shared with
+// the phone and iPhone apps): presses spring, things enter easing out from a little lower and
+// fainter, on-screen moves ease in and out, exits take ~70% of the enter. GPUI's own
+// `with_animation`/`with_spring` go static under Settings › Animazioni "Ridotte"
+// (`cx.reduce_motion()`); hand-rolled timers check `reduce(cx)` and fade only or snap.
+
+use gpui_kit::{
+    px, size, Animation, AnimationElement, AnimationExt, App, ElementId, EntityId, InteractiveElement, IntoElement, MouseButton,
+    SpringAnimation, SpringAnimationElement, SpringConfig, Styled, Svg, Transformation,
+};
+
+/// Press feedback: down and back (the press springs settle in about this).
+#[allow(dead_code)]
+pub const PRESS_MS: u64 = 160;
+/// Small state changes: a colour, a glyph, a counter.
+pub const MICRO_MS: u64 = 140;
+/// Most enters and content swaps.
+pub const STANDARD_MS: u64 = 240;
+/// Navigation and large surfaces (sheets, the full player).
+pub const EMPHASIZED_MS: u64 = 400;
+/// A crossfade of changing content (title, artwork, headers).
+pub const CROSSFADE_MS: u64 = 200;
+/// A page coming in (navigation).
+pub const NAV_MS: u64 = 360;
+/// How far a page slides in from the side it comes from.
+pub const NAV_SHIFT: f32 = 20.;
+/// How far a tab's content slides in from the side of its tab.
+pub const TAB_SHIFT: f32 = 16.;
+/// A second line (an artist under its title) follows the first this much later.
+pub const FOLLOW_MS: u64 = 60;
+/// A new cover settles from this much smaller on each side (a fraction of its width).
+pub const ART_SETTLE: f32 = 0.03;
+
+/// An exit takes about 70% of its enter.
+pub const fn exit_ms(enter: u64) -> u64 {
+    enter * 7 / 10
+}
+
+pub const fn ms(v: u64) -> std::time::Duration {
+    std::time::Duration::from_millis(v)
+}
+
+/// How far down pressed things go.
+pub const PRESS_SCALE: f32 = 0.96;
+/// Where entering things start: a little smaller, a little lower. (GPUI scales only SVGs, so
+/// the desktop mostly uses the rise.)
+#[allow(dead_code)]
+pub const ENTER_SCALE: f32 = 0.95;
+pub const ENTER_RISE: f32 = 8.;
+/// List stagger: only the first few items, a short step apart.
+pub const STAGGER_STEP_MS: u64 = 35;
+pub const STAGGER_MAX: usize = 8;
+
+/// Enter: ease-out cubic-bezier(0.23, 1, 0.32, 1).
+pub const ENTER: CubicBezier = CubicBezier::new(0.23, 1., 0.32, 1.);
+/// A move or morph on screen: ease-in-out cubic-bezier(0.77, 0, 0.175, 1).
+#[allow(dead_code)]
+pub const MOVE: CubicBezier = CubicBezier::new(0.77, 0., 0.175, 1.);
+
+/// [ENTER] for GPUI's `with_easing`.
+pub fn enter(t: f32) -> f32 {
+    ENTER.at(t as f64) as f32
+}
+
+/// [MOVE] for GPUI's `with_easing`.
+#[allow(dead_code)]
+pub fn morph(t: f32) -> f32 {
+    MOVE.at(t as f64) as f32
+}
+
+/// Presses and toggles: damping ratio 0.9, stiffness 700 (Compose `spring(0.9f, 700f)`).
+pub const SNAPPY: SpringConfig = SpringConfig::new(700., 47.6, 1.);
+/// Panels and larger moves: damping ratio 0.86, stiffness 380.
+pub const SMOOTH: SpringConfig = SpringConfig::new(380., 33.5, 1.);
+/// Celebratory pops only (a like): damping ratio 0.6.
+#[allow(dead_code)]
+pub const BOUNCY: SpringConfig = SpringConfig::new(420., 24.6, 1.);
+
+/// Settings › Animazioni "Ridotte" (mirrored into GPUI by prefs.rs).
+pub fn reduce(cx: &App) -> bool {
+    cx.reduce_motion()
+}
+
+/// A one-shot animation of [ms] easing with [ENTER].
+pub fn entering(ms_: u64) -> Animation {
+    Animation::new(ms(ms_)).with_easing(enter)
+}
+
+/// The stagger delay of the [index]th item of a list (none past [STAGGER_MAX]).
+pub fn stagger(index: usize) -> u64 {
+    index.min(STAGGER_MAX) as u64 * STAGGER_STEP_MS
+}
+
+/// Fades [el] in while it rises [ENTER_RISE] px, after [delay_ms]. Keyed by [id]: it plays once
+/// per id (key it by what should restart it). For in-flow elements: it sets `relative()`.
+pub fn appear<E>(el: E, id: impl Into<ElementId>, delay_ms: u64) -> AnimationElement<E>
+where
+    E: IntoElement + Styled + 'static,
+{
+    let stages = if delay_ms == 0 {
+        vec![entering(STANDARD_MS)]
+    } else {
+        vec![Animation::new(ms(delay_ms)), entering(STANDARD_MS)]
+    };
+    let last = stages.len() - 1;
+    el.with_animations(id, stages, move |d, ix, t| {
+        let t = if ix < last { 0. } else { t };
+        d.opacity(t).relative().top(px(ENTER_RISE * (1. - t)))
+    })
+}
+
+/// Fades [el] in (no movement: for absolutely placed or reflow-sensitive elements).
+pub fn fade_in<E>(el: E, id: impl Into<ElementId>, ms_: u64) -> AnimationElement<E>
+where
+    E: IntoElement + Styled + 'static,
+{
+    el.with_animation(id, entering(ms_), |d, t| d.opacity(t))
+}
+
+/// An icon that can be scaled when drawn (GPUI scales only SVGs; divs and images have no
+/// transform, and sizes must not animate: every size is rasterised anew).
+pub trait Scalable: IntoElement + 'static {
+    fn scaled(self, k: f32) -> Self;
+}
+
+impl Scalable for Svg {
+    fn scaled(self, k: f32) -> Self {
+        self.with_transformation(Transformation::scale(size(k, k)))
+    }
+}
+
+impl Scalable for gpui_kit::Stateful<Svg> {
+    fn scaled(self, k: f32) -> Self {
+        self.with_transformation(Transformation::scale(size(k, k)))
+    }
+}
+
+/// A scale for an icon by a spring (velocity kept across retargets), times [extra].
+pub fn spring_scale<E: Scalable>(icon: E, id: impl Into<ElementId>, to: f32, extra: f32, config: SpringConfig) -> SpringAnimationElement<E> {
+    icon.with_spring(id, SpringAnimation::new(config).to(to), move |s, k| s.scaled(k * extra))
+}
+
+thread_local! {
+    /// The control held down (its press key), for the press springs.
+    static PRESSED: std::cell::RefCell<Option<gpui_kit::SharedString>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether the control [key] is held down.
+pub fn pressed(key: &str) -> bool {
+    PRESSED.with(|p| p.borrow().as_deref() == Some(key))
+}
+
+/// Makes [el] report its press under [key] to [pressed], redrawing [view] (the view that draws
+/// it) on press and release.
+pub fn pressable<E>(el: E, key: impl Into<gpui_kit::SharedString>, view: EntityId) -> E
+where
+    E: InteractiveElement,
+{
+    let key = key.into();
+    let release = move |_: &gpui_kit::MouseUpEvent, _: &mut gpui_kit::Window, cx: &mut App| {
+        if PRESSED.with(|p| p.borrow_mut().take()).is_some() {
+            cx.notify(view);
+        }
+    };
+    el.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+        PRESSED.with(|p| *p.borrow_mut() = Some(key.clone()));
+        cx.notify(view);
+    })
+    .on_mouse_up(MouseButton::Left, release)
+    .on_mouse_up_out(MouseButton::Left, release)
+}
+
+/// An icon that dips to [PRESS_SCALE] while [key] is held and springs back ([SNAPPY]); [extra]
+/// scales it on top (a glyph swapping in).
+pub fn press_icon<E: Scalable>(icon: E, key: &str, extra: f32) -> SpringAnimationElement<E> {
+    let to = if pressed(key) { PRESS_SCALE } else { 1. };
+    spring_scale(icon, ElementId::Name(format!("press-{key}").into()), to, extra, SNAPPY)
+}
+
+/// How far a glyph swapping in (play ⇄ pause) has grown: [ENTER_SCALE]-ish → 1 over
+/// [STANDARD_MS] from [since]; 1 when done or under reduce motion.
+pub fn swap_scale(since: Option<std::time::Instant>, reduce: bool) -> (f32, bool) {
+    let Some(at) = since.filter(|_| !reduce) else { return (1., false) };
+    let p = (at.elapsed().as_secs_f32() * 1000. / STANDARD_MS as f32).min(1.);
+    (GLYPH_FROM + (1. - GLYPH_FROM) * enter(p), p < 1.)
+}
+
+/// Where a swapped glyph starts.
+pub const GLYPH_FROM: f32 = 0.6;
+
+/// A like's pop (0.6 → 1.25 → 0.94 → 1.03 → 1 over the keyframes), or 1 when not liked.
+pub fn like_pop(t: f32) -> f32 {
+    const POP: [(f32, f32); 5] = [(0., 0.6), (0.35, 1.25), (0.6, 0.94), (0.8, 1.03), (1., 1.)];
+    for w in POP.windows(2) {
+        let ((a, va), (b, vb)) = (w[0], w[1]);
+        if t <= b {
+            let k = ((t - a) / (b - a)).clamp(0., 1.);
+            let k = 0.5 - 0.5 * (k * std::f32::consts::PI).cos();
+            return va + (vb - va) * k;
+        }
+    }
+    1.
+}
+
+/// How long [like_pop] runs.
+pub const LIKE_MS: u64 = 450;
+
+thread_local! {
+    /// Each changing thing drawn (its key → its state, when that last changed): a heart, a
+    /// reaction's count. It moves once on the change wherever it is drawn, and is still when a
+    /// page is merely drawn again.
+    static CHANGES: std::cell::RefCell<std::collections::HashMap<u64, (u64, Option<std::time::Instant>)>> = Default::default();
+}
+
+/// When [key]'s [state] last changed, if within [within_ms] (None the first time it is seen).
+pub fn changed_since(key: u64, state: u64, within_ms: u64) -> Option<std::time::Instant> {
+    CHANGES.with(|m| {
+        let mut m = m.borrow_mut();
+        match m.get(&key).copied() {
+            Some((was, at)) if was == state => at.filter(|a| a.elapsed() < ms(within_ms)),
+            Some(_) => {
+                let now = std::time::Instant::now();
+                m.insert(key, (state, Some(now)));
+                Some(now)
+            }
+            None => {
+                m.insert(key, (state, None));
+                None
+            }
+        }
+    })
+}
+
+/// The heart icon of the track [key]: pops when [liked] turns on and settles when it turns off,
+/// on the change only (a page drawn again shows still hearts). Also any glyph that turns on (a
+/// download's tick).
+pub fn heart<E: Scalable>(icon: E, key: u64, liked: bool) -> gpui_kit::AnyElement {
+    let since = changed_since(key, liked as u64, LIKE_MS);
+    let Some(at) = since else { return icon.into_any_element() };
+    let id = ElementId::NamedInteger("heart".into(), key ^ liked as u64);
+    let total = if liked { LIKE_MS } else { MICRO_MS };
+    // GPUI's delta is 1 under reduce motion (one frame, no more): then draw the end state.
+    icon.with_animation(id, Animation::new(ms(total)), move |s, delta| {
+        let t = delta.max((at.elapsed().as_secs_f32() * 1000. / total as f32).min(1.));
+        s.scaled(if liked { like_pop(t) } else { UNLIKE_FROM + (1. - UNLIKE_FROM) * enter(t) })
+    })
+    .into_any_element()
+}
+
+/// Where an unliked heart settles from.
+pub const UNLIKE_FROM: f32 = 0.85;
+
+/// A stable small hash for animation keys (a track id, a title).
+pub fn key_of(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::*;
+
+    #[test]
+    fn curves_and_pop_end_where_they_should() {
+        assert!((enter(1.) - 1.).abs() < 1e-4 && enter(0.) == 0.);
+        assert!(enter(0.3) > 0.3, "enter eases out");
+        assert!(morph(0.) == 0. && (morph(1.) - 1.).abs() < 1e-4);
+        assert!(morph(0.2) < 0.2 && morph(0.8) > 0.8, "a move eases in and out");
+        assert!((like_pop(0.) - 0.6).abs() < 1e-4 && (like_pop(1.) - 1.).abs() < 1e-4);
+        assert!(like_pop(0.35) > 1.2);
+        assert_eq!(exit_ms(200), 140);
+        assert_eq!(stagger(20), stagger(STAGGER_MAX));
+    }
+}
+
+/// What a slot (a cover, a title) showed before its key changed, kept in the view for a
+/// crossfade: the new content fades in over the old for [CROSSFADE_MS]-ish.
+pub struct Swap<T> {
+    key: Option<u64>,
+    last: Option<T>,
+    prev: Option<T>,
+    at: Option<std::time::Instant>,
+}
+
+impl<T> Default for Swap<T> {
+    fn default() -> Self {
+        Self { key: None, last: None, prev: None, at: None }
+    }
+}
+
+impl<T: Clone> Swap<T> {
+    /// Call on each draw with the slot's [key] and what it shows. While a change runs: its
+    /// progress (0 → 1, linear; ease it at the call site) and what was shown before. The first
+    /// key seen does not animate.
+    pub fn track(&mut self, key: u64, value: Option<T>, ms_: u64) -> Option<(f32, Option<T>)> {
+        if self.key != Some(key) {
+            if self.key.is_some() {
+                self.prev = self.last.take();
+                self.at = Some(std::time::Instant::now());
+            }
+            self.key = Some(key);
+        }
+        self.last = value;
+        let at = self.at?;
+        let p = at.elapsed().as_secs_f32() * 1000. / ms_ as f32;
+        if p >= 1. {
+            self.at = None;
+            self.prev = None;
+            return None;
+        }
+        Some((p, self.prev.clone()))
+    }
+}
+
+/// How far a dialog's card rises into place.
+pub const DIALOG_RISE: f32 = 16.;
+/// How far a side drawer slides in.
+pub const DRAWER_SHIFT: f32 = 40.;
+
+/// A dialog's scrim fading in (with its card).
+pub fn scrim_in<E>(el: E, id: impl Into<ElementId>) -> AnimationElement<E>
+where
+    E: IntoElement + Styled + 'static,
+{
+    fade_in(el, id, STANDARD_MS)
+}
+
+/// A dialog's card rising into place from the centre (its scrim fades it in). In-flow only.
+pub fn card_in<E>(el: E, id: impl Into<ElementId>) -> AnimationElement<E>
+where
+    E: IntoElement + Styled + 'static,
+{
+    el.with_animation(id, entering(EMPHASIZED_MS), |d, t| d.relative().top(px(DIALOG_RISE * (1. - t))))
+}
+
+/// How long after data lands its first items still come in (a later redraw shows them still).
+pub const LANDED_MS: u64 = 600;
+
+/// When a list's data landed and which load it was, for the first-load stagger: items come in
+/// only right after a load, not on every redraw or when the page is opened again.
+#[derive(Default)]
+pub struct Landed {
+    at: Option<std::time::Instant>,
+    pub generation: u64,
+}
+
+impl Landed {
+    /// Data just landed (from nothing or a placeholder).
+    pub fn now(&mut self) {
+        self.at = Some(std::time::Instant::now());
+        self.generation += 1;
+    }
+
+    /// Whether the [index]th item should come in now.
+    pub fn fresh(&self, index: usize) -> bool {
+        index < STAGGER_MAX && self.at.is_some_and(|a| a.elapsed() < ms(LANDED_MS))
+    }
+}
+
+/// [el] coming in as the [index]th item of a list that just landed (see [Landed]); as it is
+/// otherwise.
+pub fn landed<E>(el: E, landed: &Landed, name: &'static str, index: usize) -> gpui_kit::AnyElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    if !landed.fresh(index) {
+        return el.into_any_element();
+    }
+    let id = ElementId::NamedInteger(name.into(), (landed.generation << 8) | index as u64);
+    appear(el, id, stagger(index)).into_any_element()
+}
+
+/// A sidebar label as the column unfolds: it waits for some room, then fades in sliding a few
+/// px from the icon. (Folding, it goes at once: the column clips it anyway.)
+/// Only while [unfolding] (the column just widened): a sidebar drawn again is simply there.
+pub fn fold_label<E>(el: E, id: impl Into<ElementId>, unfolding: bool) -> gpui_kit::AnyElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    if !unfolding {
+        return el.into_any_element();
+    }
+    el.with_animations(id, vec![Animation::new(ms(MICRO_MS)), entering(STANDARD_MS)], |d, ix, t| {
+        let t = if ix == 0 { 0. } else { t };
+        d.opacity(t).relative().left(px(-ENTER_RISE * 0.75 * (1. - t)))
+    })
+    .into_any_element()
+}
+
+thread_local! {
+    /// When computed images (a banner, a glow) arrived, by image id: they fade in once, when
+    /// they arrive, and are simply there when a page is drawn again.
+    static ARRIVALS: std::cell::RefCell<std::collections::HashMap<u64, std::time::Instant>> = Default::default();
+}
+
+/// How long an arriving picture (a banner, the cover's glow) takes to fade in.
+pub const ARRIVE_MS: u64 = 500;
+
+/// The image [id] has just arrived.
+pub fn arrived_now(id: u64) {
+    ARRIVALS.with(|a| a.borrow_mut().insert(id, std::time::Instant::now()));
+}
+
+/// [el], showing the image [id]: fading in if it has just arrived ([arrived_now]).
+pub fn fade_on_arrival<E>(el: E, id: u64) -> gpui_kit::AnyElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    let at = ARRIVALS.with(|a| {
+        let mut a = a.borrow_mut();
+        let at = a.get(&id).copied().filter(|t| t.elapsed() < ms(ARRIVE_MS + 80));
+        if at.is_none() {
+            a.remove(&id);
+        }
+        at
+    });
+    let Some(at) = at else { return el.into_any_element() };
+    el.with_animation(ElementId::NamedInteger("arrive".into(), id), Animation::new(ms(ARRIVE_MS)), move |d, delta| {
+        d.opacity(enter(delta.max((at.elapsed().as_secs_f32() * 1000. / ARRIVE_MS as f32).min(1.))))
+    })
+    .into_any_element()
+}
+
+/// [el] fading in (opacity only) from [since] (a [changed_since]), over [ms_]; as it is when
+/// None. Under reduce motion it is drawn whole at once.
+pub fn fade_since<E>(el: E, id: impl Into<ElementId>, since: Option<std::time::Instant>, ms_: u64) -> gpui_kit::AnyElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    let Some(at) = since else { return el.into_any_element() };
+    el.with_animation(id, Animation::new(ms(ms_)), move |d, delta| {
+        d.opacity(enter(delta.max((at.elapsed().as_secs_f32() * 1000. / ms_ as f32).min(1.))))
+    })
+    .into_any_element()
+}
+
+/// [el] (a badge, a count) fading up into place when [key]'s [state] changes; still otherwise.
+pub fn on_change<E>(el: E, key: u64, state: u64) -> gpui_kit::AnyElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    let Some(at) = changed_since(key, state, STANDARD_MS) else { return el.into_any_element() };
+    el.with_animation(ElementId::NamedInteger("changed".into(), key ^ state.rotate_left(17)), Animation::new(ms(STANDARD_MS)), move |d, delta| {
+        let t = enter(delta.max((at.elapsed().as_secs_f32() * 1000. / STANDARD_MS as f32).min(1.)));
+        d.opacity(t).relative().top(px(ENTER_RISE * 0.5 * (1. - t)))
+    })
+    .into_any_element()
+}

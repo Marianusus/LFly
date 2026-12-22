@@ -2,8 +2,9 @@
 ; `cargo build --release` and `cargo build --release -p lfly-web`, from desktop/native:
 ;   makensis /DVERSION=0.3.0 tools\windows-installer.nsi
 ; It installs for the current user only (no administrator prompt) into %LOCALAPPDATA%\Programs\LFly,
-; with lfly-web.exe next to lfly.exe where the app looks for it, a Start menu and a desktop
-; shortcut, and an uninstaller listed in Windows' Apps. Installing a newer one over it updates it.
+; with lfly-web.exe next to lfly.exe where the app looks for it, the Visual C++ runtime DLLs (the
+; workflow copies them to target\release\windows\crt first), a Start menu and a desktop shortcut,
+; and an uninstaller listed in Windows' Apps. Installing a newer one over it updates it.
 
 Unicode true
 !ifndef VERSION
@@ -13,6 +14,8 @@ Unicode true
 Name "LFly"
 OutFile "..\target\release\windows\LFly-${VERSION}-windows-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\LFly"
+; An update goes where LFly already is.
+InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LFly" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 Icon "..\..\app\src-tauri\icons\icon.ico"
@@ -34,12 +37,23 @@ BrandingText "LFly ${VERSION}"
 
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\LFly"
 
+; The classic (Tauri) LFly keeps its folder under the same registry key: never install over it.
+Function .onInit
+  StrCmp $INSTDIR "$LOCALAPPDATA\LFly" 0 done
+  IfFileExists "$INSTDIR\lfly-web.exe" done
+  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\LFly"
+  done:
+FunctionEnd
+
 Section "LFly"
-  ; A running LFly would keep its files locked.
+  ; A running LFly (or its sign-in window) would keep its files locked.
   nsExec::Exec 'taskkill /IM lfly.exe /F'
+  nsExec::Exec 'taskkill /IM lfly-web.exe /F'
+  Sleep 500
   SetOutPath "$INSTDIR"
   File "..\target\release\lfly.exe"
   File "..\target\release\lfly-web.exe"
+  File "..\target\release\windows\crt\*.dll"
   File "/oname=lfly.ico" "..\..\app\src-tauri\icons\icon.ico"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\LFly.lnk" "$INSTDIR\lfly.exe" "" "$INSTDIR\lfly.ico"
@@ -56,12 +70,23 @@ SectionEnd
 
 Section "Uninstall"
   nsExec::Exec 'taskkill /IM lfly.exe /F'
+  nsExec::Exec 'taskkill /IM lfly-web.exe /F'
+  Sleep 500
   Delete "$INSTDIR\lfly.exe"
   Delete "$INSTDIR\lfly-web.exe"
+  Delete "$INSTDIR\vcruntime140.dll"
+  Delete "$INSTDIR\vcruntime140_1.dll"
+  Delete "$INSTDIR\msvcp140.dll"
+  Delete "$INSTDIR\msvcp140_1.dll"
   Delete "$INSTDIR\lfly.ico"
   Delete "$INSTDIR\Uninstall.exe"
+  ; WebView2's own folder, made next to the helper.
+  RMDir /r "$INSTDIR\lfly-web.exe.WebView2"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\LFly.lnk"
   Delete "$DESKTOP\LFly.lnk"
+  ; Start with the session: the Run value, and the file older versions wrote.
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "LFly"
+  Delete "$SMSTARTUP\LFly.cmd"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
 SectionEnd

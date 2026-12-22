@@ -104,8 +104,11 @@ pub fn sign_in_with_helper() -> Result<Option<String>, String> {
         cmd.creation_flags(0x0800_0000);
     }
     let out = cmd.output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Ok(None);
+    // 1: the window was closed (or its time ran out). Anything else: it could not run.
+    match out.status.code() {
+        Some(0) => {}
+        Some(1) => return Ok(None),
+        _ => return Err(format!("lfly-web: {}", out.status)),
     }
     let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
     let id_token = v

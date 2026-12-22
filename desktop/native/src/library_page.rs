@@ -44,6 +44,11 @@ pub struct LibraryPage {
     model: Entity<PlayerModel>,
     filter: Filter,
     list: bool,
+    /// The lenses under the chosen filter and the chosen view, sliding between them.
+    chips_pill: crate::pill::Pill,
+    view_pill: crate::pill::Pill,
+    /// When the filter or the view last changed, for the content coming in again.
+    switched: crate::motion::Landed,
     pub spotify: bool,
     spotify_panel: Option<Entity<crate::spotify_import::SpotifyImport>>,
     pub page_width: f32,
@@ -81,7 +86,7 @@ impl LibraryPage {
             Ok("youtube") => Filter::YouTube,
             Ok("recent") => Filter::Recent,
             _ => Filter::All,
-        }, list, spotify, spotify_panel: None, page_width: 800., _subs: subs }
+        }, list, chips_pill: crate::pill::Pill::new(), view_pill: crate::pill::Pill::new(), switched: Default::default(), spotify, spotify_panel: None, page_width: 800., _subs: subs }
     }
 }
 
@@ -268,6 +273,9 @@ impl LibraryPage {
     }
 
     fn set_view(&mut self, list: bool, cx: &mut Context<Self>) {
+        if self.list != list {
+            self.switched.now();
+        }
         self.list = list;
         if let Err(e) = lfly_core::store::set(VIEW_KEY, &Value::from(if list { "list" } else { "grid" })) {
             log::warn!("{VIEW_KEY}: {e}");
@@ -277,7 +285,7 @@ impl LibraryPage {
 }
 
 impl Render for LibraryPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::track_row::eq_begin();
         let (s, look) = {
             let l = self.look.read(cx);
@@ -340,51 +348,80 @@ impl Render for LibraryPage {
             filters.push((Filter::Recent, tr("Recenti")));
         }
         let bg = s.bg.hsla(1.);
+        // Chips.svelte's lens: one pill sliding to the chosen filter (and one for the view).
+        let lens_look = crate::pill::PillLook {
+            fill: s.text,
+            ring: s.text.opacity(0.),
+            glass: white().opacity(if s.light { 0.5 } else { 0.14 }),
+            glass_rim: white().opacity(if s.light { 0.7 } else { 0.26 }),
+            radius: 999.,
+        };
+        let reduce = crate::motion::reduce(cx);
+        let chosen = filters.iter().find(|f| f.0 == self.filter).map(|f| f.1);
+        let lens = self.chips_pill.render(chosen, &lens_look, reduce, window);
+        let view_lens = self.view_pill.render(Some(if self.list { "v-list" } else { "v-grid" }), &lens_look, reduce, window);
+        let (marks, view_marks) = (&self.chips_pill, &self.view_pill);
+        // Until a lens is drawn (its rows are measured a frame later), the chosen one has its fill.
+        let (own_fill, view_own_fill) = (lens.is_none(), view_lens.is_none());
         let chips = div()
             .relative()
             .rounded_full()
             .child(glass::glass_layer(look, px(20.), glass::Pointer::default()))
-            .child(div().relative().p(px(4.)).flex().gap(px(2.)).children(filters.into_iter().map(|(f, label)| {
+            .child(div().relative().p(px(4.)).flex().gap(px(2.)).child(marks.origin()).children(lens).children(filters.into_iter().map(|(f, label)| {
                 let on = self.filter == f;
                 let me = me.clone();
                 div()
                     .id(label)
+                    .relative()
+                    .child(marks.mark(label))
                     .h(px(32.))
                     .px(px(16.))
                     .flex()
                     .items_center()
                     .rounded_full()
+                    .when(on && own_fill, |d| d.bg(s.text))
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .whitespace_nowrap()
                     .cursor_pointer()
-                    .when(on, |d| d.bg(s.text).text_color(bg))
-                    .when(!on, |d| d.text_color(s.text2).hover(|d| d.text_color(s.text)))
+                    .when(!on, |d| d.hover(|d| d.text_color(s.text)))
                     .on_click(move |_, _, cx| {
                         let _ = me.update(cx, |this, cx| {
+                            if this.filter != f {
+                                this.switched.now();
+                            }
                             this.filter = f;
                             cx.notify();
                         });
                     })
-                    .child(label)
+                    .child(div().relative().child(label))
+                    // Its ink turns as the lens arrives under it.
+                    .with_spring(SharedString::from(format!("lib-chip-ink-{label}")), SpringAnimation::new(crate::motion::SNAPPY).to(on), move |d, p| {
+                        d.text_color(p.interpolate_clamped(s.text2, bg))
+                    })
             })));
         let view_btn = |id: &'static str, glyph: &'static str, list: bool| {
             let on = self.list == list;
             let me = me.clone();
+            let text2 = s.text2;
             div()
                 .id(id)
+                .relative()
+                .child(view_marks.mark(id))
                 .w(px(36.))
                 .h(px(32.))
                 .rounded_full()
+                .when(on && view_own_fill, |d| d.bg(s.text))
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .when(on, |d| d.bg(s.text))
                 .on_click(move |_, _, cx| {
                     let _ = me.update(cx, |this, cx| this.set_view(list, cx));
                 })
-                .child(icon(glyph, 16., if on { bg } else { s.text2 }))
+                .child(icon(glyph, 16., if on { bg } else { text2 }).with_spring(SharedString::from(format!("{id}-ink")), SpringAnimation::new(crate::motion::SNAPPY).to(on), move |i, p| {
+                    i.text_color(p.interpolate_clamped(text2, bg))
+                }))
         };
         let viewer = (self.filter != Filter::Downloads).then(|| {
             div()
@@ -392,7 +429,7 @@ impl Render for LibraryPage {
                 .flex_none()
                 .rounded_full()
                 .child(glass::glass_layer(look, px(20.), glass::Pointer::default()))
-                .child(div().relative().p(px(4.)).flex().gap(px(2.)).child(view_btn("v-grid", "g-grid", false)).child(view_btn("v-list", "g-list", true)))
+                .child(div().relative().p(px(4.)).flex().gap(px(2.)).child(view_marks.origin()).children(view_lens).child(view_btn("v-grid", "g-grid", false)).child(view_btn("v-list", "g-list", true)))
         });
 
         // `.items`: grid repeat(auto-fill, minmax(168px, 1fr)) gap 4 (margin -10); list
@@ -657,6 +694,7 @@ impl Render for LibraryPage {
             )
             .when(self.spotify, |d| d.children(self.spotify_panel.clone().map(|p| div().px(px(24.)).pb(px(16.)).mt(px(-16.)).child(p))))
             .child(div().px(px(24.)).pb(px(20.)).flex().items_center().justify_between().gap(px(12.)).child(chips).children(viewer))
-            .children(sections)
+            // Another filter or view: the content comes in again (fading up into place).
+            .child(crate::motion::landed(div().children(sections), &self.switched, "lib-view", 0))
     }
 }

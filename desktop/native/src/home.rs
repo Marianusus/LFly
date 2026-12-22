@@ -27,6 +27,8 @@ pub struct Home {
     library: Entity<LibraryModel>,
     model: Entity<PlayerModel>,
     shelves: Option<Result<Vec<Shelf>, String>>,
+    /// When the shelves landed, for their coming in.
+    landed: crate::motion::Landed,
     /// The window's width, for the clamp()s, and the page's (set by the window before it draws).
     pub width: f32,
     pub page_width: f32,
@@ -55,7 +57,7 @@ impl Home {
         if let Some(dj) = crate::dj::DjModel::entity(cx) {
             subs.push(cx.observe(&dj, |_, _, cx| cx.notify()));
         }
-        let mut this = Self { core, covers, look, nav, library, model, shelves: None, width: 1100., page_width: 800., _subs: subs };
+        let mut this = Self { core, covers, look, nav, library, model, shelves: None, landed: Default::default(), width: 1100., page_width: 800., _subs: subs };
         this.load(cx);
         // LFLY_SHELF_NEXT=<shelf id>@<seconds> (tests): turns that shelf's page, as its › does.
         if let Some((id, secs)) = std::env::var("LFLY_SHELF_NEXT").ok().and_then(|v| v.split_once('@').map(|(a, b)| (a.to_string(), b.parse::<f64>().ok())))
@@ -84,6 +86,7 @@ impl Home {
             let r = core.home().await;
             let _ = this.update(cx, |this, cx| {
                 this.shelves = Some(r);
+                this.landed.now();
                 cx.notify();
             });
         })
@@ -212,7 +215,8 @@ pub fn card(
                     .id("play")
                     .absolute()
                     .right(px(8.))
-                    .top(px(art - 44.))
+                    // It rises 10 px into place as it fades in (the hover fade blends the two).
+                    .top(px(art - 34.))
                     .size(px(44.))
                     .rounded_full()
                     .flex()
@@ -222,7 +226,7 @@ pub fn card(
                     .bg(accent).active(|d| d.opacity(0.85))
                     .shadow(vec![BoxShadow { color: black().opacity(0.35), offset: point(px(0.), px(8.)), blur_radius: px(20.), spread_radius: px(0.), inset: false }])
                     .invisible()
-                    .group_hover(group, |d| d.visible())
+                    .group_hover(group, move |d| d.visible().top(px(art - 44.)))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         play_item(&play, &c2, cx)
@@ -287,6 +291,7 @@ pub fn song_tile(id: SharedString, item: &Item, width: f32, cover: Option<Arc<Im
                 .children(cover.map(|i| crate::covers::fade(i.id(), img(i).size_full().object_fit(ObjectFit::Cover).rounded(px(14.)))))
                 .child(
                     div()
+                        .id("veil")
                         .absolute()
                         .inset_0()
                         .flex()
@@ -426,6 +431,7 @@ pub fn shelf(id: SharedString, title: SharedString, children: Vec<AnyElement>, t
     with_rail(&id, |r| r.fwd = fwd);
     let arrow = |dir: &'static str, enabled: bool, to: f32| {
         let id = id.clone();
+        let on_id = SharedString::from(format!("{id}-{dir}-on"));
         div()
             .id(SharedString::from(format!("{id}-{dir}")))
             .size(px(30.))
@@ -435,11 +441,12 @@ pub fn shelf(id: SharedString, title: SharedString, children: Vec<AnyElement>, t
             .items_center()
             .justify_center()
             .bg(s.text.opacity(0.08))
-            .when(!enabled, |d| d.opacity(0.35))
             .when(enabled, |d| {
                 d.cursor_pointer().hover(|d| d.bg(s.text.opacity(0.14))).active(|d| d.bg(s.text.opacity(0.22))).on_click(move |_, _, cx| slide(id.clone(), to, view, cx))
             })
             .child(icon(dir, 14., s.text))
+            // Reaching an end it dims on a spring, and lights up again leaving it.
+            .with_spring(on_id, SpringAnimation::new(crate::motion::SNAPPY).to(enabled), |d, p| d.opacity(p.interpolate_clamped(0.35, 1.)))
     };
     let half = unit * 0.5;
     div()
@@ -655,7 +662,9 @@ impl Render for Home {
                         })
                         .collect();
                     let (cols, item_w) = if songs { (tile_cols, tile_w) } else { (card_cols, card_w) };
-                    sections.push(shelf(format!("shelf-{si}").into(), title.into(), children, songs, cols, item_w, view, &s));
+                    let el = shelf(format!("shelf-{si}").into(), title.into(), children, songs, cols, item_w, view, &s);
+                    // Right after they land, the shelves come in one after the other.
+                    sections.push(crate::motion::landed(div().child(el), &self.landed, "shelf-in", si));
                 }
             }
         }

@@ -28,7 +28,9 @@ drawn under an element, bent near the rim, blurred and saturated. GPUI has no ba
   the wgpu glass (keep the two in step). The HLSL is compiled once at start with `D3DCompile`;
   the frame is copied with `CopyResource` from the back buffer; constant buffers `b2`/`b3` and
   textures `t0`/`t2` leave GPUI's `b0`/`b1` alone, and the main target and viewport are bound
-  again afterwards. If the shaders fail to build, glass is skipped and the error is logged once.
+  again afterwards. The capture and blur passes turn blending off themselves (`fullscreen`), or
+  they would run with the previous batch's blend state. If the shaders fail to build, glass is
+  skipped and the error is logged once.
 - `gpui-pre/build.rs`: `LFLY_CHECK_NO_RC=1` skips the Windows manifest resource, only so that
   `cargo check --target x86_64-pc-windows-gnu` runs from Linux (there is no `windres` there).
 
@@ -59,6 +61,25 @@ app's CSS `transition: background`). Only the background blends (straight RGBA w
 the rest of the hover style switches at once. Only stateful elements (with an id) fade, the state
 is written in the paint pass only, and nothing fades under `App::reduce_motion`.
 
+LFly patch (motion pass, 2026-12): the fade also covers `group_hover` styles (its own
+`group_fade` state) and blends the text color (`mix_hsla`) and the opacity as well as the
+background (`fades_on_hover`, `next_fade`, `refine_faded`). A hover that turns an element visible
+(`.invisible()` → `.visible()`) fades its opacity in and keeps it visible while the fade runs out;
+hit-testing still follows the pointer at once, so hover-revealed buttons keep their gate. Other
+hover properties still switch at once.
+
+## Glass fading with its element (LFly patch)
+
+`gpui-pre/src/window.rs` `paint_glass`: the element's opacity scales the glass too (blur radius,
+saturation boost, refraction and dispersion), and fully transparent glass is not drawn, so a glass
+surface fading in or out does not show its blurred backdrop at full strength. CPU side only: the
+WGSL/HLSL/Metal shaders are unchanged.
+
+## Transformed SVGs with an id (LFly patch)
+
+`gpui-pre/src/elements/svg.rs`: `Stateful<Svg>::with_transformation`, so an icon with an id (for
+the hover fade) can still be scaled or rotated (press feedback, like pop, chevrons).
+
 ## Blurred and scaled glyphs
 
 The lyrics (Tauri: LyricsLines.svelte; phone: LyricsView.kt) blur the lines away from the one
@@ -78,3 +99,16 @@ so:
 - `gpui-pre-windows/src/events.rs`: `handle_hit_test_msg` checks all four edges and corners using
   `GetClientRect` with a minimum 8 logical px grab band (instead of only the top edge and relying on
   `DefWindowProcW`'s thin side/bottom borders), so client-drawn windows resize reliably on Windows.
+
+## Windows timers, maximized state and restore (LFly patch)
+
+- `gpui-pre-windows/src/dispatcher.rs`: timers under 100 ms call `timeBeginPeriod(1)` while armed
+  (`run_short_timer_callback` ends it). Thread pool timers expire on the system tick, 15.6 ms by
+  default, so 33 ms animation timers took about 47 ms.
+- `gpui-pre-windows/src/window.rs`: `calculate_window_bounds` reports a minimized window that was
+  maximized as maximized (`WPF_RESTORETOMAXIMIZED`), so the saved window state stays right.
+- `gpui-pre-windows/src/events.rs`: `handle_size_msg` resizes the renderer on restore too, for a
+  size that changed while minimized.
+- `gpui-pre-windows/src/events.rs`: `handle_size_msg` draws at once inside the resize loop
+  (`in_size_move`, between `WM_ENTERSIZEMOVE` and `WM_EXITSIZEMOVE`), instead of waiting for the
+  loop's `WM_TIMER`, which starves while the mouse moves and left the old size's layout cut off.

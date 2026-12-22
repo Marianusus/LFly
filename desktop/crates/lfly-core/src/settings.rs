@@ -107,6 +107,19 @@ pub fn apply_audio(player: &crate::player::LocalPlayer, a: &Audio) {
 
 /// Whether LFly starts with the session.
 pub fn autostart() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        // Older versions left a .cmd in the Startup folder (a console at every login, and no
+        // start at all with an accent in the path): moved to the registry.
+        if let Some(old) = autostart_file().filter(|f| f.exists()) {
+            if let Err(e) = set_autostart(true) {
+                log::warn!("autostart not moved from {}: {e}", old.display());
+                return true;
+            }
+        }
+        run_key::exists()
+    }
+    #[cfg(not(target_os = "windows"))]
     autostart_file().is_some_and(|f| f.exists())
 }
 
@@ -122,8 +135,65 @@ fn autostart_file() -> Option<PathBuf> {
 
 #[cfg(target_os = "windows")]
 fn autostart_file() -> Option<PathBuf> {
-    // A shortcut-free way: a tiny .cmd in the user's Startup folder.
+    // Where versions up to 0.3.0 put a .cmd; now the registry ([run_key]) starts LFly.
     Some(crate::data_dir()?.join("Microsoft/Windows/Start Menu/Programs/Startup/LFly.cmd"))
+}
+
+/// What the Run key starts: the program's path in quotes, as a NUL-terminated wide string.
+#[cfg(any(target_os = "windows", test))]
+fn run_command(exe: &str) -> Vec<u16> {
+    format!("\"{exe}\"\0").encode_utf16().collect()
+}
+
+/// The user's Run key in the registry: what Windows starts at login. The uninstaller deletes the
+/// same value.
+#[cfg(target_os = "windows")]
+mod run_key {
+    use std::ffi::c_void;
+    use std::ptr::null_mut;
+
+    /// HKEY_CURRENT_USER (sign-extended, as winreg.h defines it).
+    const HKCU: *mut c_void = 0x8000_0001_u32 as i32 as isize as *mut c_void;
+    const REG_SZ: u32 = 1;
+    const RRF_RT_REG_SZ: u32 = 2;
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegSetKeyValueW(key: *mut c_void, sub_key: *const u16, name: *const u16, kind: u32, data: *const c_void, bytes: u32) -> i32;
+        fn RegGetValueW(key: *mut c_void, sub_key: *const u16, name: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, bytes: *mut u32) -> i32;
+        fn RegDeleteKeyValueW(key: *mut c_void, sub_key: *const u16, name: *const u16) -> i32;
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain([0]).collect()
+    }
+
+    fn sub_key() -> Vec<u16> {
+        wide(r"Software\Microsoft\Windows\CurrentVersion\Run")
+    }
+
+    fn check(status: i32) -> Result<(), String> {
+        if status == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(status).to_string()) }
+    }
+
+    pub fn exists() -> bool {
+        // SAFETY: NUL-terminated names that outlive the call; no buffer is asked to be filled.
+        unsafe { RegGetValueW(HKCU, sub_key().as_ptr(), wide("LFly").as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut()) == 0 }
+    }
+
+    pub fn set(command: &[u16]) -> Result<(), String> {
+        // SAFETY: NUL-terminated names, and a buffer of exactly the length given (in bytes).
+        check(unsafe { RegSetKeyValueW(HKCU, sub_key().as_ptr(), wide("LFly").as_ptr(), REG_SZ, command.as_ptr().cast(), std::mem::size_of_val(command) as u32) })
+    }
+
+    pub fn remove() -> Result<(), String> {
+        // SAFETY: NUL-terminated names that outlive the call.
+        match unsafe { RegDeleteKeyValueW(HKCU, sub_key().as_ptr(), wide("LFly").as_ptr()) } {
+            ERROR_FILE_NOT_FOUND => Ok(()),
+            status => check(status),
+        }
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -146,6 +216,8 @@ fn xml_escape(s: &str) -> String {
 pub fn set_autostart(on: bool) -> Result<bool, String> {
     let file = autostart_file().ok_or("Cartella di avvio non trovata")?;
     if !on {
+        #[cfg(target_os = "windows")]
+        run_key::remove()?;
         if file.exists() {
             std::fs::remove_file(&file).map_err(|e| e.to_string())?;
         }
@@ -164,9 +236,18 @@ pub fn set_autostart(on: bool) -> Result<bool, String> {
         )
     };
     #[cfg(target_os = "windows")]
-    let body = format!("@start \"\" \"{exe}\"\r\n");
-    std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(&file, body).map_err(|e| e.to_string())?;
+    {
+        run_key::set(&run_command(&exe))?;
+        // The .cmd of an older version would start LFly twice.
+        if file.exists() {
+            std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(&file, body).map_err(|e| e.to_string())?;
+    }
     Ok(true)
 }
 
@@ -184,6 +265,13 @@ mod tests {
         assert_eq!(a.eq.bass_boost, 300);
         let back = serde_json::to_value(&a).unwrap();
         assert_eq!(back["eq"]["bandsDb"][4], -2.0);
+    }
+
+    #[test]
+    fn the_run_key_starts_a_quoted_path() {
+        let w = run_command(r"C:\Users\Mariàn Ț\LFly 100%\lfly.exe");
+        assert_eq!(w.last(), Some(&0));
+        assert_eq!(String::from_utf16(&w[..w.len() - 1]).unwrap(), "\"C:\\Users\\Mariàn Ț\\LFly 100%\\lfly.exe\"");
     }
 
     #[test]

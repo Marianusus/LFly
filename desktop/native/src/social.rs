@@ -96,6 +96,8 @@ pub struct SocialModel {
     /// Currently playing voice note message ID (if any).
     pub playing_voice_id: Option<String>,
     voice_child: Option<std::process::Child>,
+    /// The app's own player on a voice note, where no program for it is installed (Windows).
+    voice_player: Option<(lfly_audio::Player, tokio::sync::broadcast::Receiver<lfly_audio::PlayerEvent>)>,
     last_published_now: Option<(Option<String>, bool)>,
     last_typing_sent: HashMap<String, Instant>,
     _subs: Vec<Subscription>,
@@ -103,6 +105,29 @@ pub struct SocialModel {
     _presence_task: Option<Task<()>>,
     _jam_task: Option<Task<()>>,
     _voice_task: Option<Task<()>>,
+}
+
+/// Whether the app's own player is done with a voice note, saying so when it could not play it.
+fn voice_over(events: &mut tokio::sync::broadcast::Receiver<lfly_audio::PlayerEvent>, cx: &mut App) -> bool {
+    use lfly_audio::PlayerEvent as Voice;
+    use tokio::sync::broadcast::error::TryRecvError;
+    loop {
+        match events.try_recv() {
+            Ok(Voice::Ended) => return true,
+            Ok(Voice::NoOutput { .. }) => {
+                Toasts::say(tr("Nessun dispositivo audio"), cx);
+                return true;
+            }
+            Ok(Voice::Error { message }) => {
+                log::warn!("voice note: {message}");
+                Toasts::say(tr("Installa ffplay o mpv per ascoltare le note vocali"), cx);
+                return true;
+            }
+            Ok(_) | Err(TryRecvError::Lagged(_)) => {}
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Closed) => return true,
+        }
+    }
 }
 
 struct SocialGlobal(Entity<SocialModel>);
@@ -181,6 +206,7 @@ impl SocialModel {
                 friend_lists: HashMap::new(),
                 playing_voice_id: None,
                 voice_child: None,
+                voice_player: None,
                 last_published_now: None,
                 last_typing_sent: HashMap::new(),
                 _subs: vec![sub],
@@ -915,13 +941,24 @@ impl SocialModel {
                 break;
             }
         }
-        let Some(child) = spawned else {
-            Toasts::say(tr("Installa ffplay o mpv per ascoltare le note vocali"), cx);
-            return;
-        };
+        if spawned.is_none() {
+            // None installed (Windows has none of its own): the app's engine reads them too.
+            match lfly_audio::Player::new(cache.join("player"), 1 << 20) {
+                Ok(player) => {
+                    let events = player.subscribe();
+                    player.load(lfly_audio::Source::file(file), 0, true);
+                    self.voice_player = Some((player, events));
+                }
+                Err(e) => {
+                    log::warn!("voice note: {e}");
+                    Toasts::say(tr("Installa ffplay o mpv per ascoltare le note vocali"), cx);
+                    return;
+                }
+            }
+        }
 
         self.playing_voice_id = Some(message_id.clone());
-        self.voice_child = Some(child);
+        self.voice_child = spawned;
         cx.notify();
 
         self._voice_task = Some(cx.spawn(async move |this, cx| {
@@ -929,12 +966,16 @@ impl SocialModel {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 let done = this
                     .update(cx, |this, cx| {
-                        let exited = this
-                            .voice_child
-                            .as_mut()
-                            .is_none_or(|c| c.try_wait().ok().flatten().is_some());
+                        let exited = match this.voice_player.as_mut() {
+                            Some((_, events)) => voice_over(events, cx),
+                            None => this
+                                .voice_child
+                                .as_mut()
+                                .is_none_or(|c| c.try_wait().ok().flatten().is_some()),
+                        };
                         if exited {
                             this.voice_child = None;
+                            this.voice_player = None;
                             if this.playing_voice_id.as_deref() == Some(message_id.as_str()) {
                                 this.playing_voice_id = None;
                                 cx.notify();
@@ -954,6 +995,7 @@ impl SocialModel {
 
     pub fn stop_voice_note(&mut self, cx: &mut Context<Self>) {
         self._voice_task = None;
+        self.voice_player = None;
         if let Some(mut c) = self.voice_child.take() {
             let _ = c.kill();
             let _ = c.wait();

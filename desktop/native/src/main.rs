@@ -110,11 +110,16 @@ const FONTS: [&[u8]; 5] = [
 
 /// app.css `--font-system`: the system's own face on Windows (Segoe UI Variable), Inter elsewhere.
 pub(crate) fn ui_font(cx: &App) -> SharedString {
-    if cfg!(windows) && cx.text_system().all_font_names().iter().any(|f| f == "Segoe UI Variable Text") {
-        "Segoe UI Variable Text".into()
-    } else {
-        "Inter LFly".into()
-    }
+    // Listing the installed fonts is slow, and the video window asks at every frame: once.
+    static FONT: std::sync::OnceLock<SharedString> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| {
+        if cfg!(windows) && cx.text_system().all_font_names().iter().any(|f| f == "Segoe UI Variable Text") {
+            "Segoe UI Variable Text".into()
+        } else {
+            "Inter LFly".into()
+        }
+    })
+    .clone()
 }
 
 /// The part of the window the view gets: the viewport less the frame gpui-kit draws around it
@@ -191,6 +196,12 @@ struct Lfly {
     panel_shown: bool,
     /// The full player sliding in (true) or out, since when (NowPlaying.svelte `fly`, 420 ms).
     np_motion: Option<(std::time::Instant, bool)>,
+    /// Into or out of the Console's whole-window mode, and since when (its crossfade).
+    console_motion: Option<(std::time::Instant, bool)>,
+    console_shown: bool,
+    /// The scene before it was painted again (a new cover in the dynamic looks): it stays under
+    /// the new one while that fades in.
+    scene_swap: crate::motion::Swap<Arc<Image>>,
     /// The page shown last, and when it changed: a new page fades in rising 8 px (220 ms).
     page_at: Option<(Route, std::time::Instant)>,
     /// A redraw for the live row bars is on its way.
@@ -530,6 +541,9 @@ impl Lfly {
             panel_motion: None,
             panel_shown: false,
             np_motion: None,
+            console_motion: None,
+            console_shown: false,
+            scene_swap: Default::default(),
             page_at: None,
             eq_tick: false,
             np_shown: false,
@@ -688,18 +702,34 @@ impl Lfly {
 }
 
 /// A round 32 px control of the top bar's glass pills (App.svelte `.round`).
-fn round(id: &'static str, name: &'static str, disabled: bool, text: Hsla) -> Stateful<Div> {
-    div()
-        .id(id)
+/// A round top-bar button: its glyph dips while pressed; it dims and lights up again on a
+/// spring as it turns off and on (a new one stands still).
+fn round(
+    id: &'static str,
+    name: &'static str,
+    disabled: bool,
+    text: Hsla,
+    view: EntityId,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let key = format!("tb-{id}");
+    // A disabled one has no press to show.
+    let base = div().id(id);
+    let base = if disabled { base } else { crate::motion::pressable(base, key.clone(), view) };
+    base
         .size(px(32.))
         .flex()
         .items_center()
         .justify_center()
         .rounded_full()
-        .when(disabled, |s| s.opacity(0.32))
-        .when(!disabled, |s| s.cursor_pointer().hover(|s| s.bg(text.opacity(0.12))).active(|s| s.bg(text.opacity(0.22))))
-        .child(icon(name, 16., text))
+        .when(!disabled, |s| s.cursor_pointer().hover(|s| s.bg(text.opacity(0.12))).active(|s| s.bg(text.opacity(0.22))).on_click(on_click))
+        .child(crate::motion::press_icon(icon(name, 16., text), &key, 1.))
+        .with_spring(SharedString::from(format!("{key}-on")), SpringAnimation::new(crate::motion::SNAPPY).to(!disabled), |s, p| s.opacity(p.interpolate_clamped(0.32, 1.)))
 }
+
+/// The top bar's search pill, and the gap between its things.
+const SEARCH_PILL_W: f32 = 400.;
+const TOP_GAP: f32 = 10.;
 
 /// macOS draws its own traffic lights (top left, at [`MAC_TRAFFIC_LIGHTS`]): ours stay hidden there.
 pub(crate) const SYSTEM_WINDOW_BUTTONS: bool = cfg!(target_os = "macos");
@@ -727,7 +757,7 @@ pub(crate) fn window_controls(prefix: &'static str, maximized: bool, text: Hsla,
             .bg(text.opacity(0.08))
             .cursor_pointer()
             .hover(move |s| if close { s.bg(rgb(0xe5484d)) } else { s.bg(text.opacity(0.16)) })
-            .child(icon(name, 12., text2).group_hover(group, move |s| s.text_color(if close { white() } else { text })));
+            .child(icon(name, 12., text2).id("glyph").group_hover(group, move |s| s.text_color(if close { white() } else { text })));
         if cfg!(target_os = "windows") {
             d.window_control_area(area)
         } else {
@@ -739,7 +769,8 @@ pub(crate) fn window_controls(prefix: &'static str, maximized: bool, text: Hsla,
         .items_center()
         .gap(px(6.))
         .flex_none()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        // Not on Windows: a press stopped here never reaches the platform, which does the action.
+        .when(!cfg!(target_os = "windows"), |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
         .child(btn(min_id, "wc-min", false, WindowControlArea::Min, |w| w.minimize_window()))
         .child(btn(max_id, if maximized { "wc-restore" } else { "wc-max" }, false, WindowControlArea::Max, |w| w.zoom_window()))
         .child(btn(close_id, "wc-close", true, WindowControlArea::Close, |w| w.remove_window()))
@@ -793,6 +824,7 @@ impl Lfly {
         let nav = self.nav.clone();
         let (n1, n2, n3) = (nav.clone(), nav.clone(), nav);
         let maximized = window.is_maximized();
+        let view = cx.entity_id();
         div()
             .id("topbar")
             .absolute()
@@ -804,7 +836,7 @@ impl Lfly {
             .block_mouse_except_scroll()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(TOP_GAP))
             .pt(px(14.))
             .px(px(24.))
             .pb(px(10.))
@@ -821,20 +853,20 @@ impl Lfly {
                             .flex()
                             .gap(px(2.))
                             .p(px(3.))
-                            .child(round("back", "back", !can_back, text).on_click(move |_, _, cx| n1.update(cx, |n, cx| n.go_back(cx))))
-                            .child(round("forward", "forward", !can_forward, text).on_click(move |_, _, cx| n2.update(cx, |n, cx| n.go_forward(cx)))),
+                            .child(round("back", "back", !can_back, text, view, move |_, _, cx| n1.update(cx, |n, cx| n.go_back(cx))))
+                            .child(round("forward", "forward", !can_forward, text, view, move |_, _, cx| n2.update(cx, |n, cx| n.go_forward(cx)))),
                     ),
             )
-            .when(!on_search, |s| {
-                s.child(
+            // On the Search page the pill folds away (its own field is there), and comes back.
+            .child({
                     div()
                         .id("search-pill")
                         .relative()
                         .h(px(38.))
                         .flex_shrink(1.)
                         .min_w_0()
-                        .w(px(400.))
                         .rounded_full()
+                        .overflow_hidden()
                         .cursor_pointer()
                         .on_click(move |_, _, cx| n3.update(cx, |n, cx| n.go(Route::Search, cx)))
                         .child(glass::glass_layer(look, px(19.), glass::Pointer::default()))
@@ -863,8 +895,17 @@ impl Lfly {
                                         .py(px(5.))
                                         .child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" }),
                                 ),
-                        ),
-                )
+                        )
+                        .with_spring("search-pill-fold", SpringAnimation::new(crate::motion::SNAPPY).to(!on_search), |d, p| {
+                            // Opacity and a slide only (no size per frame): it keeps its width while it
+                            // fades, and gives its place (to the free space after it) once gone.
+                            let k = p.0.clamp(0., 1.);
+                            let gone = k < 0.01;
+                            d.w(px(if gone { 0. } else { SEARCH_PILL_W }))
+                                .when(gone, |d| d.ml(px(-TOP_GAP)).invisible())
+                                .left(px(-TOP_GAP * (1. - k)))
+                                .opacity(k)
+                        })
             })
             // The free space moves the window (Tauri: data-tauri-drag-region).
             .child(window_drag(div().id("drag").flex_1().h(px(38.))))
@@ -1023,7 +1064,7 @@ impl Lfly {
             None => crate::i18n::tr("Aggiorna ora").into(),
         };
         Some(
-            div()
+            crate::motion::scrim_in(div()
                 .id("update-scrim")
                 .absolute()
                 .inset_0()
@@ -1033,7 +1074,7 @@ impl Lfly {
                 .items_center()
                 .justify_center()
                 .p(px(16.))
-                .child(
+                .child(crate::motion::card_in(
                     div()
                         .w(px(440.))
                         .pt(px(26.))
@@ -1072,7 +1113,10 @@ impl Lfly {
                                     .rounded_full()
                                     .bg(s.text.opacity(0.12))
                                     .overflow_hidden()
-                                    .child(div().h_full().w(relative(p.clamp(0., 1.))).rounded_full().bg(accent)),
+                                    // The fill glides to each new step (a spring keeps its pace between them).
+                                    .child(div().h_full().rounded_full().bg(accent).with_spring("upd-fill", SpringAnimation::new(crate::motion::SMOOTH).to(p.clamp(0., 1.)), |d, v| {
+                                        d.w(relative(v.clamp(0., 1.)))
+                                    })),
                             )
                         })
                         .when_some(failed, |d, e| d.child(div().text_size(px(12.)).text_color(rgb(0xff6b6b)).child(e)))
@@ -1084,7 +1128,8 @@ impl Lfly {
                                 .child(btn("upd-later", crate::i18n::tr("Più tardi").into(), false, downloading).when(!downloading, |b| b.on_click(move |_, _, cx| u1.update(cx, |u, cx| u.put_off(cx)))))
                                 .child(btn("upd-now", primary_label, true, downloading).when(!downloading, |b| b.on_click(move |_, _, cx| u2.update(cx, |u, cx| u.install(cx))))),
                         ),
-                )
+                    "update-card",
+                )), "update-in")
                 .into_any_element(),
         )
     }
@@ -1144,7 +1189,7 @@ impl Lfly {
             div().flex().justify_center().w_full().child(btn("pair-cancel", crate::i18n::tr("Annulla"), false).on_click(move |_, _, cx| c3.update(cx, |c, cx| c.disconnect(cx))))
         };
         Some(
-            div()
+            crate::motion::scrim_in(div()
                 .id("pair-scrim")
                 .absolute()
                 .inset_0()
@@ -1154,7 +1199,7 @@ impl Lfly {
                 .items_center()
                 .justify_center()
                 .p(px(16.))
-                .child(
+                .child(crate::motion::card_in(
                     div()
                         .w(px(400.))
                         .pt(px(28.))
@@ -1183,8 +1228,8 @@ impl Lfly {
                         )
                         .child(div().mb(px(8.)).text_size(px(19.)).line_height(px(23.75)).font_weight(FontWeight::BOLD).text_color(s.text).child(title))
                         .child(div().mb(px(20.)).line_height(px(19.5)).text_color(s.text2).child(text))
-                        .child(div().mb(px(22.)).flex().justify_center().gap(px(8.)).children(code.chars().map(|d| {
-                            div()
+                        .child(div().mb(px(22.)).flex().justify_center().gap(px(8.)).children(code.chars().enumerate().map(|(k, d)| {
+                            let digit = div()
                                 .w(px(50.))
                                 .h(px(62.))
                                 .flex()
@@ -1197,10 +1242,13 @@ impl Lfly {
                                 .text_size(px(30.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(s.text)
-                                .child(d.to_string())
+                                .child(d.to_string());
+                            // The digits come in one after the other.
+                            crate::motion::appear(digit, ("pair-digit", k as u64), crate::motion::stagger(k + 1))
                         })))
                         .child(actions),
-                )
+                    "pair-card",
+                )), "pair-in")
                 .into_any_element(),
         )
     }
@@ -1229,7 +1277,7 @@ impl Lfly {
                         .bottom(px(12. + 76. + 8.))
                         .flex()
                         .justify_center()
-                        .child(
+                        .child(crate::motion::appear(
                             div()
                                 .id("jam-where-pill")
                                 .occlude()
@@ -1267,7 +1315,9 @@ impl Lfly {
                                         })
                                         .child(crate::i18n::tr("Esci")),
                                 ),
-                        )
+                            "jam-where-in",
+                            0,
+                        ))
                         .into_any_element(),
                 );
             }
@@ -1284,7 +1334,7 @@ impl Lfly {
                 .bottom(px(12. + 76. + 8.))
                 .flex()
                 .justify_center()
-                .child(
+                .child(crate::motion::appear(
                     div()
                         .id("where")
                         .occlude()
@@ -1305,7 +1355,9 @@ impl Lfly {
                         .child(crate::icons::icon(crate::connect::kind_icon(&following.kind), 13., on))
                         .child(crate::i18n::trf("In riproduzione su {0}", &[&following.name]))
                         .child(crate::connect::bars(on, 10., None)),
-                )
+                    "where-in",
+                    0,
+                ))
                 .into_any_element(),
         )
     }
@@ -1377,6 +1429,13 @@ impl Render for Lfly {
         }
         let size = content_size(window);
         let scene_img = self.look.update(cx, |l, cx| l.scene(size, cx));
+        let scene_change = self.scene_swap.track(scene_img.as_ref().map_or(0, |i| i.id()), scene_img.clone(), crate::motion::ARRIVE_MS);
+        if scene_change.is_some() {
+            window.request_animation_frame();
+        }
+        let scene_t = scene_change.as_ref().map_or(1., |(p, _)| crate::motion::enter(*p));
+        let scene_prev = scene_change.and_then(|(_, prev)| prev);
+        let scene_layer = |b: Arc<Image>| div().absolute().inset_0().child(img(b).size_full().object_fit(ObjectFit::Fill));
         let (bg, text) = {
             let s = &self.look.read(cx).scheme;
             (s.bg.hsla(1.), s.text)
@@ -1506,6 +1565,9 @@ impl Render for Lfly {
         if on_np != self.np_shown {
             self.np_shown = on_np;
             self.np_motion = Some((std::time::Instant::now(), on_np));
+            if on_np {
+                self.now_playing.update(cx, |n, _| n.opened());
+            }
         }
         let np_t = match self.np_motion {
             Some((at, opening)) => {
@@ -1529,8 +1591,10 @@ impl Render for Lfly {
                 Some(0.)
             }
             Some((_, at)) => {
-                let p = (at.elapsed().as_secs_f64() / 0.22).min(1.);
-                (p < 1. && !reduce).then(|| crate::motion::CUBIC_OUT.at(p) as f32)
+                // A short fade only under reduce motion.
+                let ms = if reduce { crate::motion::MICRO_MS } else { crate::motion::NAV_MS };
+                let p = (at.elapsed().as_secs_f32() * 1000. / ms as f32).min(1.);
+                (p < 1.).then(|| crate::motion::enter(p))
             }
             None => {
                 // The first page is simply there.
@@ -1538,7 +1602,8 @@ impl Render for Lfly {
                 None
             }
         };
-        let page_t = if reduce { None } else { page_t };
+        // On: the page comes in from the right; back: from the left.
+        let page_dir = if reduce { 0. } else { f32::from(self.nav.read(cx).dir) };
         // The live row's bars (track_row::eq_overlay): this view redraws 30 times a second for
         // them, the page under them is not drawn again.
         let accent = self.look.read(cx).scheme.accent.hsla(1.);
@@ -1564,6 +1629,28 @@ impl Render for Lfly {
         // The Console is a mode of its own: the whole window, no sidebar, top bar or player bar;
         // the headphones at the top left lead back.
         let console_mode = self.nav.read(cx).route == Route::Console && !on_np;
+        // Into the Console and back: the one coming fades in (from a little lower) over the
+        // other's place, which is already gone.
+        if console_mode != self.console_shown {
+            self.console_shown = console_mode;
+            self.console_motion = Some((std::time::Instant::now(), console_mode));
+        }
+        let console_t = match self.console_motion {
+            Some((at, entering)) => {
+                let p = (at.elapsed().as_secs_f32() * 1000. / crate::motion::NAV_MS as f32).min(1.);
+                if p >= 1. {
+                    self.console_motion = None;
+                    None
+                } else {
+                    window.request_animation_frame();
+                    Some((crate::motion::enter(p), entering))
+                }
+            }
+            None => None,
+        };
+        let shell_t = console_t.filter(|c| !c.1).map_or(1., |c| c.0);
+        let console_in_t = console_t.filter(|c| c.1).map_or(1., |c| c.0);
+        let mode_rise = if reduce { 0. } else { crate::motion::ENTER_RISE * 2. };
         let show_shell = (!on_np || np_t.is_some()) && !console_mode;
 
         let (nb, nf) = (self.nav.clone(), self.nav.clone());
@@ -1594,6 +1681,7 @@ impl Render for Lfly {
             let mut shell = div()
                 .absolute()
                 .inset_0()
+                .when(shell_t < 1., |d| d.opacity(shell_t).top(px(mode_rise * (1. - shell_t))).bottom(px(-mode_rise * (1. - shell_t))))
                 .flex()
                 .child(div().w(px(side_w)).flex_none().h_full().pt(px(12.)).pb(px(12.)).pl(px(12.)).child(cached(&self.sidebar)))
                 .child(
@@ -1603,7 +1691,13 @@ impl Render for Lfly {
                         .min_w_0()
                         .h_full()
                         .child(match page_t {
-                            Some(t) => div().size_full().relative().top(px(8. * (1. - t))).opacity(t).child(page).into_any_element(),
+                            Some(t) => div()
+                                .size_full()
+                                .relative()
+                                .left(px(page_dir * crate::motion::NAV_SHIFT * (1. - t)))
+                                .opacity(t)
+                                .child(page)
+                                .into_any_element(),
                             None => page,
                         })
                         .child(crate::track_row::eq_overlay(accent, eq_moving))
@@ -1639,7 +1733,7 @@ impl Render for Lfly {
             root = root
                 // The scene (scene.rs), painted again only on change; Copertina dinamica flows.
                 .when(flowing, |d| d.child(div().absolute().inset_0().child(cached(&self.flow))))
-                .when(!flowing, |d| d.children(scene_img.clone().map(|b| div().absolute().inset_0().child(img(b).size_full().object_fit(ObjectFit::Fill)))))
+                .when(!flowing, |d| d.children(scene_prev.clone().map(scene_layer)).children(scene_img.clone().map(|b| scene_layer(b).opacity(scene_t))))
                 .child(shell);
             if compact && show_panel {
                 // Narrow window: the panel floats over the page; around it, a veil that closes it.
@@ -1669,9 +1763,15 @@ impl Render for Lfly {
         if console_mode {
             root = root
                 .when(flowing, |d| d.child(div().absolute().inset_0().child(cached(&self.flow))))
-                .when(!flowing, |d| d.children(scene_img.clone().map(|b| div().absolute().inset_0().child(img(b).size_full().object_fit(ObjectFit::Fill)))))
-                .child(div().absolute().inset_0().child(cached(&self.console)))
-                .child(self.console_strip(window, cx));
+                .when(!flowing, |d| d.children(scene_prev.clone().map(scene_layer)).children(scene_img.clone().map(|b| scene_layer(b).opacity(scene_t))))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .when(console_in_t < 1., |d| d.opacity(console_in_t).top(px(mode_rise * (1. - console_in_t))).bottom(px(-mode_rise * (1. - console_in_t))))
+                        .child(div().absolute().inset_0().child(cached(&self.console)))
+                        .child(self.console_strip(window, cx)),
+                );
         }
         if show_np {
             let t = np_t.unwrap_or(1.);
@@ -1706,14 +1806,68 @@ impl Render for Lfly {
     }
 }
 
+/// The main window is open: from here on a panic is only logged.
+static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The Windows release has no console: its log goes to `lfly/lfly.log` in the cache folder (only
+/// the last run's), panics included.
+fn log_to_file(logger: &mut env_logger::Builder) {
+    let file = lfly_core::cache_dir().map(|d| d.join("lfly")).and_then(|dir| {
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::File::create(dir.join("lfly.log")).ok()
+    });
+    if let Some(file) = file {
+        logger.target(env_logger::Target::Pipe(Box::new(file)));
+    }
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log::error!("{info}");
+        if !OPENED.load(std::sync::atomic::Ordering::Relaxed) && std::thread::current().name() == Some("main") {
+            cannot_start(&info.to_string());
+        }
+        default(info);
+    }));
+}
+
+/// Says why LFly does not start: on Windows in a box, as nobody sees its stderr.
+fn cannot_start(why: &str) {
+    let text = i18n::trf("LFly non parte: {0}", &[&why]);
+    eprintln!("{text}");
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn MessageBoxW(owner: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        }
+        const MB_ICONERROR: u32 = 0x10;
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (text, caption) = (wide(&text), wide("LFly"));
+        // On a thread of its own: the box runs a message loop, and GPUI's windows live on this one.
+        let _ = std::thread::spawn(move || {
+            // SAFETY: two NUL-terminated strings that outlive the call; no owner window.
+            unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_ICONERROR) }
+        })
+        .join();
+    }
+}
+
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    if cfg!(all(windows, not(debug_assertions))) {
+        log_to_file(&mut logger);
+    }
+    logger.init();
     // The language first: the core's messages and the DJ read it too.
     i18n::set_lang(i18n::saved());
+    if cfg!(windows) {
+        // Moves an older version's start with the session to where it works.
+        lfly_core::settings::autostart();
+    }
     let (core, updates) = match Core::new() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("LFly non parte: {e}");
+            log::error!("LFly cannot start: {e}");
+            cannot_start(&e.to_string());
             std::process::exit(1);
         }
     };
@@ -1739,6 +1893,9 @@ fn main() {
         };
         let options = WindowOptions {
             titlebar: options.titlebar.map(|t| TitlebarOptions {
+                // Not drawn (the bar is ours): Alt+Tab, the taskbar and screen sharing show it.
+                // macOS stays as it was: its title bar is a real one.
+                title: (!cfg!(target_os = "macos")).then(|| "LFly".into()),
                 traffic_light_position: Some(point(px(MAC_TRAFFIC_LIGHTS.0), px(MAC_TRAFFIC_LIGHTS.1))),
                 ..t
             }),
@@ -1748,6 +1905,7 @@ fn main() {
         crate::dj::DjModel::new(core.clone(), cx);
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Lfly::new(core, model, window, cx)))
             .expect("window");
+        OPENED.store(true, std::sync::atomic::Ordering::Relaxed);
         cx.activate(true);
     });
 }

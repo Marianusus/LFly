@@ -97,6 +97,8 @@ pub enum PlayerEvent {
     /// Loading or playing failed for good (after retries). Re-resolve the URL and `load` again
     /// at the last position.
     Error { message: String },
+    /// No output device could be opened: the song is fine, and starts by itself once there is one.
+    NoOutput { message: String },
     /// Waiting for audio data (true), or flowing again (false).
     Buffering(bool),
     /// The preloaded song took over gaplessly (`key` is its [`Source::key`]).

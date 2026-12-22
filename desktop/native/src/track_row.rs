@@ -76,6 +76,8 @@ pub fn track_row(
     let group: SharedString = format!("row-{id}").into();
     let (t, a) = grid(show_album);
     let accent = s.accent.hsla(1.);
+    // The heart pops when this song is liked (keyed by the song, wherever it is drawn).
+    let like_key = d.menu.as_ref().map_or_else(|| crate::motion::key_of(&format!("{}\u{1}{}", d.title, d.artist)), |(t, _)| crate::motion::key_of(&t.id));
     div()
         .id(id)
         .group(group.clone())
@@ -110,9 +112,10 @@ pub fn track_row(
                 .justify_center()
                 .text_size(px(13.))
                 .text_color(if d.playing { s.accent_text() } else { s.text3 })
-                .child(div().group_hover(group.clone(), |n| n.invisible()).child(if d.live { eq_mark().into_any_element() } else { div().child(SharedString::from(d.number.to_string())).into_any_element() }))
+                .child(div().id("num").group_hover(group.clone(), |n| n.invisible()).child(if d.live { eq_mark().into_any_element() } else { div().child(SharedString::from(d.number.to_string())).into_any_element() }))
                 .child(
                     div()
+                        .id("play-disc")
                         .absolute()
                         .size(px(30.))
                         .rounded_full()
@@ -202,7 +205,7 @@ pub fn track_row(
                                 like(cx);
                             })
                         })
-                        .child(icon(if d.liked { "heart-fill" } else { "heart" }, 15., if d.liked { accent } else { s.text2 })),
+                        .child(crate::motion::heart(icon(if d.liked { "heart-fill" } else { "heart" }, 15., if d.liked { accent } else { s.text2 }), like_key, d.liked)),
                 )
                 .child(div().min_w(px(36.)).text_right().text_size(px(12.5)).font_features(crate::ui::tnum()).text_color(s.text3).child(if d.duration_ms > 0 { clock(d.duration_ms as u64) } else { SharedString::default() }))
                 .child(

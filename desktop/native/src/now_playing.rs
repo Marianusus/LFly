@@ -62,6 +62,10 @@ pub struct NowPlaying {
     idle: Option<Task<()>>,
     /// The control last pressed, and when: its 0.6 s press bounce.
     press: Option<(&'static str, Instant)>,
+    /// The cover before the song changed, for the crossfade, and the title's rise.
+    art_swap: crate::motion::Swap<Arc<Image>>,
+    /// When play ⇄ pause last swapped, for the glyph growing in.
+    pp: Option<(bool, Instant)>,
     /// Smoothly animates the NowBar between centred (0) and left-aligned beside the panel (1).
     panel_open: Spring,
     /// Smoothly slides the top toggle pill between Lyrics (0) and Queue (1).
@@ -139,6 +143,8 @@ impl NowPlaying {
             frame_at: Instant::now(),
             idle: None,
             press: None,
+            art_swap: Default::default(),
+            pp: None,
             panel_open: Spring::new(if panel.is_some() { 1. } else { 0. }, 1., 14.),
             panel_tab: Spring::new(if panel == Some(Panel::Queue) { 1. } else { 0. }, 1., 16.),
             panel_anim: None,
@@ -229,6 +235,13 @@ fn round(id: &'static str, name: &'static str, color: Hsla) -> Stateful<Div> {
         .hover(|s| s.bg(white().opacity(0.2))).active(|s| s.bg(white().opacity(0.30)))
         .cursor_pointer()
         .child(icon(name, 20., color))
+}
+
+impl NowPlaying {
+    /// Opening: the song on screen is simply there (no crossfade from one seen long ago).
+    pub fn opened(&mut self) {
+        self.art_swap = Default::default();
+    }
 }
 
 impl Render for NowPlaying {
@@ -485,6 +498,30 @@ impl Render for NowPlaying {
                 (c.get(u, cx), big)
             })
         });
+        // A new song: its cover fades in over the one before, settling from a little smaller;
+        // the title and then the artist rise in (a crossfade only under reduce motion).
+        let swap = self.art_swap.track(crate::motion::key_of(&t.id), big.clone().or_else(|| cover.clone()), crate::motion::EMPHASIZED_MS);
+        let pp_since = match self.pp {
+            Some((was, at)) if was == playing => Some(at),
+            Some(_) => {
+                let now = Instant::now();
+                self.pp = Some((playing, now));
+                Some(now)
+            }
+            None => {
+                self.pp = Some((playing, Instant::now() - crate::motion::ms(10_000)));
+                None
+            }
+        };
+        let (pp_scale, pp_moving) = crate::motion::swap_scale(pp_since, reduce);
+        if (swap.is_some() || pp_moving) && crate::presented(window) {
+            window.request_animation_frame();
+        }
+        let swap_ms = swap.as_ref().map(|(p, _)| p * crate::motion::EMPHASIZED_MS as f32);
+        let stage = |delay: u64, ms: u64| swap_ms.map_or(1., |t| crate::motion::enter(((t - delay as f32) / ms as f32).clamp(0., 1.)));
+        let art_t = stage(0, crate::motion::EMPHASIZED_MS);
+        let (title_t, artist_t) = (stage(0, crate::motion::STANDARD_MS), stage(crate::motion::FOLLOW_MS, crate::motion::STANDARD_MS));
+        let prev_art = swap.and_then(|(_, prev)| prev);
         let ratio = if wide { 9. / 16. } else { 1. };
         // A 16:9 cover is shorter than the square the NowBar is laid out for: centred in it.
         let nb_top = nb_top + nb * (1. - ratio) / 2.;
@@ -497,13 +534,24 @@ impl Render for NowPlaying {
             .opacity(0.95)
             .shadow(vec![BoxShadow { color: black().opacity(0.271), offset: point(px(0.), px(9.)), blur_radius: px(20.), spread_radius: px(0.), inset: false }])
             .relative()
-            .children(cover.map(|i| {
-                let el = img(i.clone()).size_full().object_fit(ObjectFit::Cover).rounded(radius);
-                // Under a large one: simply there (it fades in over it).
-                let el = if big.is_some() { el.into_any_element() } else { crate::covers::fade(i.id(), el) };
-                div().absolute().inset_0().child(el)
-            }))
-            .children(big.map(|i| div().absolute().inset_0().child(crate::covers::fade(i.id(), img(i).size_full().object_fit(ObjectFit::Cover).rounded(radius)))))
+            .children(prev_art.map(|i| div().absolute().inset_0().child(img(i).size_full().object_fit(ObjectFit::Cover).rounded(radius))))
+            .child({
+                let inset = if reduce { 0. } else { nb * crate::motion::ART_SETTLE * (1. - art_t) };
+                div()
+                    .absolute()
+                    .top(px(inset))
+                    .bottom(px(inset))
+                    .left(px(inset))
+                    .right(px(inset))
+                    .opacity(art_t)
+                    .children(cover.map(|i| {
+                        let el = img(i.clone()).size_full().object_fit(ObjectFit::Cover).rounded(radius);
+                        // Under a large one: simply there (it fades in over it).
+                        let el = if big.is_some() { el.into_any_element() } else { crate::covers::fade(i.id(), el) };
+                        div().absolute().inset_0().child(el)
+                    }))
+                    .children(big.map(|i| div().absolute().inset_0().child(crate::covers::fade(i.id(), img(i).size_full().object_fit(ObjectFit::Cover).rounded(radius)))))
+            })
             // brightness(var(--ArtworkBrightness)).
             .child(div().absolute().inset_0().rounded(radius).bg(black().opacity(1. - bright)));
 
@@ -525,6 +573,9 @@ impl Render for NowPlaying {
             .child(
                 div()
                     .id("np-title")
+                    .relative()
+                    .when(!reduce, |d| d.top(px(crate::motion::ENTER_RISE * (1. - title_t))))
+                    .opacity(title_t)
                     .max_w(px(0.85 * nb))
                     .text_size(px(font * 2.25))
                     .line_height(px(0.504 * meta_h))
@@ -543,6 +594,9 @@ impl Render for NowPlaying {
             .child(
                 div()
                     .id("np-artist")
+                    .relative()
+                    .when(!reduce, |d| d.top(px(crate::motion::ENTER_RISE * (1. - artist_t))))
+                    .opacity(artist_t)
                     .max_w(px(0.8 * nb))
                     .text_size(px(font * 1.5))
                     .line_height(px(0.336 * meta_h))
@@ -623,7 +677,8 @@ impl Render for NowPlaying {
                     });
                 })
                 .on_click(move |_, _, cx| model.read(cx).command(action, value))
-                .child(icon(name, glyph * nb * scale, color))
+                // Scaled when drawn, at one size: no new raster each frame of the bounce.
+                .child(crate::motion::Scalable::scaled(icon(name, glyph * nb, color), scale * if id == "np-play" { pp_scale } else { 1. }))
         };
         let toggle_color = |on: bool| if on { accent } else { white() };
         let controls = div()
@@ -821,7 +876,7 @@ impl Render for NowPlaying {
                                 cx.notify();
                             });
                         })
-                        .child(icon("g-output", 17., if remote { accent } else { white().opacity(0.75) }).group_hover("np-output", |s| s.text_color(white())))
+                        .child(icon("g-output", 17., if remote { accent } else { white().opacity(0.75) }).id("np-output-glyph").group_hover("np-output", |s| s.text_color(white())))
                         .child(div().truncate().child(following.as_ref().map_or(local_name, |f| f.name.clone()))),
                 )
                 .child(div().absolute().left(relative(0.5)).top_0().bottom_0().children(menu)),

@@ -47,11 +47,13 @@ pub struct Nav {
     back: Vec<Route>,
     forward: Vec<Route>,
     pub route: Route,
+    /// Which way the last move went (1 on, -1 back), for the page's slide.
+    pub dir: i8,
 }
 
 impl Nav {
     pub fn new() -> Self {
-        Self { back: Vec::new(), forward: Vec::new(), route: Route::Home }
+        Self { back: Vec::new(), forward: Vec::new(), route: Route::Home, dir: 1 }
     }
 
     pub fn go(&mut self, route: Route, cx: &mut Context<Self>) {
@@ -60,6 +62,7 @@ impl Nav {
         }
         self.back.push(std::mem::replace(&mut self.route, route));
         self.forward.clear();
+        self.dir = 1;
         cx.notify();
     }
 
@@ -89,6 +92,7 @@ impl Nav {
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         if let Some(r) = self.back.pop() {
             self.forward.push(std::mem::replace(&mut self.route, r));
+            self.dir = -1;
             cx.notify();
         }
     }
@@ -96,6 +100,7 @@ impl Nav {
     pub fn go_forward(&mut self, cx: &mut Context<Self>) {
         if let Some(r) = self.forward.pop() {
             self.back.push(std::mem::replace(&mut self.route, r));
+            self.dir = 1;
             cx.notify();
         }
     }

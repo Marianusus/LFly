@@ -7,13 +7,15 @@
 //!   `{"sp_dc": "…"}` (the web session cookie the phone also keeps). Closing the window: exit 1.
 //! - `spotify-token`: reads that cookie from stdin, loads the web player in a hidden window and
 //!   prints the signed-in token the page asks for itself (`/api/token`), as the phone does
-//!   (auth/SpotifyAuth.kt `harvest`). Nothing in 35 s: exit 2.
+//!   (auth/SpotifyAuth.kt `harvest`). Only anonymous tokens in 35 s (the cookie is no longer
+//!   valid): exit 2. No answer at all: exit 4.
 //!
 //! - `ytmusic-login`: Google's sign-in page for YouTube Music in a window (as the Tauri app's
 //!   account.rs); once YouTube Music shows a signed-in account, prints its cookies and the page's
 //!   ids (`{"cookie": "…", "probe": {…}}`). Closing the window: exit 1.
 //!
-//! All use a fresh, private web profile: nothing stays on disk.
+//! All use a fresh, private web profile: nothing stays on disk. No webview (on Windows, the
+//! WebView2 runtime is missing): the error on stderr, exit 3.
 
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
@@ -135,7 +137,14 @@ fn say(line: &str) -> ! {
     std::process::exit(0);
 }
 
-fn build(mut builder: WebViewBuilder, window: &Window) -> wry::Result<WebView> {
+fn build(builder: WebViewBuilder, window: &Window) -> WebView {
+    try_build(builder, window).unwrap_or_else(|e| {
+        eprintln!("webview: {e}");
+        std::process::exit(3);
+    })
+}
+
+fn try_build(mut builder: WebViewBuilder, window: &Window) -> wry::Result<WebView> {
     if std::env::var_os("LFLY_MUTE").is_some() {
         builder = builder.with_initialization_script(NO_WEBAUDIO_SCRIPT);
     }
@@ -176,7 +185,7 @@ fn login() {
         .with_inner_size(LogicalSize::new(480.0, 720.0))
         .build(&event_loop)
         .expect("window");
-    let webview = build(WebViewBuilder::new().with_incognito(true).with_url(LOGIN_URL), &window).expect("webview");
+    let webview = build(WebViewBuilder::new().with_incognito(true).with_url(LOGIN_URL), &window);
     window.set_focus();
     let started = Instant::now();
     event_loop.run(move |event, _, flow| {
@@ -216,8 +225,7 @@ fn ytmusic_login() {
             .with_initialization_script_for_main_only(NO_WEBAUDIO_SCRIPT, false)
             .with_url(YT_LOGIN_URL),
         &window,
-    )
-    .expect("webview");
+    );
     window.set_focus();
     let started = Instant::now();
     let mut asking = false;
@@ -314,8 +322,7 @@ fn firebase_login() {
             })
             .with_url(&url),
         &window,
-    )
-    .expect("webview");
+    );
     window.set_focus();
     let started = Instant::now();
     event_loop.run(move |event, _, flow| {
@@ -367,14 +374,14 @@ fn token() {
                 let _ = proxy.send_event(Found::Token(request.body().clone()));
             }),
         &window,
-    )
-    .expect("webview");
+    );
     let c = wry::cookie::Cookie::build(("sp_dc", cookie)).domain(".spotify.com").path("/").secure(true).http_only(true).build();
     if let Err(e) = webview.set_cookie(&c) {
         eprintln!("cookie: {e}");
     }
     let started = Instant::now();
     let mut loaded = false;
+    let mut anonymous = false;
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(300));
         match event {
@@ -385,7 +392,7 @@ fn token() {
                     let _ = webview.load_url(PLAYER_URL);
                 }
                 if started.elapsed() > Duration::from_secs(35) {
-                    std::process::exit(2);
+                    std::process::exit(if anonymous { 2 } else { 4 });
                 }
             }
             Event::UserEvent(Found::Token(message)) => {
@@ -400,7 +407,11 @@ fn token() {
                     eprintln!("token answer: has token {}, anonymous {:?}", !token.is_empty(), body.get("isAnonymous"));
                 }
                 // An anonymous token comes first, before the cookie counts: wait for the signed-in one.
-                if token.is_empty() || body.get("isAnonymous").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if token.is_empty() {
+                    return;
+                }
+                if body.get("isAnonymous").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    anonymous = true;
                     return;
                 }
                 say(&serde_json::json!({

@@ -165,7 +165,9 @@ impl VideoSettings {
             return g.0.clone();
         }
         let saved: Saved = lfly_core::store::get(STORE).ok().flatten().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
-        let e = cx.new(|_| VideoSettings { show: saved.show, words: saved.words.unwrap_or(true), file: saved.file, zone: saved.zone, screen: None, asking: false });
+        // A screen saved by an older version where none can be shared: the lyrics.
+        let show = if saved.show == Show::Screen && !cfg!(target_os = "linux") { Show::Lyrics } else { saved.show };
+        let e = cx.new(|_| VideoSettings { show, words: saved.words.unwrap_or(true), file: saved.file, zone: saved.zone, screen: None, asking: false });
         cx.set_global(VideoGlobal(e.clone()));
         e
     }
@@ -209,8 +211,9 @@ impl VideoSettings {
     pub fn cycle_show(&mut self, cx: &mut Context<Self>) {
         self.show = match self.show {
             Show::Lyrics => Show::Loop,
-            Show::Loop => Show::Screen,
-            Show::Screen => Show::Lyrics,
+            // Sharing a screen is Linux only for now ([ask_screen]).
+            Show::Loop if cfg!(target_os = "linux") => Show::Screen,
+            Show::Loop | Show::Screen => Show::Lyrics,
         };
         self.save();
         cx.notify();
@@ -304,6 +307,16 @@ async fn ask_screen() -> Result<ScreenSource, String> {
 
 // ---- Frames from a child process (ffmpeg for the loop, GStreamer for the screen) ----
 
+/// No console window for a program started by the app, which has none itself (Windows).
+fn quiet(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
 /// A program writing raw BGRA frames of a known size to its output; the latest one is kept.
 struct FramePipe {
     child: Child,
@@ -317,7 +330,7 @@ struct FramePipe {
 
 impl FramePipe {
     fn start(mut cmd: Command, size: (u32, u32), key: String) -> Result<FramePipe, String> {
-        let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+        let mut child = quiet(&mut cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
         let mut out = child.stdout.take().ok_or("no output")?;
         let latest = Arc::new(Mutex::new(None));
         let count = Arc::new(AtomicU64::new(0));
@@ -383,7 +396,7 @@ fn find_bin(name: &str) -> std::path::PathBuf {
 
 /// The video's size, from ffprobe.
 fn probe(file: &std::path::Path) -> Option<(u32, u32)> {
-    let out = Command::new(find_bin("ffprobe"))
+    let out = quiet(&mut Command::new(find_bin("ffprobe")))
         .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"])
         .arg(file)
         .output()

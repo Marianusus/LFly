@@ -99,6 +99,10 @@ pub struct Search {
     suggestions: Vec<String>,
     focused: bool,
     cat: Cat,
+    /// The lens under the chosen result kind, sliding between the chips.
+    chips_pill: crate::pill::Pill,
+    /// When results landed, for their sections coming in one after the other.
+    landed: crate::motion::Landed,
     recents: Vec<serde_json::Value>,
     results: Option<Result<SearchResults, String>>,
     /// Play the first song of the next results (LFLY_AUTOPLAY).
@@ -173,6 +177,8 @@ impl Search {
             suggestions: Vec::new(),
             focused: false,
             cat: Cat::All,
+            chips_pill: crate::pill::Pill::new(),
+            landed: Default::default(),
             recents,
             results: None,
             autoplay: false,
@@ -296,6 +302,7 @@ impl Search {
                 }
                 crate::home::reset_rails("s-");
                 this.results = Some(r);
+                this.landed.now();
                 cx.notify();
             });
         })
@@ -528,13 +535,6 @@ impl Render for Search {
             .max_w(px(640.))
             .h(px(54.))
             .rounded_full()
-            // Focused: an accent ring and a deeper shadow (`.search-field.focused`).
-            .when(focused, |d| {
-                d.shadow(vec![
-                    BoxShadow { color: accent.opacity(0.7), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false },
-                    BoxShadow { color: black().opacity(0.35), offset: point(px(0.), px(14.)), blur_radius: px(40.), spread_radius: px(0.), inset: false },
-                ])
-            })
             .child(glass::glass_layer(look, px(27.), glass::Pointer::default()))
             .child(
                 div()
@@ -548,19 +548,31 @@ impl Render for Search {
                     .text_size(px(17.))
                     .child(icon("search", 20., s.text2))
                     .child(div().flex_1().child(Input::new(&self.input).appearance(false).cleanable(true)))
-                    .when(self.loading, |d| d.child(div().text_size(px(12.)).text_color(s.text3).child(tr("Cerco…")))),
-            );
+                    // Looking: the word breathes as the placeholders do.
+                    .when(self.loading, |d| d.child(crate::skeleton::breathe("search-looking", div().text_size(px(12.)).text_color(s.text3).child(tr("Cerco…")), cx))),
+            )
+            // Focused: an accent ring and a deeper shadow (`.search-field.focused`), on a spring.
+            .with_spring("search-focus", SpringAnimation::new(crate::motion::SNAPPY).to(focused), move |d, p| {
+                let a = p.0.clamp(0., 1.);
+                if a <= 0.001 {
+                    return d;
+                }
+                d.shadow(vec![
+                    BoxShadow { color: accent.opacity(0.7 * a), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2. * a), inset: false },
+                    BoxShadow { color: black().opacity(0.35 * a), offset: point(px(0.), px(14.)), blur_radius: px(40.), spread_radius: px(0.), inset: false },
+                ])
+            });
         // The suggestions under the field, over everything below (`.sugg`).
         let sugg = (focused && !self.suggestions.is_empty()).then(|| {
             let me = cx.entity().downgrade();
             let mut sg = look;
             sg.tint = s.surface.hsla(0.82);
+            // It drops out of the field, fading in.
             deferred(
                 div()
                     .absolute()
                     .left_0()
                     .right_0()
-                    .top(px(54. + 8.))
                     .rounded(px(20.))
                     .occlude()
                     .shadow(vec![BoxShadow { color: black().opacity(0.45), offset: point(px(0.), px(18.)), blur_radius: px(48.), spread_radius: px(0.), inset: false }])
@@ -588,7 +600,10 @@ impl Render for Search {
                             })
                             .child(icon("search", 14., s.text3))
                             .child(div().truncate().child(q.clone()))
-                    }))),
+                    })))
+                    .with_animation("sugg-in", crate::motion::entering(crate::motion::STANDARD_MS), |d, t| {
+                        d.top(px(54. + 8. - crate::motion::ENTER_RISE * 0.75 * (1. - t))).opacity(t)
+                    }),
             )
             .with_priority(1)
         });
@@ -609,45 +624,55 @@ impl Render for Search {
                 .filter(|c| c.2 > 0)
                 .map(|c| (c.0, c.1))
                 .collect();
+                let chosen = cats.iter().find(|c| c.0 == self.cat).map(|c| c.1.to_string());
                 (cats.len() > 1).then(|| {
                     let me = cx.entity().downgrade();
                     let bg = s.bg.hsla(1.);
+                    let lens_look = crate::pill::PillLook {
+                        fill: s.text,
+                        ring: s.text.opacity(0.),
+                        glass: white().opacity(if s.light { 0.5 } else { 0.14 }),
+                        glass_rim: white().opacity(if s.light { 0.7 } else { 0.26 }),
+                        radius: 999.,
+                    };
+                    let lens = self.chips_pill.render(chosen.as_deref(), &lens_look, crate::motion::reduce(cx), window);
+                    let marks = &self.chips_pill;
+                    // Until the lens is drawn (its rows are measured a frame later), the chosen chip has its fill.
+                    let own_fill = lens.is_none();
                     div().mt(px(2.)).flex().child(
                         div()
                             .relative()
                             .rounded_full()
                             .child(glass::glass_layer(look, px(20.), glass::Pointer::default()))
-                            .child(div().relative().p(px(4.)).flex().gap(px(2.)).children(cats.into_iter().map(|(c, label)| {
+                            .child(div().relative().p(px(4.)).flex().gap(px(2.)).child(marks.origin()).children(lens).children(cats.into_iter().map(|(c, label)| {
                                 let on = self.cat == c;
                                 let me = me.clone();
                                 div()
                                     .id(label)
+                                    .relative()
+                                    .child(marks.mark(label))
                                     .h(px(32.))
                                     .px(px(16.))
                                     .flex()
                                     .items_center()
                                     .rounded_full()
+                                    .when(on && own_fill, |d| d.bg(s.text))
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .whitespace_nowrap()
                                     .cursor_pointer()
-                                    .when(on, |d| {
-                                        d.bg(s.text).text_color(bg).shadow(vec![BoxShadow {
-                                            color: black().opacity(0.25),
-                                            offset: point(px(0.), px(4.)),
-                                            blur_radius: px(14.),
-                                            spread_radius: px(0.),
-                                            inset: false,
-                                        }])
-                                    })
-                                    .when(!on, |d| d.text_color(s.text2).hover(|d| d.text_color(s.text)))
+                                    .when(!on, |d| d.hover(|d| d.text_color(s.text)))
                                     .on_click(move |_, _, cx| {
                                         let _ = me.update(cx, |this, cx| {
                                             this.cat = c;
                                             cx.notify();
                                         });
                                     })
-                                    .child(label)
+                                    .child(div().relative().child(label))
+                                    // Its ink turns with the lens arriving under it.
+                                    .with_spring(SharedString::from(format!("chip-ink-{label}")), SpringAnimation::new(crate::motion::SNAPPY).to(on), move |d, p| {
+                                        d.text_color(p.interpolate_clamped(s.text2, bg))
+                                    })
                             }))),
                     )
                 })
@@ -691,13 +716,25 @@ impl Render for Search {
                             .text_size(px(18.))
                             .font_weight(FontWeight::EXTRA_BOLD)
                             .cursor_pointer()
+                            .relative()
+                            .group(q)
                             .on_click(move |_, window, cx| {
                                 let _ = me.update(cx, |this, cx| {
                                     this.input.update(cx, |i, cx| i.set_value(tr(q), window, cx));
                                     this.pick(tr(q).to_string(), cx);
                                 });
                             })
-                            .child(tr(q))
+                            // Under the pointer a light wash fades in; pressed, a shade.
+                            .child(
+                                div()
+                                    .id("wash")
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded(px(14.))
+                                    .group_hover(q, |d| d.bg(white().opacity(0.1)))
+                                    .group_active(q, |d| d.bg(black().opacity(0.12))),
+                            )
+                            .child(div().relative().child(tr(q)))
                             .into_any_element()
                     })
                     .collect();
@@ -931,6 +968,8 @@ impl Render for Search {
             }
         }
 
+        // Right after results land, their sections come in one after the other.
+        let body: Vec<AnyElement> = body.into_iter().enumerate().map(|(i, el)| crate::motion::landed(div().child(el), &self.landed, "res-in", i)).collect();
         div().id("search").size_full().overflow_y_scroll().pb(px(104.)).child(head).children(body)
     }
 }

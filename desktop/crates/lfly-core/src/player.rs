@@ -620,15 +620,21 @@ impl LocalPlayer {
                         now.loading = None;
                     }
                     log::warn!("No stream for '{}': {e}", track.title);
-                    me.say(&crate::lang::pick("Impossibile riprodurre “{}”: passo al prossimo", "Can't play “{}”: skipping to the next one", "Nu pot reda „{}”: trec la următoarea").replacen("{}", &track.title, 1));
-                    me.skip_failed();
+                    me.skip_failed(&track.title);
                 }
             }
         });
     }
 
-    /// The next song after one that could not play; stops at the end of the queue.
-    fn skip_failed(&self) {
+    /// The next song after one that could not play; stops at the end of the queue, and stays on
+    /// the song when the listener paused meanwhile.
+    fn skip_failed(&self, title: &str) {
+        if !self.now.lock().unwrap().wants_play {
+            self.say(&crate::lang::pick("Impossibile riprodurre “{}”", "Can't play “{}”", "Nu pot reda „{}”").replacen("{}", title, 1));
+            self.changed(true);
+            return;
+        }
+        self.say(&crate::lang::pick("Impossibile riprodurre “{}”: passo al prossimo", "Can't play “{}”: skipping to the next one", "Nu pot reda „{}”: trec la următoarea").replacen("{}", title, 1));
         let next = self.now.lock().unwrap().queue.after_skip();
         let current = self.now.lock().unwrap().queue.index;
         match next {
@@ -849,6 +855,13 @@ impl LocalPlayer {
                     None => self.stop_at_end(),
                 }
             }
+            PlayerEvent::NoOutput { message } => {
+                // The song is fine: no new stream and no skip, the engine plays it once a device is back.
+                log::warn!("No audio output: {message}");
+                self.now.lock().unwrap().playing = false;
+                self.changed(true);
+                self.say(crate::lang::pick("Nessun dispositivo audio", "No audio device", "Niciun dispozitiv audio"));
+            }
             PlayerEvent::Error { message } => {
                 let (track, retried, was_mono, position) = {
                     let now = self.now.lock().unwrap();
@@ -857,8 +870,7 @@ impl LocalPlayer {
                 let Some(track) = track else { return };
                 log::warn!("Playback of '{}' failed (monochrome={was_mono}): {message}", track.title);
                 if retried && !was_mono {
-                    self.say(&crate::lang::pick("Impossibile riprodurre “{}”: passo al prossimo", "Can't play “{}”: skipping to the next one", "Nu pot reda „{}”: trec la următoarea").replacen("{}", &track.title, 1));
-                    self.skip_failed();
+                    self.skip_failed(&track.title);
                     return;
                 }
                 // Monochrome stalled/errored: switch directly to YouTube Music at the same position.
@@ -885,11 +897,14 @@ impl LocalPlayer {
                                 now.current_source = Some(source.clone());
                                 now.current_monochrome = is_mono;
                             }
-                            me.audio.load(source, position.max(0) as u64, true);
+                            let play = me.now.lock().unwrap().wants_play;
+                            me.audio.load(source, position.max(0) as u64, play);
                             me.preload_next();
                         }
                         Ok(_) => {}
-                        Err(_) => me.skip_failed(),
+                        Err(_) if me.now.lock().unwrap().load_seq == seq => me.skip_failed(&track.title),
+                        // Another song was asked for meanwhile.
+                        Err(_) => {}
                     }
                 });
             }

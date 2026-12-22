@@ -87,6 +87,9 @@ impl Artist {
                 let aspect = this.update(cx, |this, _| this.width / this.banner_h()).unwrap_or(2.);
                 let b = cx.background_executor().spawn(async move { art::banner(&bytes, aspect) }).await;
                 let _ = this.update(cx, |this, cx| {
+                    if let Some(b) = &b {
+                        crate::motion::arrived_now(b.id());
+                    }
                     this.banner = b;
                     cx.notify();
                 });
@@ -122,7 +125,8 @@ impl Render for Artist {
 
         let mut body: Vec<AnyElement> = Vec::new();
         match &self.page {
-            None => body.push(div().px(px(24.)).text_color(s.text2).child(tr("Carico…")).into_any_element()),
+            // Placeholders at the rows' size, breathing, until the page lands.
+            None => body.push(crate::skeleton::rows(5, &s, cx)),
             Some(Err(e)) => {
                 // `.p-msg`: the error and "Riprova".
                 let me = cx.entity().downgrade();
@@ -313,7 +317,10 @@ impl Render for Artist {
                     .mb(px(12.))
                     .flex()
                     .items_end()
-                    .children(self.banner.clone().map(|b| div().absolute().inset_0().child(img(b).size_full().object_fit(ObjectFit::Fill))))
+                    .children(self.banner.clone().map(|b| {
+                        let id = b.id();
+                        crate::motion::fade_on_arrival(div().absolute().inset_0().child(img(b).size_full().object_fit(ObjectFit::Fill)), id)
+                    }))
                     .child(
                         div()
                             .relative()
