@@ -24,7 +24,8 @@ import javax.crypto.spec.SecretKeySpec
 open class JioSaavnFallbackClient(
     mirrors: List<String> = DEFAULT_REST_MIRRORS,
     private val healthCallback: ((url: String, success: Boolean, latencyMs: Long, error: String?) -> Unit)? = null,
-    clock: () -> Long = System::currentTimeMillis
+    clock: () -> Long = System::currentTimeMillis,
+    private val officialBaseUrl: String = OFFICIAL_BASE_URL
 ) {
 
     companion object {
@@ -414,7 +415,7 @@ open class JioSaavnFallbackClient(
         try {
             kotlinx.coroutines.withTimeoutOrNull(BLACKOUT_TIMEOUT_MS) {
                 val encodedQuery = URLEncoder.encode(query, "UTF-8")
-                val url = "$OFFICIAL_BASE_URL?__call=search.getResults&_format=json&_marker=0&cc=in&includeMetaTags=1&p=1&n=$limit&q=$encodedQuery"
+                val url = "$officialBaseUrl?__call=search.getResults&_format=json&_marker=0&cc=in&includeMetaTags=1&p=1&n=$limit&q=$encodedQuery"
 
                 val responseResult = HttpClientProvider.getJson(url)
                 responseResult.fold(

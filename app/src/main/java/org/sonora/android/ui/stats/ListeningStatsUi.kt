@@ -34,6 +34,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +64,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -202,14 +207,34 @@ internal fun StatsPage(
     val log = ListeningLog.getInstance(LocalContext.current)
     val motion = LocalMotionPreferences.current
     val locale = locale()
-    // Asked again when a month begins; the files are read off the main thread.
-    val months by remember(log) {
-        log.current.map { it?.month }.distinctUntilChanged().map { log.months() }.flowOn(Dispatchers.IO)
-    }.collectAsStateWithLifecycle(emptyList())
-    val thisMonth = remember(months) { YearMonth.now() }
+    // Asked again when a month begins; carries the live month alongside disk files so rollover
+    // never drops behind DurableJsonFile.write(), and refreshes when the page resumes.
+    val logMonths by remember(log) {
+        log.current.map { it?.month }.distinctUntilChanged().map { currentMonth ->
+            currentMonth to (log.months() + listOfNotNull(currentMonth)).distinct().sortedDescending()
+        }.flowOn(Dispatchers.IO)
+    }.collectAsStateWithLifecycle(null to emptyList())
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var clockMonth by remember { mutableStateOf(YearMonth.now()) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) clockMonth = YearMonth.now()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val logCurrentMonth = remember(logMonths.first) { logMonths.first?.let { runCatching { YearMonth.parse(it) }.getOrNull() } }
+    val thisMonth = if (logCurrentMonth != null && logCurrentMonth > clockMonth) logCurrentMonth else clockMonth
+    val months = logMonths.second
     val earlier = remember(months, thisMonth) { months.filter { it < thisMonth.toString() } }
 
     var period by rememberSaveable { mutableStateOf(ALWAYS) }
+    var lastThisMonth by remember { mutableStateOf(thisMonth.toString()) }
+    LaunchedEffect(thisMonth) {
+        val nowTag = thisMonth.toString()
+        if (period == lastThisMonth && nowTag != lastThisMonth) period = nowTag
+        lastThisMonth = nowTag
+    }
     val month by remember(log, period, thisMonth) {
         if (period == ALWAYS) flowOf(null) else monthStats(log, period, underWay = period == thisMonth.toString())
     }.collectAsStateWithLifecycle(null)
@@ -247,7 +272,13 @@ internal fun StatsPage(
                     CollectionEmptyState(
                         icon = Icons.Default.Equalizer,
                         title = stringResource(R.string.stats_empty_title),
-                        message = stringResource(if (period == ALWAYS) R.string.stats_empty_always else R.string.stats_empty_month),
+                        message = stringResource(
+                            when (period) {
+                                ALWAYS -> R.string.stats_empty_always
+                                thisMonth.toString() -> R.string.stats_empty_month
+                                else -> R.string.stats_empty_past_month
+                            }
+                        ),
                     )
                 }
             }

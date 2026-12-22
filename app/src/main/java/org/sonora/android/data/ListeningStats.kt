@@ -26,24 +26,54 @@ data class ListeningStats(
     val artists: List<StatsArtist>,
 )
 
-fun List<PlayStat>.lifetimePlays(): List<SongPlays> =
-    map { SongPlays(it.track, it.playCount, lastPlayedAtEpochMs = it.lastPlayedAtEpochMs) }
+@Suppress("SENSELESS_COMPARISON")
+private fun Track?.isUsable(): Boolean =
+    this != null && id != null && title != null && artist != null
 
+@Suppress("SENSELESS_COMPARISON")
+fun List<PlayStat>.lifetimePlays(): List<SongPlays> =
+    mapNotNull { stat ->
+        if (stat == null || !stat.track.isUsable()) null
+        else SongPlays(stat.track, stat.playCount, lastPlayedAtEpochMs = stat.lastPlayedAtEpochMs)
+    }
+
+@Suppress("SENSELESS_COMPARISON")
 fun MonthListening.monthPlays(): List<SongPlays> =
-    songs.map { SongPlays(it.track, it.plays, listenedMs = it.listenedMs) }
+    songs.orEmpty().mapNotNull { song ->
+        if (song == null || !song.track.isUsable()) null
+        else SongPlays(song.track, song.plays, listenedMs = song.listenedMs)
+    }
 
 /**
  * The statistics of [entries]; null when nothing was played. Songs with the same plays go by time
  * listened, then by the latest played, then by their key, so the order never flickers.
  */
 fun listeningStats(entries: List<SongPlays>, topSongs: Int = 100, topArtists: Int = 10): ListeningStats? {
-    class Song(val key: String, val track: Track, val plays: Int, val listenedMs: Long, val last: Long)
+    class Song(
+        val key: String,
+        val track: Track,
+        val creditsTrack: Track,
+        val plays: Int,
+        val listenedMs: Long,
+        val last: Long,
+    )
 
-    val ranked = entries.filter { it.plays > 0 }
+    val ranked = entries.filter { it.plays > 0 && it.track.isUsable() }
         .groupBy { songIdentity(it.track) }
         .map { (key, same) ->
             val shown = same.maxWith(compareBy<SongPlays> { it.listenedMs }.thenBy { it.lastPlayedAtEpochMs })
-            Song(key, shown.track, same.sumOf { it.plays }, same.sumOf { it.listenedMs }, same.maxOf { it.lastPlayedAtEpochMs })
+            val bestCredits = same.map { it.track }.maxWith(
+                compareBy<Track> { t -> t.artistCredits().count { it.artistId != null } }
+                    .thenBy { it.artistCredits().size }
+            )
+            Song(
+                key = key,
+                track = shown.track,
+                creditsTrack = bestCredits,
+                plays = same.sumOf { it.plays },
+                listenedMs = same.sumOf { it.listenedMs },
+                last = same.maxOf { it.lastPlayedAtEpochMs },
+            )
         }
         .sortedWith(
             compareByDescending<Song> { it.plays }
@@ -53,16 +83,47 @@ fun listeningStats(entries: List<SongPlays>, topSongs: Int = 100, topArtists: In
         )
     if (ranked.isEmpty()) return null
 
+    val placeholderKey = artistIdentity(UNKNOWN_LOCAL_ARTIST)
+    // Artists known to appear solo elsewhere let us split legacy comma-joined Spotify credits
+    // ("Tedua, Lazza") without splitting genuinely comma-containing names ("Tyler, The Creator").
+    val soloKeys = ranked.asSequence()
+        .flatMap { it.creditsTrack.artistCredits().asSequence() }
+        .filter { ',' !in it.displayName }
+        .map { artistIdentity(it.displayName) }
+        .filter { it.isNotBlank() && it != placeholderKey }
+        .toSet()
+
+    fun resolvedCredits(track: Track): List<ArtistCredit> =
+        track.artistCredits().flatMap { credit ->
+            if (credit.artistId == null && ',' in credit.displayName) {
+                val parts = credit.displayName.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                if (parts.size > 1 && parts.any { artistIdentity(it) in soloKeys }) {
+                    parts.map { ArtistCredit(it) }
+                } else {
+                    listOf(credit)
+                }
+            } else {
+                listOf(credit)
+            }
+        }
+
     val artists = LinkedHashMap<String, StatsArtist>()
     for (song in ranked) {
-        for (name in song.track.artistNames().distinctBy { artistIdentity(it) }) {
-            val key = artistIdentity(name)
-            if (key.isBlank()) continue
+        val byKey = LinkedHashMap<String, ArtistCredit>()
+        for (credit in resolvedCredits(song.creditsTrack)) {
+            val key = artistIdentity(credit.displayName)
+            if (key.isBlank() || key == placeholderKey) continue
+            val existing = byKey[key]
+            if (existing == null || (existing.artistId == null && credit.artistId != null)) {
+                byKey[key] = credit
+            }
+        }
+        for ((key, songCredit) in byKey) {
             val known = artists[key]
             val credit = known?.credit?.takeIf { it.artistId != null }
-                ?: song.track.artists?.firstOrNull { it.artistId != null && artistIdentity(it.displayName) == key }
+                ?: songCredit.takeIf { it.artistId != null }
                 ?: known?.credit
-                ?: ArtistCredit(name)
+                ?: songCredit
             artists[key] = StatsArtist(credit, (known?.plays ?: 0) + song.plays)
         }
     }

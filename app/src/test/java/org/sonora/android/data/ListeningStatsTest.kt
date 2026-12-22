@@ -1,5 +1,7 @@
 package org.sonora.android.data
 
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -101,5 +103,68 @@ class ListeningStatsTest {
         assertEquals(14, since(14).countedFromDay(ZoneOffset.UTC))
         assertNull(since(1).countedFromDay(ZoneOffset.UTC))
         assertNull(since(14).copy(month = "2027-01").countedFromDay(ZoneOffset.UTC))
+    }
+
+    @Test fun legacyCommaSpotifyArtistsSplitWhenKnownSoloWhileKeepingRealCommaNames() {
+        val stats = listeningStats(
+            listOf(
+                play(track("s1", "A", "Tedua, Lazza", listOf(ArtistCredit("Tedua, Lazza"))), 10),
+                play(track("s2", "B", "Lazza", listOf(ArtistCredit("Lazza"))), 6),
+                play(track("s3", "C", "Lazza, Sfera Ebbasta", listOf(ArtistCredit("Lazza, Sfera Ebbasta"))), 5),
+                play(track("s4", "D", "Tyler, The Creator", listOf(ArtistCredit("Tyler, The Creator"))), 4),
+            )
+        )!!
+        assertEquals(
+            listOf("Lazza" to 21, "Tedua" to 10, "Sfera Ebbasta" to 5, "Tyler, The Creator" to 4),
+            stats.artists.map { it.credit.displayName to it.plays }
+        )
+        assertEquals(4, stats.artistCount)
+    }
+
+    @Test fun mergedSongKeepsBestCreditedVariantArtists() {
+        val yt = track("yt_1", "Song", "Tedua, Lazza", listOf(ArtistCredit("Tedua", browseId = "UCt"), ArtistCredit("Lazza", browseId = "UCl")))
+        val sp = track("sp_1", "Song", "Tedua, Lazza", listOf(ArtistCredit("Tedua, Lazza")))
+        val stats = listeningStats(listOf(play(yt, 40, last = 100L), play(sp, 1, last = 200L)))!!
+        assertEquals(1, stats.songCount)
+        assertEquals(41, stats.plays)
+        assertEquals(listOf("Tedua" to "UCt", "Lazza" to "UCl"), stats.artists.map { it.credit.displayName to it.credit.artistId })
+    }
+
+    @Test fun mixedScriptTitlesAndArtistsStayApart() {
+        val stats = listeningStats(
+            listOf(
+                play(track("k1", "Butterfly", "방탄소년단"), 9),
+                play(track("k2", "Butterfly", "木村カエラ"), 4),
+                play(track("r1", "Часть 1", "Miyagi"), 9),
+                play(track("r2", "Глава 1", "Miyagi"), 4),
+            )
+        )!!
+        assertEquals(4, stats.songCount)
+        assertEquals(3, stats.artistCount)
+    }
+
+    @Test fun unknownLocalPlaceholderExcludedFromArtists() {
+        val stats = listeningStats(
+            listOf(
+                play(track("l1", "Clip 1", UNKNOWN_LOCAL_ARTIST), 10),
+                play(track("l2", "Clip 2", UNKNOWN_LOCAL_ARTIST), 10),
+                play(track("y1", "Hello", "Adele"), 9),
+            )
+        )!!
+        assertEquals(3, stats.songCount)
+        assertEquals(1, stats.artistCount)
+        assertEquals(listOf("Adele" to 9), stats.artists.map { it.credit.displayName to it.plays })
+    }
+
+    @Test fun survivesGsonNullFieldsAndNamelessCredits() {
+        val json = """[
+            {"track":{"id":"t1","title":"Song","artist":"Adele","durationMs":1000,"artists":[{"browseId":"UC1"},{"name":"Adele","browseId":"UCa"}]},"playCount":3,"lastPlayedAtEpochMs":10},
+            {"track":{"id":"t2","title":null,"artist":"Bad","durationMs":1000},"playCount":5,"lastPlayedAtEpochMs":20}
+        ]"""
+        val type = object : TypeToken<List<PlayStat>>() {}.type
+        val parsed: List<PlayStat> = Gson().fromJson(json, type)
+        val stats = listeningStats(parsed.lifetimePlays())!!
+        assertEquals(1, stats.songCount)
+        assertEquals(listOf("Adele" to "UCa"), stats.artists.map { it.credit.displayName to it.credit.artistId })
     }
 }

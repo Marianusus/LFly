@@ -4,6 +4,8 @@ All notable changes to **LFly** (`org.sonora.android`).
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow the app's `versionName`.
 
+> **Newer versions (v1.9 – v1.10.2.7 and desktop-v0.2.0 – desktop-v0.3.1):** see the [**GitHub Releases**](https://github.com/Marianusus/LFly/releases) page for full per-release notes.
+
 ## [1.8] — 2026-11-07
 
 **LFly for computer, and your library on both.** Updates directly over v1.3.1–v1.7.1 and keeps your data.

@@ -16,9 +16,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import org.sonora.android.api.ArtistCredit
 import org.sonora.android.api.ArtistCredits
 import org.sonora.android.api.Track
 import java.io.File
+import java.text.Normalizer
 import java.time.Instant
 import java.time.YearMonth
 import java.time.ZoneId
@@ -108,17 +110,53 @@ internal fun MonthListening.countedFromDay(zone: ZoneId = ZoneId.systemDefault()
     return firstDay.dayOfMonth.takeIf { YearMonth.from(firstDay).toString() == month && it > 1 }
 }
 
-/** [songKey] keeps only Latin letters: a title in another script is told apart by its id. */
-internal fun songIdentity(track: Track): String = songKey(track).takeUnless { it.startsWith("|") } ?: track.id
+/** Placeholder artist assigned by [MusicRepository] to untagged local files. */
+internal const val UNKNOWN_LOCAL_ARTIST = "Scaricato (yt-dlp)"
+
+private fun hasDroppedScript(text: String): Boolean {
+    val lowered = text.lowercase()
+        .replace("ș", "s")
+        .replace("ț", "t")
+        .replace("ă", "a")
+        .replace("â", "a")
+        .replace("î", "i")
+    val nfd = Normalizer.normalize(lowered, Normalizer.Form.NFD)
+    for (c in nfd) {
+        if (Character.isLetter(c) && c !in 'a'..'z') return true
+    }
+    return false
+}
+
+/**
+ * [songKey] keeps only Latin letters: when title or artist contains letters in another script
+ * (even mixed with Latin letters or digits), keep them distinct by their lowercased text.
+ */
+internal fun songIdentity(track: Track): String {
+    if (hasDroppedScript(track.title) || hasDroppedScript(track.artist)) {
+        val title = track.title.trim().lowercase()
+        val artist = track.artist.trim().lowercase()
+        return if (title.isNotEmpty()) "raw:$title|$artist" else track.id
+    }
+    return songKey(track).takeUnless { it.startsWith("|") } ?: track.id
+}
 
 /** The artist's name for comparisons, whatever script it is in. */
 internal fun artistIdentity(name: String): String =
     ArtistCredits.normalize(name).ifBlank { name.trim().lowercase() }
 
+/** Every valid artist credit on the song, resilient to null fields from Gson. */
+@Suppress("SENSELESS_COMPARISON")
+internal fun Track.artistCredits(): List<ArtistCredit> {
+    val valid = artists?.filter { it != null && it.name != null && it.name.isNotBlank() }
+    if (!valid.isNullOrEmpty()) return valid
+    val rawArtist = artist ?: return emptyList()
+    return ArtistCredits.fromText(rawArtist).ifEmpty {
+        rawArtist.trim().takeIf { it.isNotEmpty() }?.let { listOf(ArtistCredit(it)) }.orEmpty()
+    }
+}
+
 /** Every artist credited on the song. */
-internal fun Track.artistNames(): List<String> =
-    (artists?.takeIf { it.isNotEmpty() } ?: ArtistCredits.fromText(artist)).map { it.displayName }
-        .ifEmpty { listOf(artist.trim()) }
+internal fun Track.artistNames(): List<String> = artistCredits().map { it.displayName }
 
 /**
  * The listening of each month, one small file per month (`listening_2026-12.json`) next to the

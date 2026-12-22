@@ -119,7 +119,8 @@ class InstancePausesTest {
                "downloadUrl":[{"quality":"320kbps","url":"https://aac.saavncdn.com/test_320.mp4"}]}]}}"""
         )
         val other = instance("404 Not Found")
-        val client = JioSaavnFallbackClient(listOf(good.url, other.url), clock = { now++ })
+        val officialEmpty = instance("200 OK", """{"results":[]}""")
+        val client = JioSaavnFallbackClient(listOf(good.url, other.url), clock = { now++ }, officialBaseUrl = officialEmpty.url)
         client.markMirrorDegraded(good.url, "slow for a moment")
         client.markMirrorDegraded(other.url, "slow for a moment")
 

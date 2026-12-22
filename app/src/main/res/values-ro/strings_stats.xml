@@ -10,6 +10,7 @@
     <string name="stats_empty_title">Nicio ascultare încă</string>
     <string name="stats_empty_always">Ascultă puțină muzică: aici vei găsi melodiile și artiștii pe care îi asculți cel mai mult.</string>
     <string name="stats_empty_month">Melodiile și artiștii pe care îi asculți în această lună vor apărea aici.</string>
+    <string name="stats_empty_past_month">În această lună nu ai ascultat nicio melodie suficient de mult.</string>
     <plurals name="stats_plays">
         <item quantity="one">%s ascultare</item>
         <item quantity="few">%s ascultări</item>

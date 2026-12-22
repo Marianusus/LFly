@@ -10,6 +10,7 @@
     <string name="stats_empty_title">Ancora nessun ascolto</string>
     <string name="stats_empty_always">Ascolta un po\' di musica: qui troverai i brani e gli artisti che ascolti di più.</string>
     <string name="stats_empty_month">I brani e gli artisti che ascolti in questo mese compariranno qui.</string>
+    <string name="stats_empty_past_month">In questo mese non hai ascoltato nessun brano abbastanza a lungo.</string>
     <plurals name="stats_plays">
         <item quantity="one">%s ascolto</item>
         <item quantity="other">%s ascolti</item>
