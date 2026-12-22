@@ -143,6 +143,20 @@ pub fn helper() -> Option<PathBuf> {
     p.exists().then_some(p)
 }
 
+/// The error of a page that Windows has no WebView2 runtime to show: the app says how to get it.
+pub const NO_RUNTIME: &str = "lfly-web: no WebView2 runtime";
+/// The error of a page that could not be shown for another reason (a broken web view).
+pub const NO_PAGE: &str = "lfly-web: the page did not open";
+
+/// Why the helper could not run, from its exit code (native/web/src/main.rs).
+pub fn helper_failed(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(5) => NO_RUNTIME.into(),
+        Some(3) => NO_PAGE.into(),
+        _ => format!("lfly-web: {status}"),
+    }
+}
+
 /// Opens Spotify's sign-in window (blocking until it closes) and keeps the session.
 pub fn sign_in() -> Result<Saved, Error> {
     let helper = helper().ok_or_else(|| Error::Other("lfly-web is missing".into()))?;
@@ -158,7 +172,7 @@ pub fn sign_in() -> Result<Saved, Error> {
     match out.status.code() {
         Some(0) => {}
         Some(1) => return Err(Error::Other("closed".into())),
-        _ => return Err(Error::Other(format!("lfly-web: {}", out.status))),
+        _ => return Err(Error::Other(helper_failed(out.status))),
     }
     let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| Error::Other(e.to_string()))?;
     let cookie = v.get("sp_dc").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or(Error::SignedOut)?;
@@ -196,7 +210,7 @@ fn harvest(cookie: &str) -> Result<Tokens, Error> {
         log::warn!("Spotify: the web player gave no signed-in token ({})", out.status);
         // 2: the page gave only anonymous tokens, the cookie is over. Anything else says nothing
         // about the account (the helper could not run).
-        return Err(if out.status.code() == Some(2) { Error::SignedOut } else { Error::Other(format!("lfly-web: {}", out.status)) });
+        return Err(if out.status.code() == Some(2) { Error::SignedOut } else { Error::Other(helper_failed(out.status)) });
     }
     let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| Error::Other(e.to_string()))?;
     let bearer = v.get("accessToken").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or(Error::SignedOut)?;
@@ -601,4 +615,21 @@ async fn sync_inner(http: &reqwest::Client, dir: &std::path::Path, progress: imp
         summary.new_favorites
     );
     Ok(summary)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{helper_failed, NO_PAGE, NO_RUNTIME};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    #[test]
+    fn a_missing_runtime_is_told_from_other_failures() {
+        let exit = |code: i32| helper_failed(ExitStatus::from_raw(code << 8));
+        assert_eq!(exit(5), NO_RUNTIME);
+        assert_eq!(exit(3), NO_PAGE);
+        assert_eq!(exit(4), "lfly-web: exit status: 4");
+        // Killed: no code at all.
+        assert_ne!(helper_failed(ExitStatus::from_raw(9)), NO_RUNTIME);
+    }
 }

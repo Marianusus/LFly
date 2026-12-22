@@ -230,7 +230,8 @@ impl LocalPlayer {
             protocol::CMD_PLAY => self.play(),
             protocol::CMD_PAUSE => self.pause(),
             protocol::CMD_TOGGLE => {
-                if self.now.lock().unwrap().wants_play {
+                // Waiting for a device it shows as paused: the press asks to play.
+                if self.now.lock().unwrap().wants_play && !self.audio.no_output() {
                     self.pause()
                 } else {
                     self.play()
@@ -325,7 +326,8 @@ impl LocalPlayer {
         State {
             device_id: self.device_id.clone(),
             active: current.is_some(),
-            playing: now.wants_play && current.is_some(),
+            // Waiting for an output device is not playing.
+            playing: now.wants_play && current.is_some() && !self.audio.no_output(),
             position_ms,
             at: lfly_connect::controller::now_ms(),
             duration_ms: if now.duration_ms > 0 { now.duration_ms } else { current.map_or(0, |t| t.duration_ms) },
@@ -341,6 +343,8 @@ impl LocalPlayer {
     /// Everything another device needs to play on from here, the stream URL included.
     pub fn hand_over(&self) -> Option<Transfer> {
         let s = self.state();
+        // A song waiting for a device here is wanted playing there.
+        let playing = s.playing || self.waiting_for_output();
         if s.queue.is_empty() || s.index < 0 {
             return None;
         }
@@ -349,7 +353,7 @@ impl LocalPlayer {
             let urls = self.urls.lock().unwrap();
             t.stream_url = urls.get(&t.id).filter(|r| r.until > Instant::now()).map(|r| r.url.clone());
         }
-        Some(Transfer { queue, index: s.index, position_ms: s.position_ms, playing: s.playing, from_device_id: self.device_id.clone() })
+        Some(Transfer { queue, index: s.index, position_ms: s.position_ms, playing, from_device_id: self.device_id.clone() })
     }
 
     pub fn set_crossfade(&self, seconds: u32) {
@@ -504,8 +508,18 @@ impl LocalPlayer {
         self.source_for(track, fresh, false).await.map(|(s, _)| s)
     }
 
+    /// The listener wants music (a song may still be loading, or waiting for an output device).
     pub fn is_playing(&self) -> bool {
         self.now.lock().unwrap().wants_play
+    }
+
+    /// The song asked for waits for an output device: it starts by itself once there is one.
+    pub fn waiting_for_output(&self) -> bool {
+        let wanted = {
+            let now = self.now.lock().unwrap();
+            now.wants_play && now.queue.current().is_some()
+        };
+        wanted && self.audio.no_output()
     }
 
     // ---- Inside ----
@@ -524,6 +538,9 @@ impl LocalPlayer {
         self.now.lock().unwrap().wants_play = true;
         if loaded {
             self.audio.play();
+            if self.audio.no_output() {
+                self.say_no_output();
+            }
         } else {
             let at = self.now.lock().unwrap().position_ms;
             self.load_current(at, true);
@@ -769,6 +786,21 @@ impl LocalPlayer {
     }
 
     fn on_event(&self, event: PlayerEvent) {
+        // About the output, not a song: they count while the next one loads too.
+        match &event {
+            PlayerEvent::NoOutput { message } => {
+                // The song is fine: no new stream and no skip, the engine plays it once a device is back.
+                log::warn!("No audio output: {message}");
+                self.changed(true);
+                // A song being loaded says it itself, if there is still none by then.
+                if self.waiting_for_output() && self.now.lock().unwrap().loading.is_none() {
+                    self.say_no_output();
+                }
+                return;
+            }
+            PlayerEvent::DeviceChanged { .. } => return self.changed(true),
+            _ => {}
+        }
         if self.now.lock().unwrap().loading.is_some() {
             // Still the song before: a song picked a moment ago would be skipped or replaced.
             return;
@@ -855,13 +887,6 @@ impl LocalPlayer {
                     None => self.stop_at_end(),
                 }
             }
-            PlayerEvent::NoOutput { message } => {
-                // The song is fine: no new stream and no skip, the engine plays it once a device is back.
-                log::warn!("No audio output: {message}");
-                self.now.lock().unwrap().playing = false;
-                self.changed(true);
-                self.say(crate::lang::pick("Nessun dispositivo audio", "No audio device", "Niciun dispozitiv audio"));
-            }
             PlayerEvent::Error { message } => {
                 let (track, retried, was_mono, position) = {
                     let now = self.now.lock().unwrap();
@@ -908,7 +933,7 @@ impl LocalPlayer {
                     }
                 });
             }
-            PlayerEvent::Buffering(_) | PlayerEvent::Loading | PlayerEvent::DeviceChanged { .. } => {}
+            PlayerEvent::Buffering(_) | PlayerEvent::Loading | PlayerEvent::NoOutput { .. } | PlayerEvent::DeviceChanged { .. } => {}
         }
     }
 
@@ -1022,6 +1047,14 @@ impl LocalPlayer {
 
     fn say(&self, text: &str) {
         self.sink.notice(text);
+    }
+
+    fn say_no_output(&self) {
+        self.say(crate::lang::pick(
+            "Nessun dispositivo audio: la musica parte appena ce n'è uno",
+            "No audio device: the music starts as soon as there is one",
+            "Niciun dispozitiv audio: muzica pornește de îndată ce apare unul",
+        ));
     }
 }
 

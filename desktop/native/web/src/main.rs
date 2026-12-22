@@ -14,8 +14,9 @@
 //!   account.rs); once YouTube Music shows a signed-in account, prints its cookies and the page's
 //!   ids (`{"cookie": "…", "probe": {…}}`). Closing the window: exit 1.
 //!
-//! All use a fresh, private web profile: nothing stays on disk. No webview (on Windows, the
-//! WebView2 runtime is missing): the error on stderr, exit 3.
+//! All use a fresh, private web profile: nothing stays on disk. No webview: the error on stderr,
+//! exit 3; on Windows without the WebView2 runtime exit 5, before any window (the app then says
+//! what to install: lfly-core's spotify_account `NO_RUNTIME`).
 
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
@@ -118,6 +119,11 @@ enum Found {
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
+    #[cfg(windows)]
+    if let Some(why) = no_runtime() {
+        eprintln!("no WebView2 runtime: {why}");
+        std::process::exit(5);
+    }
     match mode.as_str() {
         "spotify-login" => login(),
         "spotify-token" => token(),
@@ -127,6 +133,17 @@ fn main() {
             eprintln!("usage: lfly-web spotify-login | spotify-token | ytmusic-login | firebase-login");
             std::process::exit(64);
         }
+    }
+}
+
+/// Why no page can be shown on this Windows: Microsoft's WebView2 runtime is not installed (some
+/// Windows 10 and N or LTSC editions come without it).
+#[cfg(windows)]
+fn no_runtime() -> Option<String> {
+    match wry::webview_version() {
+        Ok(v) if !v.is_empty() => None,
+        Ok(_) => Some("no version".into()),
+        Err(e) => Some(e.to_string()),
     }
 }
 

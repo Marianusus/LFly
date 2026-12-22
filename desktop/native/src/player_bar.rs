@@ -173,6 +173,7 @@ impl Render for PlayerBar {
         let track = m.current().cloned();
         let has = track.is_some();
         let playing = m.playing();
+        let waiting = m.waiting();
         let duration_ms = m.duration_ms();
         let position_ms = self.scrubbing.unwrap_or(m.position_ms).min(duration_ms.max(m.position_ms));
         let (shuffle, repeat, volume) = m
@@ -301,9 +302,14 @@ impl Render for PlayerBar {
                         div()
                             .text_size(px(12.5))
                             .line_height(px(16.9))
-                            .text_color(if has { c.text2 } else { c.text3 })
+                            .text_color(if waiting { c.accent } else if has { c.text2 } else { c.text3 })
                             .truncate()
-                            .child(track.as_ref().map_or(SharedString::from(crate::i18n::tr("Scegli un brano per iniziare")), |t| t.artist.clone().into())),
+                            .child(match &track {
+                                // Why the song asked for is not playing, for as long as it lasts.
+                                _ if waiting => crate::i18n::tr("In attesa di un dispositivo audio").to_string().into(),
+                                Some(t) => SharedString::from(t.artist.clone()),
+                                None => crate::i18n::tr("Scegli un brano per iniziare").to_string().into(),
+                            }),
                     ),
             )
             .when(has && !narrow, |s| {

@@ -62,7 +62,7 @@ pub fn sign_in_with_helper() -> Result<Option<lfly_yt::Account>, String> {
     match out.status.code() {
         Some(0) => {}
         Some(1) => return Ok(None),
-        _ => return Err(format!("lfly-web: {}", out.status)),
+        _ => return Err(crate::spotify_account::helper_failed(out.status)),
     }
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
     let cookie = v.get("cookie").and_then(|c| c.as_str()).unwrap_or_default().to_string();

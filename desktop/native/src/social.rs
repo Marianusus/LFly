@@ -286,8 +286,8 @@ impl SocialModel {
                     Ok(None) => {}
                     Err(e) => {
                         log::warn!("LFly Social sign-in: {e}");
-                        this.error = Some(e);
-                        Toasts::say(tr("Accesso LFly non riuscito"), cx);
+                        crate::web_runtime::sign_in_failed(&e, tr("Accesso LFly non riuscito"), cx);
+                        this.error = Some(crate::web_runtime::reason(&e).map_or(e, str::to_string));
                     }
                 }
                 cx.notify();
@@ -405,7 +405,7 @@ impl SocialModel {
                     break;
                 }
                 if share_presence {
-                    let playing = core.player.is_playing();
+                    let playing = core.player.state().playing;
                     let state = if playing { "music" } else { "app" };
                     let c = client.clone();
                     let _ = runtime()
@@ -1297,7 +1297,9 @@ impl SocialModel {
                                     };
                                     core.player.play_queue(q, idx, target_pos, snap.is_playing);
                                 } else {
-                                    if local.playing != snap.is_playing {
+                                    // What is wanted here, not what is heard: a song waiting for an
+                                    // output device is not asked again at every snapshot.
+                                    if core.player.is_playing() != snap.is_playing {
                                         core.player.run(
                                             if snap.is_playing { CMD_PLAY } else { CMD_PAUSE },
                                             0,

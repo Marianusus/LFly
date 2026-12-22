@@ -108,7 +108,7 @@ pub fn sign_in_with_helper() -> Result<Option<String>, String> {
     match out.status.code() {
         Some(0) => {}
         Some(1) => return Ok(None),
-        _ => return Err(format!("lfly-web: {}", out.status)),
+        _ => return Err(crate::spotify_account::helper_failed(out.status)),
     }
     let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
     let id_token = v

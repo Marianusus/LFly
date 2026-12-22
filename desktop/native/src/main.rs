@@ -17,6 +17,7 @@ mod chat_panels;
 mod core;
 mod autopilot;
 mod video;
+mod web_runtime;
 mod stems_model;
 mod deck_model;
 mod dj;
@@ -437,8 +438,10 @@ impl Lfly {
             let key = k.key.as_str();
             let stop = |cx: &mut App| cx.stop_propagation();
             if key == "escape" {
-                // The menu first, then Modalità Ambient, then the full player.
-                if esc_menu.read(cx).is_open() {
+                // The WebView2 dialog and the menu first, then Modalità Ambient, then the full player.
+                if crate::web_runtime::close(cx) {
+                    stop(cx);
+                } else if esc_menu.read(cx).is_open() {
                     crate::menu::Menu::close(cx);
                 } else if crate::standby::view(cx).is_some() {
                     crate::standby::close(window, cx);
@@ -1425,7 +1428,7 @@ impl Render for Lfly {
             crate::standby::close(window, cx);
         }
         if let Some(sb) = crate::standby::view(cx) {
-            return div().size_full().relative().font_family(self.font.clone()).bg(black()).child(sb).child(self.toasts.clone()).children(self.pair_dialog(cx)).into_any_element();
+            return div().size_full().relative().font_family(self.font.clone()).bg(black()).child(sb).child(self.toasts.clone()).children(self.pair_dialog(cx)).children(crate::web_runtime::dialog(&self.look.read(cx).scheme.clone(), cx)).into_any_element();
         }
         let size = content_size(window);
         let scene_img = self.look.update(cx, |l, cx| l.scene(size, cx));
@@ -1799,7 +1802,8 @@ impl Render for Lfly {
             .child(self.toasts.clone())
             .child(self.menu.clone())
             .children(self.pair_dialog(cx))
-            .children(self.update_dialog(cx));
+            .children(self.update_dialog(cx))
+            .children(crate::web_runtime::dialog(&self.look.read(cx).scheme.clone(), cx));
         // Client-decorated Linux windows need WindowBorder for resize handles and cursors;
         // shadow_size(0) keeps the opaque window flush with zero black margin.
         gpui_kit::component::window_border().shadow_size(px(0.)).resize_hit_size(px(8.)).child(content).into_any_element()

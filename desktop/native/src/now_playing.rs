@@ -256,6 +256,7 @@ impl Render for NowPlaying {
         let mix = m.mix_span().map(|(a, b)| (a, b, accent));
         let track = m.current().cloned();
         let playing = m.playing();
+        let waiting = m.waiting();
         let duration = m.duration_ms();
         let position = self.scrubbing.unwrap_or(m.position_ms).min(duration.max(m.position_ms));
         let (shuffle, repeat, volume) =
@@ -609,7 +610,8 @@ impl Render for NowPlaying {
                             nav2.update(cx, |n, cx| n.go(Route::Artist { id, name: artist.clone() }, cx));
                         }
                     })
-                    .child(t.artist.clone()),
+                    // Why the song asked for is not playing, for as long as it lasts.
+                    .child(if waiting { crate::i18n::tr("In attesa di un dispositivo audio").to_string() } else { t.artist.clone() }),
             );
 
         let me = cx.entity().downgrade();
