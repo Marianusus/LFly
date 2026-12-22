@@ -349,12 +349,8 @@ struct ChatInboxView: View {
         guard let last = thread.messages.last else {
             return thread.lastText.isEmpty ? L10n.t("Saluta!") : "\(thread.lastText) · \(chatAgo(thread.lastAtMs))"
         }
-        let body = if !last.text.isEmpty { last.text }
-            else if last.imageDataUri != nil { L10n.t("📷 Foto") }
-            else if let playlist = last.playlist { "🎵 \(playlist.name)" }
-            else { last.track.map { "♪ \($0.title)" } ?? thread.lastText }
         let mine = last.fromUid == chat.myProfile.id || last.fromUid == "me"
-        return "\(mine ? L10n.tf("Tu: %@", body) : body) · \(chatAgo(last.sentAtMs))"
+        return "\(mine ? L10n.tf("Tu: %@", last.summary) : last.summary) · \(chatAgo(last.sentAtMs))"
     }
 }
 
@@ -506,6 +502,11 @@ struct ChatConversationView: View {
                     .defaultScrollAnchor(.top, for: .alignment)
                     .scrollDismissesKeyboard(.interactively)
                     .onAppear { shownCount = thread.messages.count }
+                    .task {
+                        // The anchor goes by estimated heights: with a tall card at the end it stops short.
+                        try? await Task.sleep(for: .milliseconds(50))
+                        if let last = chat.threads.first(where: { $0.id == threadId })?.messages.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
                     .onChange(of: thread.messages.count) { _, count in
                         shownCount = count
                         if let last = thread.messages.last {
@@ -523,7 +524,8 @@ struct ChatConversationView: View {
         }
         .animation(theme.fade(Motion.smooth), value: chat.activeJam?.threadId == threadId)
         .phonePage()
-        .toolbar(.hidden, for: .tabBar)
+        // Back for the profile opened from here, as on the phone.
+        .toolbar(profileUid == nil ? .hidden : .visible, for: .tabBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -838,7 +840,7 @@ struct ChatConversationView: View {
         VStack(spacing: 6) {
             if let reply = replyingTo {
                 HStack {
-                    Text(reply.text.isEmpty ? (reply.track?.title ?? "") : reply.text)
+                    Text(reply.summary)
                         .font(.caption)
                         .foregroundStyle(theme.secondaryInk)
                         .lineLimit(1)
@@ -1092,6 +1094,7 @@ struct ChatProfileView: View {
     @State private var composerOpen = false
     @State private var viewingMoment: ChatMoment?
     @State private var monthOpen = false
+    @State private var friendsOpen = false
     /// 0: most played, 1: moments. `-profileTab 1` opens the second (tests).
     @State private var tab = UserDefaults.standard.integer(forKey: "profileTab")
     @State private var topSongs: [Song] = []
@@ -1108,9 +1111,9 @@ struct ChatProfileView: View {
                     HStack(spacing: 18) {
                         ChatAvatar(name: me.name, url: me.avatarUrl, seed: me.id, size: 88, ring: playing != nil)
                         HStack(spacing: 0) {
-                            stat(chat.threads.count, "amici")
-                            stat(chat.threads.reduce(0) { n, t in n + t.messages.filter { $0.fromUid == me.id && $0.track != nil }.count }, "condivisi")
-                            stat(hours, "ore")
+                            Button { friendsOpen = true } label: { ProfileStat(value: chat.threads.count, label: "amici") }
+                            ProfileStat(value: chat.threads.reduce(0) { n, t in n + t.messages.filter { $0.fromUid == me.id && $0.track != nil }.count }, label: "condivisi")
+                            ProfileStat(value: hours, label: "ore")
                         }
                     }
                     Text(me.name).font(.system(size: 15, weight: .bold)).foregroundStyle(theme.ink).padding(.top, 10)
@@ -1119,37 +1122,31 @@ struct ChatProfileView: View {
                         Text(me.favoriteArtists.joined(separator: " · ")).font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.secondaryInk)
                             .padding(.top, 8)
                     }
-                    if let playing { listeningCard(playing).padding(.top, 12) }
+                    if let playing { ListeningCard(song: playing, live: true).padding(.top, 12) }
                     // The friend code stays in sight here: the phone keeps it behind "Share profile".
                     HStack(spacing: 6) {
                         ShareLink(item: L10n.tf("Aggiungimi su LFly! Il mio codice amico è %@", chat.myFriendCode)) {
-                            profileButton(L10n.t("Condividi profilo"))
+                            ProfileButton(title: L10n.t("Condividi profilo"))
                         }
                         Button {
                             UIPasteboard.general.string = chat.myFriendCode
                             ToastCenter.shared.show(L10n.t("Codice copiato"), icon: "doc.on.doc")
-                        } label: { profileButton(chat.myFriendCode, mono: true) }
+                        } label: { ProfileButton(title: chat.myFriendCode, mono: true) }
                         .accessibilityLabel(L10n.t("Copia codice"))
                     }
                     .padding(.top, 14)
-                    Button { monthOpen = true } label: { profileButton(L10n.t("Il tuo mese")) }
+                    Button { monthOpen = true } label: { ProfileButton(title: L10n.t("Il tuo mese")) }
                         .padding(.top, 6)
                 }
                 .buttonStyle(PressScale())
                 .padding(.horizontal, 16)
 
-                HStack(spacing: 0) {
-                    tabButton(0, "square.grid.3x3.fill", "I più ascoltati")
-                    tabButton(1, "camera.fill", "Momenti")
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                Rectangle().fill(theme.ink.opacity(0.2)).frame(height: 0.5).padding(.horizontal, 16).padding(.bottom, 2)
+                ProfileTabs(tab: $tab)
 
                 let cols = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
                 let mine = chat.moments.filter { $0.userId == chat.myProfile.id }
                 if tab == 0, topSongs.isEmpty {
-                    emptyGrid("Ascolta un po' di musica: qui compariranno i brani che ascolti di più.")
+                    ProfileEmptyGrid(text: L10n.t("Ascolta un po' di musica: qui compariranno i brani che ascolti di più."))
                 } else if tab == 0 {
                     LazyVGrid(columns: cols, spacing: 2) {
                         ForEach(topSongs, id: \.id) { song in
@@ -1166,10 +1163,10 @@ struct ChatProfileView: View {
                     LazyVGrid(columns: cols, spacing: 2) {
                         PhotosPicker(selection: $selectedPhoto, matching: .images) { NewMomentCell(title: newMoment) }
                         ForEach(mine) { m in
-                            Button { viewingMoment = m } label: { momentCell(m) }.buttonStyle(PressScale())
+                            Button { viewingMoment = m } label: { MomentCell(moment: m) }.buttonStyle(PressScale())
                         }
                     }
-                    if mine.isEmpty { emptyGrid("Scatta un momento mentre ascolti: i tuoi amici lo vedranno con il brano che suonava.") }
+                    if mine.isEmpty { ProfileEmptyGrid(text: L10n.t("Scatta un momento mentre ascolti: i tuoi amici lo vedranno con il brano che suonava.")) }
                 }
             }
             .padding(.vertical, 16)
@@ -1224,124 +1221,17 @@ struct ChatProfileView: View {
         // The root's toasts are behind this sheet.
         .overlay { ToastHost() }
         .fullScreenCover(item: $viewingMoment) { m in
-            ZStack(alignment: .topTrailing) {
-                Color.black.ignoresSafeArea()
-                VStack(spacing: 16) {
-                    Spacer()
-                    if let img = decodeDataUri(m.imageDataUri) {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFit()
-                            .clipShape(.rect(cornerRadius: 18))
-                            .padding(.horizontal, 16)
-                    }
-                    Text(m.userName).font(.headline).foregroundStyle(.white)
-                    if !m.caption.isEmpty {
-                        Text(m.caption).font(.subheadline).foregroundStyle(.white.opacity(0.85))
-                    }
-                    if let s = m.songTitle {
-                        Label("\(s) · \(m.songArtist ?? "")", systemImage: "music.note")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(theme.accent)
-                    }
-                    Spacer()
-                }
-                Button { viewingMoment = nil } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .background(.ultraThinMaterial, in: .circle)
-                }
-                .padding(20)
-            }
+            let mine = chat.moments.filter { $0.userId == chat.myProfile.id }
+            MomentViewer(moments: mine, start: m.id, name: chat.myProfile.name, photo: chat.myProfile.avatarUrl, seed: chat.myProfile.id)
         }
+        .navigationDestination(isPresented: $friendsOpen) { ChatFriendsView(uid: nil) }
     }
 
     /// The most played songs and the hours, from the listening kept for "Il tuo mese".
     private func loadListening() async {
-        var ms: [String: (song: Song, ms: Int64)] = [:]
-        var total: Int64 = 0
-        for month in await listening.store.months() {
-            guard let m = await listening.store.load(month) else { continue }
-            total += m.listenedMs
-            for s in m.songs { ms[s.track.id, default: (s.track, 0)].ms += s.listenedMs }
-        }
-        topSongs = ms.values.sorted { ($0.ms, $1.song.id) > ($1.ms, $0.song.id) }.prefix(9).map(\.song)
-        hours = Int(total / 3_600_000)
-    }
-
-    private func stat(_ value: Int?, _ label: String) -> some View {
-        VStack(spacing: 0) {
-            Text(value.map(String.init) ?? "–").font(.system(size: 18, weight: .bold)).lflyNumeric(value ?? 0)
-            Text(L10n.t(label)).font(.system(size: 12))
-        }
-        .foregroundStyle(theme.ink)
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func profileButton(_ title: String, mono: Bool = false) -> some View {
-        Text(title).font(.system(size: 14, weight: .semibold, design: mono ? .monospaced : .default)).foregroundStyle(theme.ink)
-            .lineLimit(1).minimumScaleFactor(0.8)
-            .frame(maxWidth: .infinity).frame(height: 38)
-            .background(theme.ink.opacity(0.1), in: .rect(cornerRadius: 12))
-    }
-
-    private func tabButton(_ i: Int, _ icon: String, _ label: String) -> some View {
-        Button { withAnimation(theme.fade(Motion.snappy)) { tab = i } } label: {
-            VStack(spacing: 9) {
-                HStack(spacing: 6) {
-                    Image(systemName: icon).font(.system(size: 14))
-                    Text(L10n.t(label)).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                }
-                .opacity(tab == i ? 1 : 0.45)
-                Rectangle().frame(height: 2).scaleEffect(x: tab == i ? 1 : 0)
-            }
-            .foregroundStyle(theme.ink)
-            .frame(maxWidth: .infinity)
-            .padding(.top, 10)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(tab == i ? .isSelected : [])
-    }
-
-    private func emptyGrid(_ text: String) -> some View {
-        Text(L10n.t(text)).font(.system(size: 13)).foregroundStyle(theme.secondaryInk).multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity).padding(.horizontal, 40).padding(.vertical, 36)
-    }
-
-    private func momentCell(_ m: ChatMoment) -> some View {
-        Color(white: 0.11)
-            .aspectRatio(3 / 4, contentMode: .fit)
-            // The photo as an overlay: a filling image would otherwise push the cell past its column.
-            .overlay { if let img = decodeDataUri(m.imageDataUri) { Image(uiImage: img).resizable().scaledToFill() } }
-            .clipped()
-            .overlay(alignment: .bottomLeading) {
-                if let s = m.songTitle {
-                    Label(s, systemImage: "music.note").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
-                        .shadow(radius: 3)
-                        .padding(6)
-                }
-            }
-            .contentShape(.rect)
-            .accessibilityLabel(m.caption.isEmpty ? L10n.t("Momenti") : m.caption)
-    }
-
-    private func listeningCard(_ song: Song) -> some View {
-        HStack(spacing: 10) {
-            Artwork(url: song.coverUrl, radius: 8).frame(width: 44, height: 44)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(L10n.t("STA ASCOLTANDO")).font(.system(size: 11, weight: .bold)).tracking(0.6).foregroundStyle(theme.secondaryInk)
-                Text(song.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.ink)
-                Text(song.artist).font(.system(size: 12)).foregroundStyle(theme.secondaryInk)
-            }
-            .lineLimit(1)
-            Spacer(minLength: 0)
-        }
-        .padding(8)
-        .background(theme.ink.opacity(0.07), in: .rect(cornerRadius: 16))
+        let played = await listening.store.mostPlayed()
+        topSongs = Array(played.songs.prefix(9))
+        hours = played.hours
     }
 }
 

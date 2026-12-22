@@ -315,6 +315,12 @@ pub async fn commit(
     }
 }
 
+/// The path of one person's entry in a map field, as `read.`uid``. The quotes are needed: without
+/// them Firestore refuses the whole write when the uid starts with a digit, as one in six does.
+pub fn field_of(map: &str, uid: &str) -> String {
+    format!("{map}.`{uid}`")
+}
+
 /// Builds a `Write` that replaces (if `mask` is None) or merges/patches (if `mask` is Some)
 /// a document, optionally attaching `REQUEST_TIME` transforms and preconditions.
 pub fn write_update(
@@ -399,6 +405,15 @@ pub async fn run_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_persons_entry_is_quoted_whatever_the_uid_starts_with() {
+        assert_eq!(field_of("read", "3abcDEF"), "read.`3abcDEF`");
+        let me = field_of("typing", "3abcDEF");
+        let w = write_update("chats/a_b", Map::new(), Some(&[me.as_str()]), &[me.as_str()], Some(true));
+        assert_eq!(w["updateMask"]["fieldPaths"][0], "typing.`3abcDEF`");
+        assert_eq!(w["updateTransforms"][0]["fieldPath"], "typing.`3abcDEF`");
+    }
 
     #[test]
     fn rfc3339_parses_epoch_and_modern_dates() {

@@ -26,6 +26,8 @@ struct Cloud {
     accounts: BTreeMap<String, String>,
     /// What was deleted or cleared, in order ("auth" for the sign-in).
     log: Vec<String>,
+    /// Answers 409 to the next writes (another writer on the same document).
+    contended: usize,
     /// Answers 500 to every write from this one on.
     writes_left: Option<usize>,
     /// What accounts:delete answers instead of deleting.
@@ -64,6 +66,10 @@ impl Cloud {
 
     fn commit(&mut self, body: &Value) -> (u16, Value) {
         let writes = body["writes"].as_array().unwrap();
+        if self.contended > 0 {
+            self.contended -= 1;
+            return (409, json!({}));
+        }
         if let Some(n) = self.writes_left.as_mut() {
             if *n == 0 {
                 return (500, json!({}));
@@ -433,6 +439,43 @@ async fn an_account_already_gone_is_only_forgotten() {
     delete(&device).await.unwrap();
     assert!(device.current_user().await.is_none());
     assert!(w.log().is_empty());
+}
+
+#[tokio::test]
+async fn a_new_account_made_since_is_not_touched() {
+    let w = World::new(cloud(0));
+    let device = w.device();
+    // The deletion did finish, and the person signed in anew on the phone: another uid.
+    w.cloud.lock().unwrap().accounts.insert("google-me".into(), "new".into());
+    delete(&device).await.unwrap();
+    assert!(device.current_user().await.is_none());
+    assert!(w.log().is_empty() && w.cloud.lock().unwrap().uid_exists("new"));
+}
+
+#[tokio::test]
+async fn it_goes_on_after_a_restart() {
+    let w = World::new(cloud(25));
+    w.cloud.lock().unwrap().writes_left = Some(3);
+    assert_eq!(delete(&w.device()).await, Err(DeleteError::Offline));
+    w.cloud.lock().unwrap().writes_left = None;
+    // What is on disk after the app was killed: the mark, and no short-lived token.
+    let saved = SavedAccount { uid: ME.into(), refresh_token: format!("refresh-{ME}"), profile_seen: true, deletion_pending: true, ..Default::default() };
+    let saved: SavedAccount = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+    let device = SocialClient::with(Http::at(&w.http, &w.http, &w.http), Some(saved), false);
+    let before = w.log();
+    assert!(device.publish_presence("app").await.is_err());
+    let _ = device.ensure_profile().await;
+    assert_eq!(w.log(), before, "nothing published before it goes on");
+    delete(&device).await.unwrap();
+    w.assert_gone();
+}
+
+#[tokio::test]
+async fn a_friend_writing_meanwhile_does_not_stop_it() {
+    let w = World::new(cloud(2));
+    w.cloud.lock().unwrap().contended = 2;
+    delete(&w.device()).await.unwrap();
+    w.assert_gone();
 }
 
 #[tokio::test]

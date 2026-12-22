@@ -262,7 +262,8 @@ impl Eraser<'_> {
                     Err(e) => e.without_url().to_string(),
                 },
                 Ok(r) if r.status().as_u16() == 404 => return Ok(None),
-                Ok(r) if r.status().is_server_error() || r.status().as_u16() == 429 => r.status().to_string(),
+                // 409: someone else was writing the same document (the friend typing in the chat).
+                Ok(r) if r.status().is_server_error() || matches!(r.status().as_u16(), 409 | 429) => r.status().to_string(),
                 Ok(r) => {
                     let status = r.status();
                     log::warn!("delete account: {status} {}", r.text().await.unwrap_or_default());

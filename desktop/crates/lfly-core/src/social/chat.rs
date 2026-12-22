@@ -85,16 +85,14 @@ impl Default for SocialClient {
 
 impl SocialClient {
     pub fn new() -> Self {
-        let account = auth::load();
-        let http = Http::default();
-        // A deletion that stopped half way: still nothing is published.
-        let pending = account.as_ref().is_some_and(|a| a.deletion_pending);
-        Self::with(if pending { http.shut() } else { http }, account, true)
+        Self::with(Http::default(), auth::load(), true)
     }
 
     pub(super) fn with(http: Http, account: Option<SavedAccount>, kept: bool) -> Self {
+        // A deletion that stopped half way: still nothing is published.
+        let pending = account.as_ref().is_some_and(|a| a.deletion_pending);
         Self {
-            http,
+            http: if pending { http.shut() } else { http },
             kept,
             account: Mutex::new(account),
             device: Mutex::new(None),
@@ -342,12 +340,10 @@ impl SocialClient {
         let me = self.current_user().await.ok_or(DeleteError::OtherAccount)?.uid;
         match auth::exchange_google_id_token(&self.http, google_id_token, false).await {
             Ok(a) if a.uid == me => Ok(Fresh(Some(a))),
-            Ok(_) => Err(DeleteError::OtherAccount),
-            // Nobody has this Google account: another one, or a previous run did finish.
-            Err(e) if e.is(&["USER_NOT_FOUND", "EMAIL_NOT_FOUND"]) => {
-                if self.deleted().await? { Ok(Fresh(None)) } else { Err(DeleteError::OtherAccount) }
-            }
-            Err(e) => Err(e.into()),
+            Err(e) if !e.is(&["USER_NOT_FOUND", "EMAIL_NOT_FOUND"]) => Err(e.into()),
+            // Another LFly account, or none: the wrong Google account, or a previous run did finish
+            // (and the person may have signed in anew elsewhere since).
+            _ => if self.deleted().await? { Ok(Fresh(None)) } else { Err(DeleteError::OtherAccount) },
         }
     }
 
@@ -1165,7 +1161,7 @@ impl SocialClient {
         names.insert(other_uid.to_string(), fs_str(clean));
         let mut fields = Map::new();
         fields.insert("names".into(), fs_map(names));
-        let mask_path = format!("names.{other_uid}");
+        let mask_path = firestore::field_of("names", other_uid);
         let w = firestore::write_update(
             &format!("chats/{chat_id}"),
             fields,
@@ -1178,7 +1174,7 @@ impl SocialClient {
 
     pub async fn set_typing(&self, chat_id: &str, typing: bool) -> Result<(), String> {
         let (me, _, token) = self.session().await?;
-        let typing_path = format!("typing.{me}");
+        let typing_path = firestore::field_of("typing", &me);
         let w = if typing {
             firestore::write_update(
                 &format!("chats/{chat_id}"),
@@ -1292,8 +1288,8 @@ impl SocialClient {
             Some(false),
         );
 
-        let read_mask = format!("read.{me}");
-        let typing_mask = format!("typing.{me}");
+        let read_mask = firestore::field_of("read", &me);
+        let typing_mask = firestore::field_of("typing", &me);
         let chat_write = firestore::write_update(
             &format!("chats/{chat_id}"),
             Map::new(),
@@ -1331,7 +1327,7 @@ impl SocialClient {
             })
         };
 
-        let reaction_mask = format!("reactions.{me}");
+        let reaction_mask = firestore::field_of("reactions", &me);
         let mut fields = Map::new();
         if let Some(ref e) = clean {
             let mut rmap = Map::new();
@@ -1358,7 +1354,7 @@ impl SocialClient {
 
     pub async fn mark_read(&self, chat_id: &str) -> Result<(), String> {
         let (me, _, token) = self.session().await?;
-        let read_path = format!("read.{me}");
+        let read_path = firestore::field_of("read", &me);
         let write = firestore::write_update(
             &format!("chats/{chat_id}"),
             Map::new(),

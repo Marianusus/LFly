@@ -44,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
@@ -393,7 +394,7 @@ private fun PlayButtons(onPlay: () -> Unit, onShuffle: () -> Unit) {
 }
 
 @Composable
-private fun ButtonLabel(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String) {
+private fun ButtonLabel(icon: ImageVector, text: String) {
     Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
     Spacer(Modifier.width(6.dp))
     Text(text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -417,7 +418,7 @@ private fun ArtistTile(artist: StatsArtist, locale: Locale, onClick: () -> Unit)
         Text(name, color = scheme.onBackground, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         Text(
             pluralStringResource(R.plurals.stats_plays, artist.plays, number(artist.plays.toLong(), locale)),
-            color = scheme.onBackgroundSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = scheme.onBackgroundSecondary, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, textAlign = TextAlign.Center,
         )
     }
 }

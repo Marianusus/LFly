@@ -106,6 +106,15 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var sentAtMs: Int64
 }
 
+extension ChatMessage {
+    /// The message in a few words, for the inbox and a reply to it.
+    var summary: String {
+        if !text.isEmpty { return text }
+        if imageDataUri != nil { return L10n.t("📷 Foto") }
+        return playlist.map { "🎵 \($0.name)" } ?? track.map { "♪ \($0.title)" } ?? ""
+    }
+}
+
 struct ChatThread: Identifiable, Codable, Equatable {
     let id: String
     var peer: ChatUser
@@ -482,7 +491,7 @@ final class ChatStore {
             track: track,
             playlist: playlist,
             imageDataUri: nil,
-            replyToText: replyTo?.text,
+            replyToText: replyTo?.summary,
             reactions: [:],
             hearts: [],
             isE2e: willEncrypt,
@@ -491,7 +500,7 @@ final class ChatStore {
 
         if let idx = threads.firstIndex(where: { $0.id == threadId }) {
             threads[idx].messages.append(msg)
-            threads[idx].lastText = msg.text
+            threads[idx].lastText = msg.summary
             threads[idx].lastAtMs = now
         }
 
@@ -1169,7 +1178,7 @@ final class ChatStore {
             if let replyTo {
                 plainPayload["replyTo"] = [
                     "id": replyTo.id,
-                    "text": String(replyTo.text.prefix(120)),
+                    "text": String(replyTo.summary.prefix(200)),
                     "from": replyTo.fromUid,
                 ]
             }
@@ -1388,11 +1397,11 @@ final class ChatStore {
         return "projects/\(firebaseProjectId)/databases/(default)/documents/\(clean)"
     }
 
-    private static func fsStr(_ s: String) -> [String: Any] { ["stringValue": s] }
-    private static func fsBool(_ b: Bool) -> [String: Any] { ["booleanValue": b] }
-    private static func fsInt(_ n: Int64) -> [String: Any] { ["integerValue": String(n)] }
-    private static func fsArray(_ items: [[String: Any]]) -> [String: Any] { ["arrayValue": ["values": items]] }
-    private static func fsMap(_ fields: [String: Any]) -> [String: Any] { ["mapValue": ["fields": fields]] }
+    private nonisolated static func fsStr(_ s: String) -> [String: Any] { ["stringValue": s] }
+    private nonisolated static func fsBool(_ b: Bool) -> [String: Any] { ["booleanValue": b] }
+    private nonisolated static func fsInt(_ n: Int64) -> [String: Any] { ["integerValue": String(n)] }
+    private nonisolated static func fsArray(_ items: [[String: Any]]) -> [String: Any] { ["arrayValue": ["values": items]] }
+    private nonisolated static func fsMap(_ fields: [String: Any]) -> [String: Any] { ["mapValue": ["fields": fields]] }
 
     private static func fsWriteUpdate(
         relPath: String,
@@ -1414,7 +1423,7 @@ final class ChatStore {
         return w
     }
 
-    static func plainToFs(_ v: Any) -> [String: Any] {
+    nonisolated static func plainToFs(_ v: Any) -> [String: Any] {
         switch v {
         case is NSNull: return ["nullValue": NSNull()]
         // Not `as Bool` first: a number that is 1, such as the envelope's version, would pass for
@@ -1430,7 +1439,7 @@ final class ChatStore {
         }
     }
 
-    static func fsToPlain(_ v: [String: Any]) -> Any {
+    nonisolated static func fsToPlain(_ v: [String: Any]) -> Any {
         if let s = v["stringValue"] as? String { return s }
         if let b = v["booleanValue"] as? Bool { return b }
         if let s = v["integerValue"] as? String, let i = Int64(s) { return i }

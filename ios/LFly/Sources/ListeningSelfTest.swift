@@ -1,7 +1,8 @@
 import Foundation
 
-/// The phone's ListeningLogTest, MonthToShowTest and FriendMixTest, run with `-testMonth` as the
-/// project has no test target. Works in a temporary folder, never on the listener's own months.
+/// The phone's ListeningLogTest, MonthToShowTest and FriendMixTest, and what friends share in the
+/// chat, run with `-testMonth` as the project has no test target. Works in a temporary folder, never
+/// on the listener's own months.
 enum ListeningSelfTest {
     /// What went wrong; empty when all is well.
     static func run() async -> [String] {
@@ -32,6 +33,8 @@ enum ListeningSelfTest {
         toShow(check)
         artistNames(check)
         friendMix(check)
+        await friendMixes(check)
+        chatShared(check)
         return failures
     }
 
@@ -68,6 +71,11 @@ enum ListeningSelfTest {
         let read = await again.load(december)
         check(read?.days == [22: 60_000, 30: 60_000], "the days of December")
         check(read?.songs.map { $0.track.title } == ["Song a", "Song c"], "the songs of December")
+        // Heard twice in two months: first. Skipped: not there.
+        await store.record(song("c"), fromMs: 0, toMs: 60_000, at: date(2027, 1, 4))
+        await store.record(song("skipped"), fromMs: 0, toMs: 5_000, at: date(2027, 1, 4))
+        let played = await ListeningStore(dir: dir, zone: .gmt).mostPlayed()
+        check(played.songs.map(\.id) == ["yt_c", "yt_b", "yt_a"] && played.hours == 0, "the most played of all months")
 
         // The phone's own field names.
         let text = (try? Data(contentsOf: dir.appending(path: "listening_2026-12.json"))) ?? Data()
@@ -140,25 +148,12 @@ enum ListeningSelfTest {
         check(SongIdentity.artistNames(credited) == ["A", "B"], "credits of the song")
     }
 
-    /// SplitMix64: the same seed gives the same order.
-    private struct Seeded: RandomNumberGenerator {
-        var state: UInt64
-
-        mutating func next() -> UInt64 {
-            state &+= 0x9E37_79B9_7F4A_7C15
-            var z = state
-            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-            return z ^ (z >> 31)
-        }
-    }
-
     private static func friendMix(_ check: Check) {
         let mine = (1...20).map { song("m\($0)") } + [song("both")]
         let theirs = [song("both")] + (1...8).map { song("t\($0)") }
         let radio = [(1...50).map { song("r\($0)") }]
         func mix(_ mine: [Song], _ radios: [[Song]], seed: UInt64, excluded: (Song) -> Bool = { _ in false }) -> FriendMix {
-            var random = Seeded(state: seed)
+            var random = SeededRandom(state: seed)
             return FriendMix.build(mine: mine, theirs: theirs, radios: radios, using: &random, excluded: excluded)
         }
         let made = mix(mine, radio, seed: 1)
@@ -174,7 +169,7 @@ enum ListeningSelfTest {
         let left = mix([file, song("no")], [], seed: 1) { $0.id == "yt_no" }
         check(!left.tracks.contains { $0.id == "yt_file" || $0.id == "yt_no" }, "leaves out local files and dislikes")
 
-        var random = Seeded(state: 3)
+        var random = SeededRandom(state: 3)
         let seeds = FriendMix.seeds(mine: mine, theirs: theirs, using: &random)
         check(seeds.first?.id == "yt_both" && seeds.count == 5, "the first radio is of a shared song")
         // No song in common: the radios start from the artist both listen to.
@@ -185,5 +180,98 @@ enum ListeningSelfTest {
         )
         check(near.prefix(2).allSatisfy { $0.artist == "Insieme" }, "then of a shared artist")
         check(FriendMix.seeds(mine: [], theirs: [], using: &random).isEmpty, "nothing to start from")
+    }
+
+    /// Today's mix is kept, unless the radios were empty; another account finds nothing.
+    @MainActor
+    private static func friendMixes(_ check: Check) async {
+        let mixes = FriendMixes()
+        let mine = (1...5).map { song("m\($0)") }, theirs = (1...5).map { song("t\($0)") }
+        let day = date(2026, 12, 22)
+        func get(_ day: Date, _ radio: @escaping @Sendable (Song) async -> [Song]) async -> [String]? {
+            try? await mixes.get(friendUid: "u", mine: mine, theirs: theirs, disliked: ["yt_m1"], day: day, radio: radio).tracks.map(\.id)
+        }
+        let offline = await get(day) { _ in [] }
+        check(offline?.count == 9 && offline?.contains("yt_m1") == false, "without radios only the two lists")
+        let first = await get(day) { seed in [song("new of \(seed.id)")] }
+        check((first?.count ?? 0) > 9, "the short mix is not kept")
+        let second = await get(day) { _ in [song("other")] }
+        check(second == first, "the same mix all day")
+        let tomorrow = await get(date(2026, 12, 24)) { _ in [song("other")] }
+        check(tomorrow != first && tomorrow?.contains("yt_other") == true, "another one the next day")
+        let going = Task { await get(date(2026, 12, 26)) { _ in try? await Task.sleep(for: .seconds(5)); return [] } }
+        try? await Task.sleep(for: .milliseconds(100))
+        mixes.clear()
+        check(await going.value == nil, "a mix for the account before is dropped")
+    }
+
+    /// What the phone writes is read, and what is written here the phone reads.
+    private static func chatShared(_ check: Check) {
+        // As Gson writes a playlist of FirestoreChatBackend.playlistToMap: no nulls.
+        let fromPhone = #"""
+        {"name":"Mix di Marian e Elena","cover":"https://evil.example/c.jpg","tracks":[
+         {"id":"yt_a","title":"Uno","artist":"A","album":"Disco","durationMs":200000,"coverUrl":"https://i.ytimg.com/vi/a/mqdefault.jpg","provider":"YouTube","artistId":"UC1","isVideo":true},
+         {"id":"yt_b","title":"Due","artist":"B","durationMs":1.0,"coverUrl":"http://192.168.1.1/x","provider":"YouTube","isVideo":false,"streamUrl":"http://x"},
+         {"title":"no id"}]}
+        """#
+        let map = (try? JSONSerialization.jsonObject(with: Data(fromPhone.utf8))) as? [String: Any] ?? [:]
+        let read = SharedPlaylist(from: map)
+        check(read?.name == "Mix di Marian e Elena" && read?.tracks.map(\.id) == ["yt_a", "yt_b"], "a playlist from the phone")
+        check(read?.tracks.first?.album == "Disco" && read?.tracks.first?.durationMs == 200_000 && read?.tracks.first?.isVideo == true, "its songs whole")
+        check(read?.cover == nil && read?.tracks.last?.coverUrl == nil && read?.tracks.first?.coverUrl != nil, "covers only from known hosts")
+        check(read.map { Library.json($0.tracks[1])["streamUrl"] == nil } == true, "no stream address from a friend")
+        check(SharedPlaylist(from: ["tracks": []]) == nil, "no name, no playlist")
+        for bad in ["http://i.ytimg.com/a", "https://i.ytimg.com.evil.com/a", "https://a@i.ytimg.com/a", #"https://evil.com\@i.ytimg.com/a"#, "file:///a"] {
+            check(!ChatWire.isAllowedImage(bad), "refused: \(bad)")
+        }
+        check(ChatWire.isAllowedImage("https://lh3.googleusercontent.com/x=w60-h60"), "a Google picture")
+
+        // Written: the phone's own names, no file path, at most 200 songs.
+        let file = song("file", raw: #"{"provider":"Local","artistId":"UC2","streamUrl":"/private/a.m4a"}"#)
+        let out = SharedPlaylist(name: "  Mia  ", cover: "file:///x", tracks: [file] + (1...300).map { song("\($0)") })
+        let plain = out.plain
+        let tracks = plain["tracks"] as? [[String: Any]]
+        check(plain["name"] as? String == "Mia" && plain["cover"] == nil && tracks?.count == 200, "name, cover and size")
+        check(Set(tracks?.first?.keys.map { $0 } ?? []) == ["id", "title", "artist", "durationMs", "coverUrl", "provider", "artistId", "isVideo"], "the fields of a song")
+        check(tracks?.first?["provider"] as? String == "Local", "where the song comes from")
+
+        // Sealed, through Firestore's typed values, and opened by the friend.
+        do {
+            let me = E2eCodec.DeviceKeys(), friend = E2eCodec.DeviceKeys()
+            let ctx = E2eCodec.messageContext(chatId: "a_b", from: "a", messageId: "m")
+            let whole = SharedPlaylist(name: "Mix", cover: nil, tracks: DemoFriends.songs)
+            let secret = try JSONSerialization.data(withJSONObject: ["text": "", "playlist": whole.plain])
+            let env = try E2eCodec.seal(ctx: ctx, senderDev: "d1", senderKeys: me, recipients: [("d1", me.publicKeys), ("d2", friend.publicKeys)], plaintext: secret)
+            let doc = ChatStore.plainToFs(try JSONSerialization.jsonObject(with: JSONEncoder().encode(env)))
+            let fields = (doc["mapValue"] as? [String: Any])?["fields"] as? [String: [String: Any]]
+            check(fields?["v"]?["integerValue"] as? String == "1", "the envelope's version is a number, or the server refuses it")
+            let back = try JSONDecoder().decode(E2eCodec.Envelope.self, from: JSONSerialization.data(withJSONObject: ChatStore.fsToPlain(doc)))
+            let opened = try E2eCodec.open(ctx: ctx, myDev: "d2", myKeys: friend, senderEd25519Pub: me.publicKeys.ed25519, envelope: back)
+            let map = try JSONSerialization.jsonObject(with: opened) as? [String: Any]
+            let got = (map?["playlist"] as? [String: Any]).flatMap(SharedPlaylist.init(from:))
+            check(got?.name == "Mix" && got?.tracks.map(\.id) == whole.tracks.map(\.id), "an encrypted playlist arrives whole")
+        } catch {
+            check(false, "encrypted playlist: \(error)")
+        }
+        // In clear, for a friend without keys: true and 1 stay apart.
+        let fs = ChatStore.plainToFs(ChatWire.track(DemoFriends.songs[0]))
+        let clear = (fs["mapValue"] as? [String: Any])?["fields"] as? [String: [String: Any]]
+        check(clear?["isVideo"]?["booleanValue"] as? Bool == false && clear?["durationMs"]?["integerValue"] as? String == "337000", "typed fields")
+
+        // users/{uid}/shared/card and /friends, and the profile.
+        let card = ProfileCard(from: ["top": map["tracks"] ?? [], "friends": Int64(4), "shared": 48, "hours": 37.0])
+        check(card.top.count == 2 && card.friends == 4 && card.shared == 48 && card.hours == 37, "a friend's card")
+        check(ProfileCard(from: [:]) == ProfileCard(top: [], friends: 0, shared: 0, hours: 0), "an empty card")
+        let friends = FriendEntry.list(from: ["list": [["uid": "u", "name": "N"], ["name": "no uid"]]])
+        check(friends == [FriendEntry(uid: "u", name: "N", username: "")] && FriendEntry.list(from: [:]) == nil, "a friends list")
+        let profile = FriendProfile(uid: "u", from: [
+            "name": "N", "photo": "https://evil.example/p", "photoCustom": "data:image/png;base64,x",
+            "artists": [["id": "UCIaFw5VBEK8qaW6nRpx_qnw", "name": "Uno", "image": "http://x"], ["name": "no id"]],
+        ])
+        check(profile.photoUrl == nil && profile.artists.count == 1 && profile.artists[0].image == nil && profile.artists[0].hasPage, "a friend's profile")
+        check(!TaggedArtist(id: "demo", name: "", image: nil).hasPage, "an artist without a page")
+
+        let heard = NowListening(track: song("a"), playing: true, atMs: 0)
+        check(heard.isLive(14 * 60_000) && !heard.isLive(16 * 60_000) && heard.isFresh(16 * 60_000) && !heard.isFresh(13 * 3_600_000), "listening now, or before")
     }
 }

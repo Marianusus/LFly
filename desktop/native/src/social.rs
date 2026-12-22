@@ -384,6 +384,15 @@ impl SocialModel {
         .detach();
     }
 
+    /// Says why a request failed; an account that is gone signs out instead.
+    fn refused(&mut self, error: String, cx: &mut Context<Self>) {
+        if error == ACCOUNT_GONE {
+            self.left_if_gone(&error, cx);
+        } else {
+            Toasts::say(error, cx);
+        }
+    }
+
     /// Deletes the account: Google's sign-in first (nothing has changed until it is done), then
     /// the backup on Drive when [with_drive], then the account. Again after an error, it goes on
     /// from where it stopped.
@@ -557,13 +566,12 @@ impl SocialModel {
                 }
                 // Deleted from another device: its sign-in may still work here for an hour.
                 let c = client.clone();
+                let mut gone = false;
                 if let Ok(Err(e)) = runtime().spawn(async move { c.check_profile().await }).await {
+                    gone = e == ACCOUNT_GONE;
                     let _ = this.update(cx, |this, cx| this.left_if_gone(&e, cx));
-                    if e == ACCOUNT_GONE {
-                        break;
-                    }
                 }
-                if share_presence {
+                if share_presence && !gone {
                     let playing = core.player.state().playing;
                     let state = if playing { "music" } else { "app" };
                     let c = client.clone();
@@ -672,8 +680,8 @@ impl SocialModel {
                         this.refresh_now(cx);
                     }
                     Ok(Err(e)) => {
-                        this.error = Some(e.clone());
-                        Toasts::say(e, cx);
+                        this.error = (e != ACCOUNT_GONE).then(|| e.clone());
+                        this.refused(e, cx);
                     }
                     Err(e) => {
                         let msg = e.to_string();
@@ -772,7 +780,7 @@ impl SocialModel {
                 this.busy_send = false;
                 match res {
                     Ok(Ok(_)) => this.refresh_now(cx),
-                    Ok(Err(e)) => Toasts::say(e, cx),
+                    Ok(Err(e)) => this.refused(e, cx),
                     Err(e) => Toasts::say(e.to_string(), cx),
                 }
                 cx.notify();
@@ -905,7 +913,7 @@ impl SocialModel {
                         this.my_profile = Some(updated);
                         Toasts::say(tr("Profilo aggiornato"), cx);
                     }
-                    Ok(Err(e)) => Toasts::say(e, cx),
+                    Ok(Err(e)) => this.refused(e, cx),
                     Err(e) => Toasts::say(e.to_string(), cx),
                 }
                 cx.notify();
@@ -983,7 +991,7 @@ impl SocialModel {
                     Toasts::say(tr("Nota pubblicata"), cx);
                     this.refresh_now(cx);
                 }
-                Ok(Err(e)) => Toasts::say(e, cx),
+                Ok(Err(e)) => this.refused(e, cx),
                 Err(e) => Toasts::say(e.to_string(), cx),
             });
         })
@@ -1027,7 +1035,7 @@ impl SocialModel {
                     Toasts::say(tr("Momento pubblicato"), cx);
                     this.load_profile_bundle(uid, cx);
                 }
-                Ok(Err(e)) => Toasts::say(e, cx),
+                Ok(Err(e)) => this.refused(e, cx),
                 Err(e) => Toasts::say(e.to_string(), cx),
             });
         })
