@@ -868,36 +868,41 @@ private struct MergePlaylistsSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section(L10n.t("Seleziona almeno due playlist")) {
-                    ForEach(library.playlists) { p in
-                        let on = selected.contains(p.id)
-                        Button {
-                            if on {
-                                selected.remove(p.id)
-                                if targetId == p.id { targetId = selected.first }
-                            } else {
-                                selected.insert(p.id)
-                                if targetId == nil { targetId = p.id }
-                            }
-                        } label: {
-                            HStack {
-                                Artwork(url: p.coverUrl, radius: 6).frame(width: 40, height: 40)
-                                VStack(alignment: .leading) {
-                                    Text(p.name).font(.headline)
-                                    Text(L10n.tf("%d brani", p.songs.count)).font(.caption).foregroundStyle(.secondary)
+                Group {
+                    Section(L10n.t("Seleziona almeno due playlist")) {
+                        ForEach(library.playlists) { p in
+                            let on = selected.contains(p.id)
+                            Button {
+                                if on {
+                                    selected.remove(p.id)
+                                    if targetId == p.id { targetId = selected.first }
+                                } else {
+                                    selected.insert(p.id)
+                                    if targetId == nil { targetId = p.id }
                                 }
-                                Spacer()
-                                Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(on ? theme.accent : .secondary)
-                                    .lflySymbolReplace()
-                                    .lflyBounce(on)
+                            } label: {
+                                HStack {
+                                    Artwork(url: p.coverUrl, radius: 6).frame(width: 40, height: 40)
+                                    VStack(alignment: .leading) {
+                                        Text(p.name).font(.headline)
+                                        Text(L10n.tf("%d brani", p.songs.count)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(on ? theme.accent : .secondary)
+                                        .lflySymbolReplace()
+                                        .lflyBounce(on)
+                                }
                             }
+                            .buttonStyle(.plain)
+                            .sensoryFeedback(.selection, trigger: on)
                         }
-                        .buttonStyle(.plain)
-                        .sensoryFeedback(.selection, trigger: on)
                     }
                 }
+                .listRowBackground(theme.glassTint)
             }
+            .phonePage()
+            .tint(theme.accent)
             .navigationTitle(L10n.t("Unisci playlist"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

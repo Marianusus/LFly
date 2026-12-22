@@ -345,7 +345,8 @@ fun SendPlaylistToChatSheet(playlist: Playlist, onDismiss: () -> Unit) {
     val demo by org.sonora.android.chat.DemoChat.active.collectAsState()
     val signed = remember(user?.uid) { ChatHub.backend(context, user) }
     val backend = demo ?: signed
-    val live by backend.threads.collectAsState()
+    val all by backend.threads.collectAsState()
+    val live = all.filterNot { it.friend.deleted }
     // The order when the sheet opened: sending moves a conversation to the top of the inbox,
     // the list under the finger must not jump.
     var order by remember { mutableStateOf<List<String>?>(null) }

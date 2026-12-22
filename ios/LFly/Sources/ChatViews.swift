@@ -20,40 +20,47 @@ struct ChatInboxView: View {
     @State private var profileOpen = false
     @State private var myNoteComposerOpen = false
     @State private var viewingNote: ChatNote?
-    @Namespace private var chipsNS
+    @State private var infoThread: ChatThread?
 
     init(conversationOpen: Binding<Bool> = .constant(false)) {
         _conversationOpen = conversationOpen
     }
 
+    private var searchText: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     private var visibleThreads: [ChatThread] {
-        let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let q = searchText
         return chat.threads.filter { t in
             let matchesFilter: Bool = switch filter {
             case .all: true
             case .unread: t.unreadCount > 0
             case .online: t.peer.isOnline
             }
-            guard matchesFilter else { return false }
+            guard matchesFilter || !q.isEmpty else { return false }
             if q.isEmpty { return true }
             return t.peer.name.localizedCaseInsensitiveContains(q)
                 || t.peer.username.localizedCaseInsensitiveContains(q)
                 || t.lastText.localizedCaseInsensitiveContains(q)
+                || t.messages.contains {
+                    $0.text.localizedCaseInsensitiveContains(q) || ($0.track?.title.localizedCaseInsensitiveContains(q) ?? false)
+                }
         }
     }
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 headerRow
-
-                if !chat.isSignedIn && !chat.isDemoMode {
+                searchBar
+                if chat.isSignedIn || chat.isDemoMode {
+                    if searchText.isEmpty { notesRail }
+                } else {
                     setupBanner
                 }
-
-                searchBar
-                filterChips
-                notesRail
+                Text(L10n.t("Messaggi")).font(.system(size: 16, weight: .bold)).foregroundStyle(theme.ink)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.leading, 20).padding(.top, 14).padding(.bottom, 6)
+                if !chat.threads.isEmpty, searchText.isEmpty { filterChips }
                 threadsSection
             }
             .padding(.bottom, 24)
@@ -68,6 +75,7 @@ struct ChatInboxView: View {
         .sheet(isPresented: $addFriendOpen) { AddFriendSheet() }
         .sheet(isPresented: $profileOpen) { NavigationStack { ChatProfileView() } }
         .sheet(isPresented: $myNoteComposerOpen) { NoteComposerSheet() }
+        .sheet(item: $infoThread) { ChatInfoSheet(thread: $0) }
         .sheet(item: $viewingNote) { note in
             NoteViewerSheet(note: note) { threadId in
                 viewingNote = nil
@@ -80,44 +88,37 @@ struct ChatInboxView: View {
     }
 
     private var headerRow: some View {
-        HStack(spacing: 10) {
-            Text(L10n.t("Chat"))
-                .font(.system(size: 34, weight: .bold))
-                .tracking(-0.7)
+        let signedIn = chat.isSignedIn || chat.isDemoMode
+        return HStack(spacing: 0) {
+            Text(signedIn && !chat.myProfile.username.isEmpty ? chat.myProfile.username : L10n.t("Chat"))
+                .font(.system(size: 28, weight: .bold))
+                .tracking(-0.3)
                 .foregroundStyle(theme.ink)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
             Spacer()
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    Button { addFriendOpen = true } label: {
-                        Image(systemName: "person.badge.plus")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(theme.ink)
-                            .frame(width: 38, height: 38)
-                            .phoneGlassCircle(interactive: true)
-                    }
-                    .accessibilityLabel(L10n.t("Aggiungi amico"))
-
-                    Button { profileOpen = true } label: {
-                        ZStack {
-                            if let avatar = chat.myProfile.avatarUrl {
-                                Artwork(url: avatar, radius: 19)
-                            } else {
-                                Image(systemName: "person.crop.circle.fill")
-                                    .font(.system(size: 18))
-                                    .foregroundStyle(theme.accent)
-                            }
-                        }
-                        .frame(width: 38, height: 38)
-                        .clipShape(.circle)
-                        .phoneGlassCircle(interactive: true)
-                    }
-                    .accessibilityLabel(L10n.t("Profilo"))
-                }
+            Button { addFriendOpen = true } label: {
+                Image(systemName: "person.fill.badge.plus")
+                    .font(.system(size: 20))
+                    .foregroundStyle(theme.ink)
+                    .frame(width: 48, height: 48)
+                    .contentShape(.circle)
             }
-            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.t("Aggiungi amico"))
+            if signedIn {
+                Button { profileOpen = true } label: {
+                    ChatAvatar(name: chat.myProfile.name, url: chat.myProfile.avatarUrl, seed: chat.myProfile.id, size: 30)
+                        .frame(width: 48, height: 48)
+                        .contentShape(.circle)
+                }
+                .accessibilityLabel(L10n.t("Profilo"))
+            }
         }
-        .padding(.horizontal, Phone.gutter)
-        .padding(.top, 12)
+        .buttonStyle(PressScale(scale: Motion.glyphPressScale))
+        .padding(.leading, 20)
+        .padding(.trailing, 8)
+        .padding(.top, 10)
+        .padding(.bottom, 4)
     }
 
     private var setupBanner: some View {
@@ -146,166 +147,143 @@ struct ChatInboxView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .phoneGlass(radius: 20)
-        .padding(.horizontal, Phone.gutter)
+        .background(Color.chatPink.opacity(0.16), in: .rect(cornerRadius: 20))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     private var searchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(theme.secondaryInk)
-            TextField("", text: $search, prompt: Text(L10n.t("Cerca")).foregroundStyle(theme.tertiaryInk))
+            TextField("", text: $search, prompt: Text(L10n.t("Cerca")).foregroundStyle(theme.secondaryInk))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(theme.ink)
+                .tint(.chatPink)
                 .autocorrectionDisabled()
             if !search.isEmpty {
                 Button { search = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(theme.secondaryInk)
+                    Image(systemName: "xmark").font(.system(size: 14, weight: .medium)).foregroundStyle(theme.secondaryInk)
                 }
+                .accessibilityLabel(L10n.t("Cancella ricerca"))
             }
         }
-        .padding(.horizontal, 14)
-        .frame(height: 44)
-        .phoneGlassCapsule(interactive: false)
-        .padding(.horizontal, Phone.gutter)
+        .padding(.horizontal, 12)
+        .frame(height: 42)
+        .background(theme.ink.opacity(0.08), in: .rect(cornerRadius: 16))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
     }
 
     private var filterChips: some View {
-        HStack(spacing: 8) {
+        let unread = chat.threads.filter { $0.unreadCount > 0 }.count, online = chat.threads.filter(\.peer.isOnline).count
+        return HStack(spacing: 8) {
             filterChip(.all, title: L10n.t("Tutte"))
-            filterChip(.unread, title: L10n.t("Non lette"))
-            filterChip(.online, title: L10n.t("Online"))
+            filterChip(.unread, title: L10n.t("Non lette") + (unread > 0 ? " (\(unread))" : ""))
+            filterChip(.online, title: L10n.t("Online") + (online > 0 ? " (\(online))" : ""), dot: online > 0)
         }
-        .padding(.horizontal, Phone.gutter)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 
-    private func filterChip(_ f: ChatFilter, title: String) -> some View {
+    private func filterChip(_ f: ChatFilter, title: String, dot: Bool = false) -> some View {
         let on = filter == f
         return Button { withAnimation(theme.fade(Motion.snappy)) { filter = f } } label: {
-            Text(title)
-                .font(.system(size: 13.5, weight: on ? .semibold : .medium))
-                .foregroundStyle(on ? theme.onAccent : theme.ink)
-                .padding(.horizontal, 14)
-                .frame(height: 34)
-                .background { SlidingChipBackground(on: on, id: "chatFilter", namespace: chipsNS, place: title) }
+            HStack(spacing: 6) {
+                if dot { Circle().fill(Color.onlineGreen).frame(width: 7, height: 7) }
+                Text(title)
+                    .font(.system(size: 12, weight: on ? .bold : .medium))
+                    .foregroundStyle(on ? Color.chatPink : theme.ink)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 31)
+            .background(on ? Color.chatPink.opacity(0.22) : theme.ink.opacity(0.08), in: .capsule)
+            .overlay(Capsule().strokeBorder(Color.chatPink.opacity(on ? 0.7 : 0), lineWidth: 1))
         }
         .buttonStyle(PressScale())
+        .accessibilityAddTraits(on ? .isSelected : [])
         .sensoryFeedback(.selection, trigger: on) { _, now in now }
     }
 
     // MARK: 24h Notes Rail
 
     private var notesRail: some View {
-        ScrollView(.horizontal) {
-            LazyHStack(alignment: .top, spacing: 14) {
+        let mine = chat.notes.first { $0.userId == chat.myProfile.id }
+        // What plays now stands for a note, for those who share it.
+        let playing = chat.privacyShareNow ? player.current : nil
+        return ScrollView(.horizontal) {
+            HStack(alignment: .top, spacing: 10) {
                 Button { myNoteComposerOpen = true } label: {
-                    VStack(spacing: 6) {
-                        ZStack(alignment: .top) {
-                            ChatAvatar(name: chat.myProfile.name, url: chat.myProfile.avatarUrl, size: 64)
-                                .padding(.top, 18)
-                                .overlay(alignment: .bottomTrailing) {
-                                    Image(systemName: "plus.circle.fill")
-                                        .font(.system(size: 20))
-                                        .foregroundStyle(theme.accent)
-                                        .background(Circle().fill(theme.isLight ? .white : .black))
+                    NoteItem(text: mine.map(noteText) ?? playing?.title ?? L10n.t("Lascia una nota"),
+                             cover: mine?.coverUrl ?? (mine == nil ? playing?.coverUrl : nil),
+                             faint: mine == nil && playing == nil, label: L10n.t("La tua nota")) {
+                        ChatAvatar(name: chat.myProfile.name, url: chat.myProfile.avatarUrl, seed: chat.myProfile.id, size: 66, ring: mine != nil)
+                            .overlay(alignment: .bottomTrailing) {
+                                if mine == nil {
+                                    Image(systemName: "plus").font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+                                        .frame(width: 18, height: 18)
+                                        .background(Color.chatPink, in: .circle)
+                                        .padding(2)
+                                        .background(theme.gradient.last ?? .black, in: .circle)
                                 }
-
-                            let mine = chat.notes.first { $0.userId == chat.myProfile.id }
-                            let bubbleText = mine.map { "\($0.mood) \($0.text.isEmpty ? ($0.songTitle ?? "") : $0.text)" }
-                                ?? player.current?.title
-                                ?? L10n.t("La tua nota")
-
-                            Text(bubbleText)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(theme.ink)
-                                .lineLimit(2)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .frame(maxWidth: 92)
-                                .phoneGlass(radius: 12)
-                        }
-                        Text(L10n.t("La tua nota"))
-                            .font(.system(size: 12))
-                            .foregroundStyle(theme.secondaryInk)
-                            .lineLimit(1)
+                            }
                     }
-                    .frame(width: 84)
                 }
                 .buttonStyle(PressScale())
 
                 ForEach(chat.notes.filter { $0.userId != chat.myProfile.id }) { note in
+                    let peer = chat.threads.first { $0.peer.id == note.userId }?.peer
                     Button { viewingNote = note } label: {
-                        VStack(spacing: 6) {
-                            ZStack(alignment: .top) {
-                                ChatAvatar(name: note.userName, url: note.avatarUrl, size: 64, ringColor: theme.accent)
-                                    .padding(.top, 18)
-                                Text("\(note.mood) \(note.text.isEmpty ? (note.songTitle ?? "") : note.text)")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(theme.ink)
-                                    .lineLimit(2)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 5)
-                                    .frame(maxWidth: 92)
-                                    .phoneGlass(radius: 12)
-                            }
-                            Text(note.userName)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(theme.ink)
-                                .lineLimit(1)
+                        NoteItem(text: noteText(note), cover: note.coverUrl, label: note.userName, sub: chatAgo(note.createdAtMs)) {
+                            ChatAvatar(name: note.userName, url: note.avatarUrl, seed: note.userId, size: 66, ring: true)
+                                .overlay(alignment: .bottomTrailing) { PresenceBadge(peer: peer, size: 18) }
                         }
-                        .frame(width: 84)
                     }
                     .buttonStyle(PressScale())
                     .transition(theme.transition(.lflyPop))
                 }
             }
             .animation(theme.fade(Motion.smooth), value: chat.notes.map(\.id))
-            .padding(.horizontal, Phone.gutter)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 14)
         }
         .scrollIndicators(.hidden)
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+    }
+
+    private func noteText(_ n: ChatNote) -> String {
+        "\(n.mood) \(n.text.isEmpty ? (n.songTitle ?? "") : n.text)".trimmingCharacters(in: .whitespaces)
     }
 
     // MARK: Threads List
 
     @ViewBuilder
     private var threadsSection: some View {
-        if visibleThreads.isEmpty {
-            VStack(spacing: 8) {
-                Image(systemName: "bubble.left.and.bubble.right")
-                    .font(.system(size: 32))
-                    .foregroundStyle(theme.accent)
-                    .lflyBounce(filter)
-                Text(L10n.t("Nessuna conversazione"))
-                    .font(.headline)
-                    .foregroundStyle(theme.ink)
+        if chat.threads.isEmpty {
+            VStack(spacing: 0) {
+                Text(L10n.t("Nessuna conversazione")).font(.system(size: 18, weight: .bold)).foregroundStyle(theme.ink)
                 Text(L10n.t("Aggiungi un amico con il suo codice LFly e mandagli brani e messaggi."))
-                    .font(.subheadline)
-                    .foregroundStyle(theme.secondaryInk)
-                    .multilineTextAlignment(.center)
+                    .font(.system(size: 13)).foregroundStyle(theme.secondaryInk).padding(.top, 6)
                 Button { addFriendOpen = true } label: {
-                    Label(L10n.t("Aggiungi amico"), systemImage: "person.badge.plus")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(theme.onAccent)
-                        .padding(.horizontal, 16)
-                        .frame(height: 38)
-                        .background(theme.accent, in: .capsule)
+                    Text(L10n.t("Aggiungi amico")).font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.chatPink)
+                        .frame(height: 44).padding(.horizontal, 16).contentShape(.rect)
                 }
                 .buttonStyle(PressScale())
-                .padding(.top, 4)
+                .padding(.top, 10)
             }
+            .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
-            .padding(20)
-            .phoneGlass(radius: 22)
-            .padding(.horizontal, Phone.gutter)
-            .padding(.top, 12)
+            .padding(.horizontal, 32)
+            .padding(.vertical, 36)
             .transition(theme.transition(.lflyAppear))
+        } else if visibleThreads.isEmpty {
+            Text(L10n.t(searchText.isEmpty ? "Nessuna chat in questo filtro" : "Nessun messaggio trovato"))
+                .font(.system(size: 13)).foregroundStyle(theme.secondaryInk)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 32).padding(.vertical, 28)
+                .transition(theme.transition(.lflyAppear))
         } else {
             LazyVStack(spacing: 0) {
-                ForEach(Array(visibleThreads.enumerated()), id: \.element.id) { idx, thread in
-                    threadRow(thread)
-                    if idx < visibleThreads.count - 1 {
-                        Divider().overlay(theme.glassBorder).padding(.leading, Phone.gutter + 54 + 12)
-                    }
-                }
+                ForEach(visibleThreads) { threadRow($0) }
             }
             // A new message bumps its thread to the top: rows slide instead of jumping.
             .animation(theme.fade(Motion.smooth), value: visibleThreads.map(\.id))
@@ -313,81 +291,134 @@ struct ChatInboxView: View {
         }
     }
 
-    @ViewBuilder
     private func threadRow(_ thread: ChatThread) -> some View {
-        Button { selectedThreadId = thread.id } label: {
+        let unread = thread.unreadCount > 0
+        return Button { selectedThreadId = thread.id } label: {
             HStack(spacing: 12) {
-                ZStack(alignment: .bottomTrailing) {
-                    ChatAvatar(name: thread.peer.name, url: thread.peer.avatarUrl, size: 54)
-                    if thread.peer.isOnline {
-                        Circle()
-                            .fill(Color(red: 0x2E / 255, green: 0xD5 / 255, blue: 0x73 / 255))
-                            .frame(width: 14, height: 14)
-                            .overlay(Circle().strokeBorder(theme.isLight ? .white : .black, lineWidth: 2))
-                            .transition(theme.transition(.lflyPop))
+                ChatAvatar(name: thread.peer.name, url: thread.peer.avatarUrl, seed: thread.peer.id, size: 58,
+                           ring: !(thread.peer.currentSongTitle ?? "").isEmpty)
+                    .overlay(alignment: .bottomTrailing) { PresenceBadge(peer: thread.peer, size: 18) }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(thread.peer.name).font(.system(size: 15, weight: unread ? .bold : .medium)).foregroundStyle(theme.ink)
+                        if thread.muted {
+                            Image(systemName: "bell.slash.fill").font(.system(size: 11)).foregroundStyle(theme.tertiaryInk)
+                                .accessibilityLabel(L10n.t("Silenziata"))
+                        }
                     }
+                    Text(preview(thread)).font(.system(size: 14, weight: unread ? .semibold : .regular))
+                        .foregroundStyle(unread ? theme.ink : theme.secondaryInk)
                 }
-                .animation(theme.fade(Motion.snappy), value: thread.peer.isOnline)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(thread.peer.name)
-                            .font(.system(size: 16, weight: thread.unreadCount > 0 ? .bold : .semibold))
-                            .foregroundStyle(theme.ink)
-                            .lineLimit(1)
-                        if thread.e2eEnabled {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(theme.accent)
-                        }
-                        Spacer()
-                        Text(relativeTime(ms: thread.lastAtMs))
-                            .font(.system(size: 12))
-                            .foregroundStyle(theme.tertiaryInk)
-                    }
-
-                    HStack(spacing: 6) {
-                        if let songTitle = thread.peer.currentSongTitle, !songTitle.isEmpty {
-                            Label(L10n.tf("Sta ascoltando %@", songTitle), systemImage: "waveform")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(theme.accent)
-                                .lineLimit(1)
-                        } else {
-                            let msgWeight: Font.Weight = thread.unreadCount > 0 ? .semibold : .regular
-                            let msgColor = thread.unreadCount > 0 ? theme.ink : theme.secondaryInk
-                            Text(thread.lastText)
-                                .font(.system(size: 13.5, weight: msgWeight))
-                                .foregroundStyle(msgColor)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        if thread.unreadCount > 0 {
-                            Text("\(thread.unreadCount)")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(theme.onAccent)
-                                .lflyNumeric(thread.unreadCount)
-                                .padding(.horizontal, 7)
-                                .frame(minWidth: 22, minHeight: 22)
-                                .background(theme.accent, in: .capsule)
-                                .transition(theme.transition(.lflyPop))
-                        }
-                    }
-                    .animation(theme.fade(Motion.snappy), value: thread.unreadCount > 0)
+                .lineLimit(1)
+                Spacer(minLength: 0)
+                if unread {
+                    Text(thread.unreadCount > 9 ? "9+" : "\(thread.unreadCount)")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lflyNumeric(thread.unreadCount)
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 22, minHeight: 22)
+                        .background(thread.muted ? theme.tertiaryInk : .chatPink, in: .capsule)
+                        .transition(theme.transition(.lflyPop))
                 }
             }
-            .padding(.horizontal, Phone.gutter)
-            .padding(.vertical, 10)
+            .animation(theme.fade(Motion.snappy), value: unread)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
             .contentShape(.rect)
         }
         .buttonStyle(PressScale(scale: Motion.rowPressScale, highlight: theme.pressHighlight))
+        .contextMenu {
+            Button { infoThread = thread } label: { Label(L10n.t("Info chat"), systemImage: "info.circle") }
+            Button { chat.toggleMute(threadId: thread.id) } label: {
+                Label(L10n.t(thread.muted ? "Attiva notifiche" : "Silenzia"), systemImage: thread.muted ? "bell.fill" : "bell.slash.fill")
+            }
+        }
     }
 
-    private func relativeTime(ms: Int64) -> String {
-        let diff = max(0, Int64(Date().timeIntervalSince1970 * 1000) - ms) / 1000
-        if diff < 60 { return "ora" }
-        if diff < 3600 { return "\(diff / 60)m" }
-        if diff < 86400 { return "\(diff / 3600)h" }
-        return "\(diff / 86400)g"
+    /// "Tu: ci vediamo dopo · 4 h", or an invitation to say hello.
+    private func preview(_ thread: ChatThread) -> String {
+        guard let last = thread.messages.last else {
+            return thread.lastText.isEmpty ? L10n.t("Saluta!") : "\(thread.lastText) · \(chatAgo(thread.lastAtMs))"
+        }
+        let body = if !last.text.isEmpty { last.text }
+            else if last.imageDataUri != nil { L10n.t("📷 Foto") }
+            else if let name = last.playlistTitle, !name.isEmpty { "🎵 \(name)" }
+            else { last.track.map { "♪ \($0.title)" } ?? thread.lastText }
+        let mine = last.fromUid == chat.myProfile.id || last.fromUid == "me"
+        return "\(mine ? L10n.tf("Tu: %@", body) : body) · \(chatAgo(last.sentAtMs))"
+    }
+}
+
+/// "ora", "5 min", "4 h", "2 g", "3 sett".
+private func chatAgo(_ ms: Int64) -> String {
+    let s = Int(max(0, Int64(Date().timeIntervalSince1970 * 1000) - ms) / 1000)
+    if s < 60 { return L10n.t("ora") }
+    if s < 3600 { return L10n.tf("%d min", s / 60) }
+    if s < 86400 { return L10n.tf("%d h", s / 3600) }
+    if s < 7 * 86400 { return L10n.tf("%d g", s / 86400) }
+    return L10n.tf("%d sett", s / (7 * 86400))
+}
+
+/// The green dot of a friend who is online, with a note while they listen.
+private struct PresenceBadge: View {
+    @Environment(PhoneTheme.self) private var theme
+    let peer: ChatUser?
+    let size: CGFloat
+
+    var body: some View {
+        let music = !(peer?.currentSongTitle ?? "").isEmpty
+        ZStack {
+            if let peer, peer.isOnline || music {
+                Circle().fill(Color.onlineGreen)
+                    .overlay {
+                        if music, !peer.isOnline {
+                            Image(systemName: "music.note").font(.system(size: size * 0.5, weight: .bold)).foregroundStyle(.white)
+                        }
+                    }
+                    .padding(size / 7)
+                    .background(theme.gradient.last ?? .black, in: .circle)
+                    .frame(width: size, height: size)
+                    .transition(theme.transition(.lflyPop))
+            }
+        }
+        .animation(theme.fade(Motion.snappy), value: peer?.isOnline)
+    }
+}
+
+/// A note above its author: the bubble with its two dots, the photo, the name.
+private struct NoteItem<Avatar: View>: View {
+    @Environment(PhoneTheme.self) private var theme
+    let text: String
+    var cover: String?
+    var faint = false
+    let label: String
+    var sub: String?
+    @ViewBuilder let avatar: Avatar
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    if let cover, !cover.isEmpty { Artwork(url: cover, radius: 4).frame(width: 16, height: 16) }
+                    Text(text).font(.system(size: 11, weight: faint ? .regular : .medium)).lineLimit(2).multilineTextAlignment(.center)
+                        .foregroundStyle(faint ? theme.secondaryInk : theme.ink)
+                }
+                .padding(.horizontal, 7).padding(.vertical, 5)
+                .frame(minWidth: 56)
+                .background(theme.ink.opacity(faint ? 0.06 : 0.13), in: .rect(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(theme.ink.opacity(faint ? 0.08 : 0.16), lineWidth: 1))
+                Circle().fill(theme.ink.opacity(faint ? 0.08 : 0.18)).frame(width: 7, height: 7).offset(x: -10, y: -1)
+                Circle().fill(theme.ink.opacity(faint ? 0.06 : 0.14)).frame(width: 4, height: 4).offset(x: -6)
+            }
+            .frame(height: 50, alignment: .bottom)
+            avatar.padding(.top, 2).padding(.bottom, 5)
+            Text(label).font(.system(size: 11, weight: .medium)).foregroundStyle(theme.secondaryInk).lineLimit(1)
+            if let sub { Text(sub).font(.system(size: 10)).foregroundStyle(theme.tertiaryInk).lineLimit(1) }
+        }
+        .frame(width: 88)
+        .padding(.vertical, 2)
     }
 }
 
@@ -409,6 +440,8 @@ struct ChatConversationView: View {
     /// Per-message double-tap count, for the heart burst.
     @State private var heartBursts: [String: Int] = [:]
     @State private var sentCount = 0
+    /// A tap on a message shows its time.
+    @State private var timeShown: String?
 
     private var thread: ChatThread? {
         chat.threads.first { $0.id == threadId }
@@ -425,10 +458,20 @@ struct ChatConversationView: View {
                 let fewNew = thread.messages.count > shownCount && thread.messages.count - shownCount <= 3
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(spacing: 10) {
-                            ForEach(thread.messages) { msg in
-                                let mine = msg.fromUid == chat.myProfile.id || msg.fromUid == "me"
-                                messageBubble(msg, thread: thread)
+                        LazyVStack(spacing: 0) {
+                            if thread.messages.isEmpty { intro(thread.peer) }
+                            ForEach(Array(thread.messages.enumerated()), id: \.element.id) { i, msg in
+                                let mine = isMine(msg)
+                                // Messages of the same side, close in time, make one group.
+                                let before = i > 0 ? thread.messages[i - 1] : nil
+                                let after = i + 1 < thread.messages.count ? thread.messages[i + 1] : nil
+                                let first = before.map { isMine($0) != mine || msg.sentAtMs - $0.sentAtMs > Self.groupMs } ?? true
+                                let last = after.map { isMine($0) != mine || $0.sentAtMs - msg.sentAtMs > Self.groupMs } ?? true
+                                if before.map({ msg.sentAtMs - $0.sentAtMs > Self.separatorMs }) ?? true {
+                                    Text(separator(msg.sentAtMs)).font(.system(size: 11)).foregroundStyle(theme.tertiaryInk)
+                                        .padding(.vertical, 10)
+                                }
+                                messageRow(msg, thread: thread, first: first, last: last)
                                     .id(msg.id)
                                     .transition(theme.transition(.asymmetric(
                                         insertion: .scale(scale: Motion.bubbleEnterScale, anchor: mine ? .bottomTrailing : .bottomLeading).combined(with: .opacity),
@@ -437,11 +480,14 @@ struct ChatConversationView: View {
                             }
                         }
                         .animation(fewNew ? theme.fade(Motion.bouncy) : nil, value: thread.messages.count)
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 12)
                     }
+                    .defaultScrollAnchor(.bottom)
+                    .defaultScrollAnchor(.top, for: .alignment)
                     .scrollDismissesKeyboard(.interactively)
-                    .onChange(of: thread.messages.count, initial: true) { _, count in
+                    .onAppear { shownCount = thread.messages.count }
+                    .onChange(of: thread.messages.count) { _, count in
                         shownCount = count
                         if let last = thread.messages.last {
                             withAnimation(theme.motionReduced ? nil : .easeOut(duration: 0.2)) {
@@ -465,22 +511,15 @@ struct ChatConversationView: View {
                 if let peer = thread?.peer {
                     Button { infoOpen = true } label: {
                         HStack(spacing: 8) {
-                            ChatAvatar(name: peer.name, url: peer.avatarUrl, size: 30)
+                            ChatAvatar(name: peer.name, url: peer.avatarUrl, seed: peer.id, size: 34, ring: !(peer.currentSongTitle ?? "").isEmpty)
+                                .overlay(alignment: .bottomTrailing) { PresenceBadge(peer: peer, size: 13) }
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(peer.name)
-                                    .font(.system(size: 15, weight: .semibold))
+                                    .font(.system(size: 16, weight: .bold))
                                     .foregroundStyle(theme.ink)
-                                if let song = peer.currentSongTitle, !song.isEmpty {
-                                    Text(L10n.tf("Sta ascoltando %@", song))
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(theme.accent)
-                                        .lineLimit(1)
-                                } else {
-                                    Text(peer.isOnline ? L10n.t("Online") : "@\(peer.username)")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(theme.secondaryInk)
-                                }
+                                Text(status(peer)).font(.system(size: 12)).foregroundStyle(theme.secondaryInk)
                             }
+                            .lineLimit(1)
                         }
                     }
                     .buttonStyle(.plain)
@@ -495,11 +534,11 @@ struct ChatConversationView: View {
                         jamSheetOpen = true
                     }
                 } label: {
-                    Image(systemName: chat.activeJam?.threadId == threadId ? "person.2.wave.2.fill" : "headphones")
-                        .foregroundStyle(chat.activeJam?.threadId == threadId ? theme.accent : theme.ink)
+                    Image(systemName: "headphones")
+                        .foregroundStyle(chat.activeJam?.threadId == threadId ? Color.chatPink : theme.ink)
                 }
                 Button { infoOpen = true } label: {
-                    Image(systemName: "info.circle")
+                    Image(systemName: "info.circle").foregroundStyle(theme.ink)
                 }
             }
         }
@@ -515,165 +554,248 @@ struct ChatConversationView: View {
     private func jamBanner(_ jam: ChatJamState) -> some View {
         Button { jamSheetOpen = true } label: {
             HStack(spacing: 10) {
-                Image(systemName: "person.2.wave.2.fill")
-                    .foregroundStyle(theme.onAccent)
+                Image(systemName: "headphones").font(.system(size: 17)).foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(.white.opacity(0.16), in: .rect(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 4) {
-                        Circle().fill(theme.onAccent).frame(width: 5, height: 5)
-                            .lflyLivePulse()
-                        Text(L10n.t("JAM LIVE"))
-                            .font(.system(size: 10, weight: .black))
-                            .tracking(0.8)
-                            .foregroundStyle(theme.onAccent.opacity(0.85))
+                    HStack(spacing: 6) {
+                        Circle().fill(Color.onlineGreen).frame(width: 7, height: 7).lflyLivePulse()
+                        Text(L10n.t("JAM LIVE")).font(.system(size: 11, weight: .bold)).foregroundStyle(.white.opacity(0.88))
                     }
-                    Text("\(jam.trackTitle) · \(jam.trackArtist)")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(theme.onAccent)
-                        .lineLimit(1)
+                    Text(jam.trackTitle.isEmpty ? L10n.t("In attesa di un brano…") : "\(jam.trackTitle) · \(jam.trackArtist)")
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
                 }
-                Spacer()
-                Text(L10n.t("Jam"))
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(theme.accent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(theme.onAccent, in: .capsule)
+                .lineLimit(1)
+                Spacer(minLength: 0)
+                Text(L10n.t("Apri")).font(.system(size: 12, weight: .bold)).foregroundStyle(Color(red: 0.08, green: 0.08, blue: 0.09))
+                    .padding(.horizontal, 14).padding(.vertical, 6)
+                    .background(.white, in: .capsule)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(theme.accent, in: .rect(cornerRadius: 16))
             .padding(.horizontal, 12)
-            .padding(.top, 6)
+            .padding(.vertical, 9)
+            .background(LinearGradient(colors: [Color(red: 0.62, green: 0.26, blue: 0.38), Color(red: 0.33, green: 0.14, blue: 0.2)],
+                                       startPoint: .leading, endPoint: .trailing), in: .rect(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.25), lineWidth: 1))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
         }
         .buttonStyle(PressScale())
     }
 
-    private func messageBubble(_ msg: ChatMessage, thread: ChatThread) -> some View {
-        let mine = msg.fromUid == chat.myProfile.id || msg.fromUid == "me"
-        let hearted = !msg.hearts.isEmpty
+    /// Messages of one side closer than this share a group; a longer silence shows the time.
+    private static let groupMs: Int64 = 5 * 60_000
+    private static let separatorMs: Int64 = 60 * 60_000
 
-        return HStack {
-            if mine { Spacer(minLength: 48) }
+    private func isMine(_ m: ChatMessage) -> Bool { m.fromUid == chat.myProfile.id || m.fromUid == "me" }
 
-            VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
-                if let reply = msg.replyToText, !reply.isEmpty {
-                    Text(reply)
-                        .font(.caption)
-                        .foregroundStyle(theme.secondaryInk)
-                        .lineLimit(2)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(theme.glassTint, in: .rect(cornerRadius: 10))
-                }
+    private func separator(_ ms: Int64) -> String {
+        let d = Date(timeIntervalSince1970: Double(ms) / 1000)
+        let time = Date.FormatStyle(locale: L10n.locale)
+        return Calendar.current.isDateInToday(d)
+            ? d.formatted(time.hour().minute())
+            : d.formatted(time.weekday(.abbreviated).day().month(.abbreviated).hour().minute())
+    }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    if let uri = msg.imageDataUri, let img = decodeDataUri(uri) {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(maxWidth: 220, maxHeight: 220)
-                            .clipShape(.rect(cornerRadius: 14))
+    private func status(_ peer: ChatUser) -> String {
+        if let song = peer.currentSongTitle, !song.isEmpty {
+            return peer.isOnline ? "\(L10n.t("Online")) · ♪ \(song)" : "♪ " + [song, peer.currentSongArtist ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        }
+        return peer.isOnline ? L10n.t("Online") : "@\(peer.username)"
+    }
+
+    /// Before the first message: who this is, big.
+    private func intro(_ peer: ChatUser) -> some View {
+        VStack(spacing: 0) {
+            ChatAvatar(name: peer.name, url: peer.avatarUrl, seed: peer.id, size: 96).padding(.bottom, 10)
+            Text(peer.name).font(.system(size: 20, weight: .bold)).foregroundStyle(theme.ink)
+            if !peer.username.isEmpty {
+                Text("@\(peer.username) · LFly").font(.system(size: 13)).foregroundStyle(theme.secondaryInk)
+            }
+            Button { infoOpen = true } label: {
+                Text(L10n.t("Info chat")).font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.ink)
+                    .padding(.horizontal, 16).frame(height: 36)
+                    .background(theme.ink.opacity(0.1), in: .rect(cornerRadius: 12))
+            }
+            .buttonStyle(PressScale())
+            .padding(.top, 12)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
+    }
+
+    private func messageRow(_ msg: ChatMessage, thread: ChatThread, first: Bool, last: Bool) -> some View {
+        let mine = isMine(msg)
+        let hearted = msg.hearts.contains(chat.myProfile.id)
+        // Hearts and other reactions together, each with how many.
+        var counts: [String: Int] = [:]
+        for uid in Set(msg.hearts).union(msg.reactions.keys) { counts[msg.reactions[uid] ?? "❤️", default: 0] += 1 }
+        let reactions = counts.sorted { ($0.value, $1.key) > ($1.value, $0.key) }
+
+        return VStack(alignment: mine ? .trailing : .leading, spacing: 0) {
+            if let reply = msg.replyToText, !reply.isEmpty {
+                Text(reply)
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.secondaryInk)
+                    .lineLimit(2)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(theme.ink.opacity(0.06), in: .rect(cornerRadius: 14))
+                    .frame(maxWidth: 260, alignment: mine ? .trailing : .leading)
+                    .padding(.leading, mine ? 0 : 36)
+                    .padding(.bottom, 3)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                if !mine {
+                    if last {
+                        ChatAvatar(name: thread.peer.name, url: thread.peer.avatarUrl, seed: thread.peer.id, size: 28)
+                    } else {
+                        Color.clear.frame(width: 28, height: 1)
                     }
-
-                    if let track = msg.track {
-                        Button { player.play([track]) } label: {
-                            HStack(spacing: 10) {
-                                Artwork(url: track.coverUrl, radius: 8).frame(width: 46, height: 46)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(track.title)
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(mine ? theme.onAccent : theme.ink)
-                                        .lineLimit(1)
-                                    Text(track.artist)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(mine ? theme.onAccent.opacity(0.75) : theme.secondaryInk)
-                                        .lineLimit(1)
-                                }
-                                Image(systemName: "play.circle.fill")
-                                    .font(.system(size: 22))
-                                    .foregroundStyle(mine ? theme.onAccent : theme.accent)
+                }
+                messageBody(msg, mine: mine, first: first, last: last)
+                    .frame(maxWidth: 280, alignment: mine ? .trailing : .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .lflyHeartBurst(heartBursts[msg.id, default: 0])
+                    .contentShape(.rect)
+                    .onTapGesture(count: 2) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        if !hearted { heartBursts[msg.id, default: 0] += 1 }
+                        chat.toggleHeart(threadId: thread.id, messageId: msg.id)
+                    }
+                    .onTapGesture { withAnimation(theme.fade(Motion.snappy)) { timeShown = timeShown == msg.id ? nil : msg.id } }
+                    .contextMenu {
+                        Button { withAnimation(theme.fade(Motion.snappy)) { replyingTo = msg } } label: { Label(L10n.t("Rispondi"), systemImage: "arrowshape.turn.up.left") }
+                        Button { chat.toggleHeart(threadId: thread.id, messageId: msg.id) } label: {
+                            Label(L10n.t("Mi piace"), systemImage: "heart")
+                        }
+                        Menu(L10n.t("Reazioni")) {
+                            ForEach(["❤️", "🔥", "😂", "😮", "👏"], id: \.self) { emoji in
+                                Button(emoji) { chat.react(threadId: thread.id, messageId: msg.id, emoji: emoji) }
                             }
-                            .padding(8)
-                            .background((mine ? Color.black.opacity(0.14) : theme.glassTint), in: .rect(cornerRadius: 12))
                         }
-                        .buttonStyle(.plain)
-                    }
-
-                    if let plTitle = msg.playlistTitle, !plTitle.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "music.note.list")
-                                .foregroundStyle(mine ? theme.onAccent : theme.accent)
-                            Text(plTitle)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(mine ? theme.onAccent : theme.ink)
+                        if !msg.text.isEmpty {
+                            Button { UIPasteboard.general.string = msg.text } label: { Label(L10n.t("Copia"), systemImage: "doc.on.doc") }
                         }
-                        .padding(8)
-                        .background((mine ? Color.black.opacity(0.14) : theme.glassTint), in: .rect(cornerRadius: 12))
                     }
-
-                    if !msg.text.isEmpty {
-                        Text(msg.text)
-                            .font(.system(size: 15))
-                            .foregroundStyle(mine ? theme.onAccent : theme.ink)
-                    }
-
-                    HStack(spacing: 4) {
-                        if msg.isE2e {
-                            Image(systemName: "lock.fill").font(.system(size: 9))
-                        }
-                        Text(Date(timeIntervalSince1970: Double(msg.sentAtMs) / 1000).formatted(date: .omitted, time: .shortened))
-                            .font(.system(size: 10))
-                    }
-                    .foregroundStyle(mine ? theme.onAccent.opacity(0.65) : theme.tertiaryInk)
+            }
+            if !reactions.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(reactions, id: \.key) { Text($0.value > 1 ? "\($0.key) \($0.value)" : $0.key).font(.system(size: 12)) }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(mine ? AnyShapeStyle(theme.accent) : AnyShapeStyle(theme.glassTint), in: .rect(cornerRadius: 18))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18)
-                        .strokeBorder(mine ? Color.clear : theme.glassBorder, lineWidth: 0.7)
-                )
-                .lflyHeartBurst(heartBursts[msg.id, default: 0])
-                .onTapGesture(count: 2) {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    if !hearted { heartBursts[msg.id, default: 0] += 1 }
-                    chat.toggleHeart(threadId: thread.id, messageId: msg.id)
-                }
-                .contextMenu {
-                    Button { withAnimation(theme.fade(Motion.snappy)) { replyingTo = msg } } label: { Label("Rispondi", systemImage: "arrowshape.turn.up.left") }
-                    Button { chat.toggleHeart(threadId: thread.id, messageId: msg.id) } label: {
-                        Label(L10n.t("Mi piace"), systemImage: "heart")
-                    }
-                    Menu("Reazioni") {
-                        ForEach(["❤️", "🔥", "😂", "😮", "👏"], id: \.self) { emoji in
-                            Button(emoji) { chat.react(threadId: thread.id, messageId: msg.id, emoji: emoji) }
-                        }
-                    }
-                    if !msg.text.isEmpty {
-                        Button { UIPasteboard.general.string = msg.text } label: { Label("Copia", systemImage: "doc.on.doc") }
-                    }
-                }
+                .foregroundStyle(theme.ink)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(theme.gradient.last ?? .black, in: .capsule)
+                .overlay(Capsule().strokeBorder((theme.gradient.first ?? .gray).opacity(0.6), lineWidth: 1.2))
+                .padding(.leading, mine ? 0 : 44)
+                .padding(.trailing, 8)
+                .offset(y: -6)
+                .transition(theme.transition(.lflyPop))
+            }
+            if timeShown == msg.id {
+                Text(Date(timeIntervalSince1970: Double(msg.sentAtMs) / 1000).formatted(date: .omitted, time: .shortened))
+                    .font(.system(size: 11)).foregroundStyle(theme.tertiaryInk)
+                    .padding(.leading, mine ? 0 : 44).padding(.trailing, 6).padding(.top, 2)
+                    .transition(.opacity)
+            }
+            if mine, msg.id == thread.messages.last(where: isMine)?.id {
+                Label(L10n.t("Inviato"), systemImage: "checkmark").labelStyle(.titleAndIcon)
+                    .font(.system(size: 11)).foregroundStyle(theme.tertiaryInk)
+                    .padding(.trailing, 6).padding(.top, 2)
+            }
+        }
+        .animation(theme.fade(Motion.bouncy), value: reactions.map(\.key))
+        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+        .padding(.top, first ? 8 : 2)
+    }
 
-                if hearted || !msg.reactions.isEmpty {
-                    HStack(spacing: 4) {
-                        if hearted {
-                            Text("❤️ \(msg.hearts.count > 1 ? "\(msg.hearts.count)" : "")")
-                                .font(.caption2)
-                        }
-                        ForEach(Array(Set(msg.reactions.values)), id: \.self) { emoji in
-                            Text(emoji).font(.caption2)
-                        }
+    @ViewBuilder
+    private func messageBody(_ msg: ChatMessage, mine: Bool, first: Bool, last: Bool) -> some View {
+        VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
+            if let uri = msg.imageDataUri, let img = decodeDataUri(uri) {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 230, maxHeight: 300)
+                    .clipShape(.rect(cornerRadius: 20))
+            }
+            if let name = msg.playlistTitle, !name.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "music.note.list").font(.system(size: 20)).foregroundStyle(.white)
+                        .frame(width: 46, height: 46)
+                        .background(Color.chatMine, in: .rect(cornerRadius: 10))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(name).font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.ink)
+                        Text(L10n.t("Playlist")).font(.system(size: 12)).foregroundStyle(theme.secondaryInk)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .phoneGlassCapsule(interactive: false)
-                    .transition(theme.transition(.lflyPop))
+                    .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(10)
+                .frame(width: 230)
+                .background(theme.ink.opacity(mine ? 0.14 : 0.1), in: .rect(cornerRadius: 20))
+                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(theme.ink.opacity(0.08), lineWidth: 1))
+            }
+            if let track = msg.track { songCard(track, mine: mine) }
+            if !msg.text.isEmpty {
+                if msg.text.count <= 3, msg.text.unicodeScalars.allSatisfy({ $0.properties.isEmoji && !$0.isASCII || $0.properties.isJoinControl || $0.properties.isVariationSelector }) {
+                    Text(msg.text).font(.system(size: 40))
+                } else {
+                    // The corners inside a group are tight, as links of a chain.
+                    let shape = UnevenRoundedRectangle(topLeadingRadius: !mine && !first ? 5 : 20, bottomLeadingRadius: !mine && !last ? 5 : 20,
+                                                       bottomTrailingRadius: mine && !last ? 5 : 20, topTrailingRadius: mine && !first ? 5 : 20)
+                    Text(msg.text)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(mine ? .white : theme.ink)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(mine ? AnyShapeStyle(Color.chatMine) : AnyShapeStyle(theme.ink.opacity(0.1)), in: shape)
                 }
             }
-            .animation(theme.fade(Motion.bouncy), value: hearted || !msg.reactions.isEmpty)
-
-            if !mine { Spacer(minLength: 48) }
         }
+    }
+
+    /// A song in the conversation: its cover to play, then the title and the artist.
+    private func songCard(_ track: Song, mine: Bool) -> some View {
+        let playing = player.current?.id == track.id
+        return Button { if playing { player.toggle() } else { player.play([track]) } } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                Color.black.opacity(0.25)
+                    .frame(height: 216)
+                    .overlay { Artwork(url: track.coverUrl, radius: 0) }
+                    .clipped()
+                    .overlay {
+                        Group {
+                            if playing {
+                                AnimatedPlayingBars(color: .white, isPlaying: player.isPlaying)
+                            } else {
+                                Image(systemName: "play.fill").font(.system(size: 22)).foregroundStyle(.white)
+                            }
+                        }
+                        .frame(width: 54, height: 54)
+                        .background(playing ? Color.chatPink.opacity(0.9) : .black.opacity(0.5), in: .circle)
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if track.durationMs > 0 {
+                            Text(timeText(Double(track.durationMs) / 1000)).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+                                .padding(.horizontal, 7).padding(.vertical, 2)
+                                .background(.black.opacity(0.6), in: .rect(cornerRadius: 8))
+                                .padding(8)
+                        }
+                    }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(track.title).font(.system(size: 16, weight: .semibold)).foregroundStyle(playing ? Color.chatPink : theme.ink)
+                    Text(track.artist).font(.system(size: 12)).foregroundStyle(theme.secondaryInk)
+                }
+                .lineLimit(1)
+                .padding(.horizontal, 12).padding(.vertical, 10)
+            }
+            .frame(width: 230)
+            .background(theme.ink.opacity(mine ? 0.14 : 0.1))
+            .clipShape(.rect(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(playing ? Color.chatPink.opacity(0.85) : theme.ink.opacity(0.08), lineWidth: playing ? 1.5 : 1))
+        }
+        .buttonStyle(PressScale(scale: 0.98))
     }
 
     private func composer(thread: ChatThread) -> some View {
@@ -696,46 +818,56 @@ struct ChatConversationView: View {
                 .transition(theme.transition(.lflyEdge(.bottom)))
             }
 
-            HStack(spacing: 8) {
-                if let current = player.current {
+            HStack(spacing: 10) {
+                Menu {
                     Button {
+                        guard let current = player.current else { return }
                         chat.sendMessage(threadId: thread.id, text: "", track: current, playlistTitle: nil, replyTo: replyingTo)
                         replyingTo = nil
-                    } label: {
-                        Image(systemName: "music.note")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(theme.accent)
-                            .frame(width: 38, height: 38)
-                            .phoneGlassCircle(interactive: true)
-                    }
-                    .accessibilityLabel("Condividi il brano in riproduzione")
+                    } label: { Label(L10n.t("Brano in riproduzione"), systemImage: "music.note") }
+                    .disabled(player.current == nil)
+                } label: {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Color.chatMine, in: .circle)
                 }
+                .accessibilityLabel(L10n.t("Condividi musica"))
 
-                TextField("", text: $draft, prompt: Text(L10n.t("Messaggio")).foregroundStyle(theme.tertiaryInk))
+                TextField("", text: $draft, prompt: Text(L10n.t("Messaggio")).foregroundStyle(theme.secondaryInk), axis: .vertical)
+                    .lineLimit(1...5)
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(theme.ink)
-                    .padding(.horizontal, 14)
-                    .frame(height: 40)
-                    .phoneGlassCapsule(interactive: false)
-                    .onSubmit { send(threadId: thread.id) }
+                    .tint(.chatPink)
+                    .padding(.vertical, 8)
 
-                Button { send(threadId: thread.id) } label: {
-                    Image(systemName: "paperplane.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(theme.onAccent)
-                        .lflyBounce(sentCount)
-                        .frame(width: 38, height: 38)
-                        .background(theme.accent, in: .circle)
+                let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                Button { empty ? sendHeart(threadId: thread.id) : send(threadId: thread.id) } label: {
+                    if empty {
+                        Text("❤️").font(.system(size: 22)).padding(.horizontal, 8)
+                            .accessibilityLabel(L10n.t("Mi piace"))
+                    } else {
+                        Text(L10n.t("Invia")).font(.system(size: 16, weight: .bold)).foregroundStyle(Color.chatPink)
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                    }
                 }
                 .buttonStyle(PressScale(scale: Motion.glyphPressScale))
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .animation(theme.fade(Motion.crossfade), value: draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .animation(theme.fade(Motion.crossfade), value: empty)
                 .sensoryFeedback(.impact(weight: .light), trigger: sentCount)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(4)
+            .background(theme.ink.opacity(0.08), in: .rect(cornerRadius: 28))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
         }
         .animation(theme.fade(Motion.snappy), value: replyingTo?.id)
-        .background(.ultraThinMaterial)
+    }
+
+    private func sendHeart(threadId: String) {
+        chat.sendMessage(threadId: threadId, text: "❤️", track: nil, playlistTitle: nil, replyTo: replyingTo)
+        sentCount += 1
+        replyingTo = nil
     }
 
     private func send(threadId: String) {
@@ -761,52 +893,57 @@ struct JamSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if let jam = chat.activeJam {
-                    Section {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(L10n.t("JAM LIVE"))
-                                .font(.caption2.bold())
-                                .tracking(1)
-                                .foregroundStyle(theme.accent)
-                            Text(jam.trackTitle).font(.headline)
-                            Text(jam.trackArtist).font(.subheadline).foregroundStyle(.secondary)
-                            HStack {
-                                Label(L10n.t("Ascolta in sincrono"), systemImage: "person.2.wave.2.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text("\(jam.queueCount) brani").font(.caption).foregroundStyle(.secondary)
+                Group {
+                    if let jam = chat.activeJam {
+                        Section {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(L10n.t("JAM LIVE"))
+                                    .font(.caption2.bold())
+                                    .tracking(1)
+                                    .foregroundStyle(theme.accent)
+                                Text(jam.trackTitle).font(.headline)
+                                Text(jam.trackArtist).font(.subheadline).foregroundStyle(.secondary)
+                                HStack {
+                                    Label(L10n.t("Ascolta in sincrono"), systemImage: "person.2.wave.2.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("\(jam.queueCount) brani").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+
+                        Section {
+                            Button { player.toggle() } label: {
+                                Label(player.isPlaying ? L10n.t("Pausa") : L10n.t("Riproduci"),
+                                      systemImage: player.isPlaying ? "pause.fill" : "play.fill")
+                            }
+                            Button { player.next() } label: {
+                                Label(L10n.t("Brano successivo"), systemImage: "forward.fill")
                             }
                         }
-                        .padding(.vertical, 4)
-                    }
 
-                    Section {
-                        Button { player.toggle() } label: {
-                            Label(player.isPlaying ? L10n.t("Pausa") : L10n.t("Riproduci"),
-                                  systemImage: player.isPlaying ? "pause.fill" : "play.fill")
+                        Section {
+                            Button(L10n.t("Termina Jam"), role: .destructive) {
+                                chat.stopJam()
+                                dismiss()
+                            }
                         }
-                        Button { player.next() } label: {
-                            Label(L10n.t("Brano successivo"), systemImage: "forward.fill")
-                        }
-                    }
-
-                    Section {
-                        Button(L10n.t("Termina Jam"), role: .destructive) {
-                            chat.stopJam()
-                            dismiss()
-                        }
-                    }
-                } else {
-                    Section {
-                        Button {
-                            chat.startJam(threadId: threadId, player: player)
-                        } label: {
-                            Label(L10n.t("Avvia una Jam"), systemImage: "person.2.wave.2.fill")
+                    } else {
+                        Section {
+                            Button {
+                                chat.startJam(threadId: threadId, player: player)
+                            } label: {
+                                Label(L10n.t("Avvia una Jam"), systemImage: "person.2.wave.2.fill")
+                            }
                         }
                     }
                 }
+                .listRowBackground(theme.glassTint)
             }
+            .phonePage()
+            .tint(theme.accent)
             .navigationTitle(L10n.t("Jam"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.t("Fine")) { dismiss() } } }
@@ -827,38 +964,43 @@ private struct ChatInfoSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    HStack(spacing: 14) {
-                        ChatAvatar(name: thread.peer.name, url: thread.peer.avatarUrl, size: 58)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(thread.peer.name).font(.headline)
-                            Text("@\(thread.peer.username)").font(.subheadline).foregroundStyle(.secondary)
-                            if !thread.peer.bio.isEmpty {
-                                Text(thread.peer.bio).font(.caption).foregroundStyle(.secondary)
+                Group {
+                    Section {
+                        HStack(spacing: 14) {
+                            ChatAvatar(name: thread.peer.name, url: thread.peer.avatarUrl, seed: thread.peer.id, size: 58)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(thread.peer.name).font(.headline)
+                                Text("@\(thread.peer.username)").font(.subheadline).foregroundStyle(.secondary)
+                                if !thread.peer.bio.isEmpty {
+                                    Text(thread.peer.bio).font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
-                }
 
-                Section(L10n.t("Codice di sicurezza E2E")) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label(L10n.t("Cifratura end-to-end attiva"), systemImage: "lock.shield.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(theme.accent)
-                        Text(chat.safetyCode(for: thread.id))
-                            .font(.title3.monospaced().bold())
-                            .textSelection(.enabled)
+                    Section(L10n.t("Codice di sicurezza E2E")) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(L10n.t("Cifratura end-to-end attiva"), systemImage: "lock.shield.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(theme.accent)
+                            Text(chat.safetyCode(for: thread.id))
+                                .font(.title3.monospaced().bold())
+                                .textSelection(.enabled)
+                        }
+                        .padding(.vertical, 4)
                     }
-                    .padding(.vertical, 4)
-                }
-                Section {
-                    Button {
-                        chat.toggleMute(threadId: thread.id)
-                    } label: {
-                        Label(thread.muted ? "Attiva notifiche" : "Silenzia", systemImage: thread.muted ? "bell.fill" : "bell.slash.fill")
+                    Section {
+                        Button {
+                            chat.toggleMute(threadId: thread.id)
+                        } label: {
+                            Label(L10n.t(thread.muted ? "Attiva notifiche" : "Silenzia"), systemImage: thread.muted ? "bell.fill" : "bell.slash.fill")
+                        }
                     }
                 }
+                .listRowBackground(theme.glassTint)
             }
+            .phonePage()
+            .tint(theme.accent)
             .navigationTitle(L10n.t("Info chat"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.t("Fine")) { dismiss() } } }
@@ -872,6 +1014,7 @@ private struct ChatInfoSheet: View {
 struct ChatProfileView: View {
     @Environment(ChatStore.self) private var chat
     @Environment(Player.self) private var player
+    @Environment(ListeningLog.self) private var listening
     @Environment(PhoneTheme.self) private var theme
     @Environment(\.dismiss) private var dismiss
 
@@ -881,126 +1024,91 @@ struct ChatProfileView: View {
     @State private var composerOpen = false
     @State private var viewingMoment: ChatMoment?
     @State private var monthOpen = false
+    /// 0: most played, 1: moments. `-profileTab 1` opens the second (tests).
+    @State private var tab = UserDefaults.standard.integer(forKey: "profileTab")
+    @State private var topSongs: [Song] = []
+    @State private var hours: Int?
 
     var body: some View {
+        // Read on the main actor here: PhotosPicker's label closure is Sendable.
+        let newMoment = L10n.t("Nuovo")
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 16) {
-                    ChatAvatar(name: chat.myProfile.name, url: chat.myProfile.avatarUrl, size: 74, ringColor: theme.accent)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(chat.myProfile.name)
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(theme.ink)
-                        Text("@\(chat.myProfile.username)")
-                            .font(.subheadline)
-                            .foregroundStyle(theme.secondaryInk)
-                        if !chat.myProfile.bio.isEmpty {
-                            Text(chat.myProfile.bio).font(.caption).foregroundStyle(theme.secondaryInk)
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
+                    let me = chat.myProfile
+                    let playing = chat.privacyShareNow ? player.current : nil
+                    HStack(spacing: 18) {
+                        ChatAvatar(name: me.name, url: me.avatarUrl, seed: me.id, size: 88, ring: playing != nil)
+                        HStack(spacing: 0) {
+                            stat(chat.threads.count, "amici")
+                            stat(chat.threads.reduce(0) { n, t in n + t.messages.filter { $0.fromUid == me.id && $0.track != nil }.count }, "condivisi")
+                            stat(hours, "ore")
                         }
                     }
-                }
-                .padding(.horizontal, Phone.gutter)
-
-                if !chat.myProfile.favoriteArtists.isEmpty {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 8) {
-                            ForEach(chat.myProfile.favoriteArtists, id: \.self) { a in
-                                Text(a)
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(theme.ink)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .phoneGlassCapsule(interactive: false)
-                            }
+                    Text(me.name).font(.system(size: 15, weight: .bold)).foregroundStyle(theme.ink).padding(.top, 10)
+                    if !me.bio.isEmpty { Text(me.bio).font(.system(size: 13)).foregroundStyle(theme.ink) }
+                    if !me.favoriteArtists.isEmpty {
+                        Text(me.favoriteArtists.joined(separator: " · ")).font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.secondaryInk)
+                            .padding(.top, 8)
+                    }
+                    if let playing { listeningCard(playing).padding(.top, 12) }
+                    // The friend code stays in sight here: the phone keeps it behind "Share profile".
+                    HStack(spacing: 6) {
+                        ShareLink(item: L10n.tf("Aggiungimi su LFly! Il mio codice amico è %@", chat.myFriendCode)) {
+                            profileButton(L10n.t("Condividi profilo"))
                         }
-                        .padding(.horizontal, Phone.gutter)
+                        Button {
+                            UIPasteboard.general.string = chat.myFriendCode
+                            ToastCenter.shared.show(L10n.t("Codice copiato"), icon: "doc.on.doc")
+                        } label: { profileButton(chat.myFriendCode, mono: true) }
+                        .accessibilityLabel(L10n.t("Copia codice"))
                     }
-                    .scrollIndicators(.hidden)
-                }
-
-                // Friend code card
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.t("Il tuo codice amico")).font(.caption).foregroundStyle(theme.secondaryInk)
-                        Text(chat.myFriendCode).font(.title3.monospaced().bold()).foregroundStyle(theme.ink)
-                    }
-                    Spacer()
-                    Button {
-                        UIPasteboard.general.string = chat.myFriendCode
-                    } label: {
-                        Label(L10n.t("Copia codice"), systemImage: "doc.on.doc")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(theme.onAccent)
-                            .padding(.horizontal, 12)
-                            .frame(height: 34)
-                            .background(theme.accent, in: .capsule)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(14)
-                .phoneGlass(radius: 18)
-                .padding(.horizontal, Phone.gutter)
-
-                Button { monthOpen = true } label: {
-                    Text(L10n.t("Il tuo mese"))
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(theme.ink)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 38)
-                        .background(theme.ink.opacity(0.1), in: .rect(cornerRadius: 12))
+                    .padding(.top, 14)
+                    Button { monthOpen = true } label: { profileButton(L10n.t("Il tuo mese")) }
+                        .padding(.top, 6)
                 }
                 .buttonStyle(PressScale())
-                .padding(.horizontal, Phone.gutter)
+                .padding(.horizontal, 16)
 
-                // Moments 3:4 grid
-                // Read on the main actor here: PhotosPicker's label closure is Sendable.
-                let momentsAccent = theme.accent
-                HStack {
-                    Text(L10n.t("Momenti"))
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(theme.ink)
-                    Spacer()
-                    PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                        Label(L10n.t("Nuovo momento"), systemImage: "camera.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(momentsAccent)
-                    }
+                HStack(spacing: 0) {
+                    tabButton(0, "square.grid.3x3.fill", "I più ascoltati")
+                    tabButton(1, "camera.fill", "Momenti")
                 }
-                .padding(.horizontal, Phone.gutter)
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                Rectangle().fill(theme.ink.opacity(0.2)).frame(height: 0.5).padding(.horizontal, 16).padding(.bottom, 2)
 
-                let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-                LazyVGrid(columns: cols, spacing: 10) {
-                    ForEach(chat.moments) { m in
-                        Button { viewingMoment = m } label: {
-                            ZStack(alignment: .bottomLeading) {
-                                if let img = decodeDataUri(m.imageDataUri) {
-                                    Image(uiImage: img)
-                                        .resizable()
-                                        .scaledToFill()
-                                } else {
-                                    Rectangle().fill(theme.glassTint)
-                                }
-                                LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(m.userName).font(.caption2.bold()).foregroundStyle(.white)
-                                    if let s = m.songTitle {
-                                        Text(s).font(.caption2).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
-                                    }
-                                }
-                                .padding(8)
+                let cols = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
+                let mine = chat.moments.filter { $0.userId == chat.myProfile.id }
+                if tab == 0, topSongs.isEmpty {
+                    emptyGrid("Ascolta un po' di musica: qui compariranno i brani che ascolti di più.")
+                } else if tab == 0 {
+                    LazyVGrid(columns: cols, spacing: 2) {
+                        ForEach(topSongs, id: \.id) { song in
+                            Button { player.play(topSongs, from: topSongs.firstIndex { $0.id == song.id } ?? 0) } label: {
+                                Color.clear.aspectRatio(1, contentMode: .fit)
+                                    .overlay { Artwork(url: song.coverUrl, radius: 0) }
+                                    .clipped()
                             }
-                            .aspectRatio(3 / 4, contentMode: .fit)
-                            .clipShape(.rect(cornerRadius: 14))
+                            .buttonStyle(PressScale())
+                            .accessibilityLabel("\(song.title), \(song.artist)")
                         }
-                        .buttonStyle(.plain)
                     }
+                } else {
+                    LazyVGrid(columns: cols, spacing: 2) {
+                        PhotosPicker(selection: $selectedPhoto, matching: .images) { NewMomentCell(title: newMoment) }
+                        ForEach(mine) { m in
+                            Button { viewingMoment = m } label: { momentCell(m) }.buttonStyle(PressScale())
+                        }
+                    }
+                    if mine.isEmpty { emptyGrid("Scatta un momento mentre ascolti: i tuoi amici lo vedranno con il brano che suonava.") }
                 }
-                .padding(.horizontal, Phone.gutter)
             }
             .padding(.vertical, 16)
         }
         .phonePage()
-        .navigationTitle(L10n.t("Profilo"))
+        .task(id: listening.revision) { await loadListening() }
+        .navigationTitle(chat.myProfile.username.isEmpty ? L10n.t("Profilo") : chat.myProfile.username)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.t("Fine")) { dismiss() } } }
         .onChange(of: selectedPhoto) { _, item in
@@ -1081,6 +1189,109 @@ struct ChatProfileView: View {
             }
         }
     }
+
+    /// The most played songs and the hours, from the listening kept for "Il tuo mese".
+    private func loadListening() async {
+        var ms: [String: (song: Song, ms: Int64)] = [:]
+        var total: Int64 = 0
+        for month in await listening.store.months() {
+            guard let m = await listening.store.load(month) else { continue }
+            total += m.listenedMs
+            for s in m.songs { ms[s.track.id, default: (s.track, 0)].ms += s.listenedMs }
+        }
+        topSongs = ms.values.sorted { ($0.ms, $1.song.id) > ($1.ms, $0.song.id) }.prefix(9).map(\.song)
+        hours = Int(total / 3_600_000)
+    }
+
+    private func stat(_ value: Int?, _ label: String) -> some View {
+        VStack(spacing: 0) {
+            Text(value.map(String.init) ?? "–").font(.system(size: 18, weight: .bold)).lflyNumeric(value ?? 0)
+            Text(L10n.t(label)).font(.system(size: 12))
+        }
+        .foregroundStyle(theme.ink)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func profileButton(_ title: String, mono: Bool = false) -> some View {
+        Text(title).font(.system(size: 14, weight: .semibold, design: mono ? .monospaced : .default)).foregroundStyle(theme.ink)
+            .lineLimit(1).minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity).frame(height: 38)
+            .background(theme.ink.opacity(0.1), in: .rect(cornerRadius: 12))
+    }
+
+    private func tabButton(_ i: Int, _ icon: String, _ label: String) -> some View {
+        Button { withAnimation(theme.fade(Motion.snappy)) { tab = i } } label: {
+            VStack(spacing: 9) {
+                HStack(spacing: 6) {
+                    Image(systemName: icon).font(.system(size: 14))
+                    Text(L10n.t(label)).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                }
+                .opacity(tab == i ? 1 : 0.45)
+                Rectangle().frame(height: 2).scaleEffect(x: tab == i ? 1 : 0)
+            }
+            .foregroundStyle(theme.ink)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 10)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(tab == i ? .isSelected : [])
+    }
+
+    private func emptyGrid(_ text: String) -> some View {
+        Text(L10n.t(text)).font(.system(size: 13)).foregroundStyle(theme.secondaryInk).multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity).padding(.horizontal, 40).padding(.vertical, 36)
+    }
+
+    private func momentCell(_ m: ChatMoment) -> some View {
+        Color(white: 0.11)
+            .aspectRatio(3 / 4, contentMode: .fit)
+            // The photo as an overlay: a filling image would otherwise push the cell past its column.
+            .overlay { if let img = decodeDataUri(m.imageDataUri) { Image(uiImage: img).resizable().scaledToFill() } }
+            .clipped()
+            .overlay(alignment: .bottomLeading) {
+                if let s = m.songTitle {
+                    Label(s, systemImage: "music.note").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                        .shadow(radius: 3)
+                        .padding(6)
+                }
+            }
+            .contentShape(.rect)
+            .accessibilityLabel(m.caption.isEmpty ? L10n.t("Momenti") : m.caption)
+    }
+
+    private func listeningCard(_ song: Song) -> some View {
+        HStack(spacing: 10) {
+            Artwork(url: song.coverUrl, radius: 8).frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(L10n.t("STA ASCOLTANDO")).font(.system(size: 11, weight: .bold)).tracking(0.6).foregroundStyle(theme.secondaryInk)
+                Text(song.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.ink)
+                Text(song.artist).font(.system(size: 12)).foregroundStyle(theme.secondaryInk)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(8)
+        .background(theme.ink.opacity(0.07), in: .rect(cornerRadius: 16))
+    }
+}
+
+private struct NewMomentCell: View {
+    let title: String
+
+    var body: some View {
+        LinearGradient(colors: [.chatPink.opacity(0.35), .chatPurple.opacity(0.35)], startPoint: .topLeading, endPoint: .bottomTrailing)
+            .aspectRatio(3 / 4, contentMode: .fit)
+            .overlay {
+                VStack(spacing: 8) {
+                    Image(systemName: "camera.fill").font(.system(size: 18)).foregroundStyle(.black)
+                        .frame(width: 46, height: 46).background(.white, in: .circle)
+                    Text(title).font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+                }
+            }
+            .contentShape(.rect)
+    }
 }
 
 // MARK: - Notes & Add Friend & SendToChat Helpers
@@ -1098,28 +1309,33 @@ private struct NoteComposerSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(L10n.t("Lascia una nota")) {
-                    HStack(spacing: 10) {
-                        ForEach(["🎧", "🔥", "✨", "☕", "🌙", "🎸", "💀", "❤️"], id: \.self) { m in
-                            Button { mood = m } label: {
-                                Text(m)
-                                    .font(.title2)
-                                    .padding(6)
-                                    .background(mood == m ? theme.accent.opacity(0.25) : .clear, in: .circle)
+                Group {
+                    Section(L10n.t("Lascia una nota")) {
+                        HStack(spacing: 10) {
+                            ForEach(["🎧", "🔥", "✨", "☕", "🌙", "🎸", "💀", "❤️"], id: \.self) { m in
+                                Button { mood = m } label: {
+                                    Text(m)
+                                        .font(.title2)
+                                        .padding(6)
+                                        .background(mood == m ? theme.accent.opacity(0.25) : .clear, in: .circle)
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
+                        }
+                        TextField(L10n.t("A cosa pensi?"), text: $text)
+                    }
+                    if let song = player.current {
+                        Section {
+                            Toggle(isOn: $includeSong) {
+                                Label("\(song.title) – \(song.artist)", systemImage: "music.note")
+                            }
                         }
                     }
-                    TextField(L10n.t("A cosa pensi?"), text: $text)
                 }
-                if let song = player.current {
-                    Section {
-                        Toggle(isOn: $includeSong) {
-                            Label("\(song.title) – \(song.artist)", systemImage: "music.note")
-                        }
-                    }
-                }
+                .listRowBackground(theme.glassTint)
             }
+            .phonePage()
+            .tint(theme.accent)
             .navigationTitle(L10n.t("La tua nota"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1148,7 +1364,7 @@ private struct NoteViewerSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 16) {
-                ChatAvatar(name: note.userName, url: note.avatarUrl, size: 78, ringColor: theme.accent)
+                ChatAvatar(name: note.userName, url: note.avatarUrl, seed: note.userId, size: 78, ring: true)
                 Text(note.userName).font(.title3.bold())
                 Text("\(note.mood) \(note.text)")
                     .font(.title3)
@@ -1199,47 +1415,52 @@ private struct AddFriendSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section(L10n.t("Aggiungi amico")) {
-                    TextField("@username o codice amico", text: $codeOrUser)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    Button {
-                        Task { await add() }
-                    } label: {
-                        HStack {
-                            Text(L10n.t("Aggiungi"))
-                            Spacer()
-                            if busy { ProgressView() }
+                Group {
+                    Section(L10n.t("Aggiungi amico")) {
+                        TextField("@username o codice amico", text: $codeOrUser)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                        Button {
+                            Task { await add() }
+                        } label: {
+                            HStack {
+                                Text(L10n.t("Aggiungi"))
+                                Spacer()
+                                if busy { ProgressView() }
+                            }
+                        }
+                        .disabled(codeOrUser.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
+
+                        Button { scanning = true } label: {
+                            Label(L10n.t("Scansiona QR"), systemImage: "qrcode.viewfinder")
                         }
                     }
-                    .disabled(codeOrUser.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
 
-                    Button { scanning = true } label: {
-                        Label(L10n.t("Scansiona QR"), systemImage: "qrcode.viewfinder")
+                    Section(L10n.t("Il tuo codice amico")) {
+                        VStack(spacing: 12) {
+                            if let qr = Self.qr("lfly://friend?code=\(chat.myFriendCode)") {
+                                Image(uiImage: qr)
+                                    .interpolation(.none)
+                                    .resizable()
+                                    .frame(width: 160, height: 160)
+                                    .padding(10)
+                                    .background(.white, in: .rect(cornerRadius: 12))
+                            }
+                            Text(chat.myFriendCode)
+                                .font(.title2.monospaced().bold())
+                                .textSelection(.enabled)
+                            Button(L10n.t("Copia codice")) {
+                                UIPasteboard.general.string = chat.myFriendCode
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
                     }
                 }
-
-                Section(L10n.t("Il tuo codice amico")) {
-                    VStack(spacing: 12) {
-                        if let qr = Self.qr("lfly://friend?code=\(chat.myFriendCode)") {
-                            Image(uiImage: qr)
-                                .interpolation(.none)
-                                .resizable()
-                                .frame(width: 160, height: 160)
-                                .padding(10)
-                                .background(.white, in: .rect(cornerRadius: 12))
-                        }
-                        Text(chat.myFriendCode)
-                            .font(.title2.monospaced().bold())
-                            .textSelection(.enabled)
-                        Button(L10n.t("Copia codice")) {
-                            UIPasteboard.general.string = chat.myFriendCode
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                }
+                .listRowBackground(theme.glassTint)
             }
+            .phonePage()
+            .tint(theme.accent)
             .navigationTitle(L10n.t("Aggiungi amico"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.t("Chiudi")) { dismiss() } } }
@@ -1292,38 +1513,43 @@ struct SendToChatSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if chat.threads.isEmpty {
-                    ContentUnavailableView(
-                        L10n.t("Nessuna conversazione"),
-                        systemImage: "bubble.left.and.bubble.right",
-                        description: Text(L10n.t("Aggiungi un amico con il suo codice LFly e mandagli brani e messaggi."))
-                    )
-                } else {
-                    ForEach(chat.threads) { t in
-                        Button {
-                            chat.sendMessage(
-                                threadId: t.id,
-                                text: "",
-                                track: track,
-                                playlistTitle: playlist?.name,
-                                replyTo: nil
-                            )
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 12) {
-                                ChatAvatar(name: t.peer.name, url: t.peer.avatarUrl, size: 42)
-                                VStack(alignment: .leading) {
-                                    Text(t.peer.name).font(.headline)
-                                    Text("@\(t.peer.username)").font(.caption).foregroundStyle(.secondary)
+                Group {
+                    if chat.threads.isEmpty {
+                        ContentUnavailableView(
+                            L10n.t("Nessuna conversazione"),
+                            systemImage: "bubble.left.and.bubble.right",
+                            description: Text(L10n.t("Aggiungi un amico con il suo codice LFly e mandagli brani e messaggi."))
+                        )
+                    } else {
+                        ForEach(chat.threads) { t in
+                            Button {
+                                chat.sendMessage(
+                                    threadId: t.id,
+                                    text: "",
+                                    track: track,
+                                    playlistTitle: playlist?.name,
+                                    replyTo: nil
+                                )
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    ChatAvatar(name: t.peer.name, url: t.peer.avatarUrl, seed: t.peer.id, size: 42)
+                                    VStack(alignment: .leading) {
+                                        Text(t.peer.name).font(.headline)
+                                        Text("@\(t.peer.username)").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "paperplane.fill").foregroundStyle(theme.accent)
                                 }
-                                Spacer()
-                                Image(systemName: "paperplane.fill").foregroundStyle(theme.accent)
                             }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
+                .listRowBackground(theme.glassTint)
             }
+            .phonePage()
+            .tint(theme.accent)
             .navigationTitle(L10n.t("Invia in Chat"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.t("Annulla")) { dismiss() } } }
@@ -1332,33 +1558,53 @@ struct SendToChatSheet: View {
     }
 }
 
+private extension Color {
+    static let chatPurple = Color(red: 0xA6 / 255, green: 0x6B / 255, blue: 1)
+    static let onlineGreen = Color(red: 0x2E / 255, green: 0xD5 / 255, blue: 0x73 / 255)
+    /// This listener's own bubbles.
+    static let chatMine = LinearGradient(colors: [chatPurple, chatPink], startPoint: .topLeading, endPoint: .bottomTrailing)
+}
+
+private extension ShapeStyle where Self == Color {
+    static var chatPink: Color { .init(red: 1, green: 0x6B / 255, blue: 0x9A / 255) }
+}
+
+/// A photo, or the initial on a colour of its own; with [ring] the gradient of who left a note or is listening.
 private struct ChatAvatar: View {
     let name: String
     let url: String?
+    /// Decides the colour behind the initial, the same as on the phone.
+    let seed: String
     let size: CGFloat
-    var ringColor: Color? = nil
+    var ring = false
 
     var body: some View {
+        let line: CGFloat = size >= 60 ? 3 : 2
         ZStack {
-            if let url, !url.isEmpty {
+            if let url, let photo = decodeDataUri(url) {
+                Image(uiImage: photo).resizable().scaledToFill()
+            } else if let url, !url.isEmpty {
                 Artwork(url: url, radius: size / 2)
             } else {
-                Circle()
-                    .fill(Color.secondary.opacity(0.28))
-                    .overlay(
-                        Text(String(name.prefix(1)).uppercased())
-                            .font(.system(size: size * 0.42, weight: .bold))
+                // Java's String.hashCode, then hsl(hue, 45%, 42%).
+                let hash = seed.utf16.reduce(Int32(0)) { $0 &* 31 &+ Int32($1) }
+                Color(hue: Double(Int(hash & 0x7FFF_FFFF) % 360) / 360, saturation: 0.6207, brightness: 0.609)
+                    .overlay {
+                        Text(name.isEmpty ? "?" : name.prefix(1).uppercased())
+                            .font(.system(size: size / 2.5, weight: .bold))
                             .foregroundStyle(.white)
-                    )
+                    }
+            }
+        }
+        .clipShape(.circle)
+        .padding(ring ? line + 2 : 0)
+        .overlay {
+            if ring {
+                Circle().strokeBorder(LinearGradient(colors: [.chatPink, .chatPurple, Color(red: 0x6B / 255, green: 1, blue: 0xD8 / 255)],
+                                                     startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: line)
             }
         }
         .frame(width: size, height: size)
-        .clipShape(.circle)
-        .overlay {
-            if let ringColor {
-                Circle().strokeBorder(ringColor, lineWidth: 2)
-            }
-        }
     }
 }
 

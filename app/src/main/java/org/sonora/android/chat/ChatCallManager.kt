@@ -70,7 +70,8 @@ object ChatCallManager {
     private const val RING_FRESH_MS = 60_000L
     private const val RING_TIMEOUT_MS = 45_000L
 
-    private val db by lazy { FirebaseFirestore.getInstance() }
+    /** Asked for each time: deleting the account closes the old one to erase its offline copy. */
+    private val db get() = FirebaseFirestore.getInstance()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private var appContext: Context? = null

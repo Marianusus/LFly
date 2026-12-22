@@ -1663,14 +1663,16 @@ class PlaybackManager private constructor(private val context: Context) {
             return
         }
 
-        if (p.playbackState == Player.STATE_ENDED) {
+        // No stream was found for the song shown: the player still holds the one before it.
+        val holdsAnother = state.error != null && p.currentMediaItem?.mediaId != current.id
+        if (p.playbackState == Player.STATE_ENDED && !holdsAnother) {
             p.seekTo(0L)
             p.play()
             startForegroundPlaybackService()
             return
         }
 
-        val hasError = p.playerError != null
+        val hasError = p.playerError != null || holdsAnother
         val noMediaItems = p.mediaItemCount == 0
         val isIdle = p.playbackState == Player.STATE_IDLE
 
@@ -2249,7 +2251,8 @@ class PlaybackManager private constructor(private val context: Context) {
             )
         }
 
-        if (picked) streamResolver.onListenerRequest(target)
+        // What a Party host plays is not a choice made here.
+        if (picked && !partyApplyingRemote) streamResolver.onListenerRequest(target)
         executeStreamResolutionAndPlay(target, resumePositionMs = resumePositionMs)
     }
 
@@ -2412,6 +2415,8 @@ class PlaybackManager private constructor(private val context: Context) {
                     val failureQueue = failureState.queue
                     val canAdvance = failureState.currentIndex in 0 until failureQueue.size - 1
                     when {
+                        // The host owns the queue: "next" from here would skip the song for everyone.
+                        partyGuestMode -> Unit
                         canAdvance -> playNext()
                         failureState.repeatMode == RepeatMode.ALL && failureQueue.isNotEmpty() ->
                             playFromQueueIndex(0, picked = false)
@@ -2896,6 +2901,9 @@ class PlaybackManager private constructor(private val context: Context) {
             if (existingJob != null && existingJob.isActive) {
                 return
             }
+
+            // Asked four times a second near the end of a song: after a failure there is nothing to repeat.
+            if (streamResolver.hasJustFailed(nextTrack)) return
 
             val job = managerScope.launch(Dispatchers.IO) {
                 try {

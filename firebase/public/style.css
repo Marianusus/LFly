@@ -248,8 +248,8 @@ p { margin: 0 0 14px; }
 /* Privacy page */
 .doc { max-width: 760px; margin: 0 auto; padding: 56px 24px 72px; }
 .doc h1 { font-size: 34px; margin: 18px 0 8px; } .doc h2 { font-size: 24px; margin: 40px 0 10px; }
-.doc p, .doc li { color: #d4d4d8; }
-.doc footer { margin-top: 56px; color: var(--dim); font-size: 14px; text-align: center; } .doc footer a { margin: 0 8px; }
+.doc p, .doc li { color: #d4d4d8; overflow-wrap: anywhere; }
+.doc footer { margin-top: 56px; color: var(--dim); font-size: 14px; text-align: center; } .doc footer a { display: inline-block; margin: 4px 8px; } .doc footer nav + nav { margin-top: 12px; }
 code { background: var(--glass-hi); padding: 1px 6px; border-radius: 6px; font-size: .9em; }
 
 /* ── Phone ─────────────────────────────────────────────────────────────── */

@@ -9,6 +9,7 @@ import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.CoroutineScope
@@ -21,7 +22,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import org.sonora.android.account.AccountDeletions
+import org.sonora.android.account.LFlyAccount
 import org.sonora.android.account.LFlyUser
+import org.sonora.android.R
 import org.sonora.android.api.Track
 import org.sonora.android.chat.crypto.DeviceRegistry
 import org.sonora.android.chat.crypto.E2eCodec
@@ -94,6 +98,11 @@ class FirestoreChatBackend(
     /** When this listener last said they are typing, per conversation (for throttling). */
     private val typingSent = mutableMapOf<String, Long>()
 
+    /** Closed for good: Firestore itself may be closed too, and would throw. */
+    private var stopped = false
+
+    private class ProfileMissing(message: String, cause: Throwable? = null) : Exception(message, cause)
+
     fun start() {
         e2e.onChange = {
             rawMessages.forEach { (id, raw) -> messages[id] = raw.second.mapNotNull { m -> toMessage(id, raw.first, m) } }
@@ -102,7 +111,9 @@ class FirestoreChatBackend(
         e2e.watch(me.uid)
         scope.launch {
             e2e.load()
-            runCatching { ensureProfile() }.onFailure { Log.w(TAG, "profile: ${it.message}") }
+            val profile = runCatching { ensureProfile() }.onFailure { Log.w(TAG, "profile: ${it.message}") }
+            // Without a profile there is nothing to add keys or friends to.
+            if (profile.exceptionOrNull() is ProfileMissing) return@launch
             e2e.ensurePublished()
             handOverLocal()
         }
@@ -119,6 +130,7 @@ class FirestoreChatBackend(
     }
 
     fun stop() {
+        stopped = true
         chatsListener?.remove()
         e2e.stop()
         chatListeners.values.flatten().forEach { it.remove() }
@@ -134,6 +146,17 @@ class FirestoreChatBackend(
         val userRef = db.collection("users").document(me.uid)
         val privateMetaRef = userRef.collection("private").document("meta")
         val doc = userRef.get().await()
+        if (!doc.exists()) {
+            if (doc.metadata.isFromCache) throw ProfileMissing("offline, and no profile here yet")
+            val may = try {
+                AccountDeletions.mayCreateProfile(context, me.uid)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw ProfileMissing("account not checked", e)
+            }
+            if (!may) throw ProfileMissing("the account was deleted")
+        }
         val privateDoc = runCatching { privateMetaRef.get().await() }.getOrNull()
         val existingPrivate = privateDoc?.getString("code")
         val legacyPublic = doc.getString("code")
@@ -149,6 +172,7 @@ class FirestoreChatBackend(
                 privateMetaRef.set(mapOf("code" to existing), SetOptions.merge()).await()
             }
             userRef.set(base, SetOptions.merge()).await()
+            AccountDeletions.profileSeen(context, me.uid)
             return
         }
         val wanted = LocalChatStore.getInstance(context).myCode.value
@@ -160,6 +184,7 @@ class FirestoreChatBackend(
                 codeRef.set(mapOf("uid" to me.uid)).await()
                 privateMetaRef.set(mapOf("code" to code), SetOptions.merge()).await()
                 userRef.set(base, SetOptions.merge()).await()
+                AccountDeletions.profileSeen(context, me.uid)
                 _myCode.value = code
                 return
             }
@@ -186,6 +211,7 @@ class FirestoreChatBackend(
     }
 
     override suspend fun addFriend(name: String, code: String): Result<ChatFriend> = runCatching {
+        check(!stopped) { "signed out" }
         val normalized = LocalChatStore.normalizeFriendCode(code)
         val uid = db.collection("codes").document(normalized).get().await().getString("uid")
             ?: throw IllegalArgumentException("unknown code")
@@ -225,6 +251,7 @@ class FirestoreChatBackend(
     ) {
         val words = text.trim()
         if (words.isEmpty() && track == null && image == null && playlist == null && audio == null) return
+        if (stopped) return
         val chat = db.collection("chats").document(friendId)
         val message = mutableMapOf<String, Any?>(
             "from" to me.uid,
@@ -342,6 +369,7 @@ class FirestoreChatBackend(
     }
 
     override fun setReaction(friendId: String, messageId: String, emoji: String?) {
+        if (stopped) return
         val message = messages[friendId]?.firstOrNull { it.id == messageId } ?: return
         val clean = emoji?.trim()?.take(16)?.takeIf { it.isNotEmpty() }
         val next = if (clean != null && message.effectiveMyReaction == clean) null else clean
@@ -366,6 +394,7 @@ class FirestoreChatBackend(
     }
 
     override fun deleteMessage(friendId: String, messageId: String) {
+        if (stopped) return
         val list = messages[friendId] ?: return
         val message = list.firstOrNull { it.id == messageId } ?: return
         if (!message.fromMe) return
@@ -374,6 +403,7 @@ class FirestoreChatBackend(
     }
 
     private fun updateChat(chatId: String, fields: Map<FieldPath, Any>) {
+        if (stopped) return
         val list = fields.entries.toList().ifEmpty { return }
         val rest = list.drop(1).flatMap { listOf(it.key, it.value) }.toTypedArray()
         db.collection("chats").document(chatId)
@@ -401,7 +431,7 @@ class FirestoreChatBackend(
         chatListeners[id] = listeners
         // The friend's own name, photo and @username, as they change them.
         e2e.watch(other)
-        listeners += db.collection("users").document(other).addSnapshotListener { user, _ ->
+        listeners += db.collection("users").document(other).addSnapshotListener(MetadataChanges.INCLUDE) { user, _ ->
             if (user != null) {
                 profiles[other] = user
                 publish()
@@ -514,15 +544,18 @@ class FirestoreChatBackend(
             .filter { it.key !in hidden }
             .map { (id, chat) ->
                 val profile = profiles[chat.other]
+                val deleted = profile != null && missing(profile)
                 val friend = ChatFriend(
                     id = id,
-                    name = chat.nickname ?: profile?.getString("name")?.takeIf { it.isNotBlank() } ?: "…",
+                    name = if (deleted) context.getString(R.string.delete_account_deleted_friend)
+                        else chat.nickname ?: profile?.getString("name")?.takeIf { it.isNotBlank() } ?: "…",
                     code = profile?.getString("code").orEmpty(),
                     addedAt = chat.createdAt,
                     uid = chat.other,
                     photoUrl = profile?.let { ProfileStore.photoOf(it) },
                     username = profile?.getString("username")?.takeIf { it.isNotBlank() },
                     ownName = profile?.getString("name")?.takeIf { it.isNotBlank() },
+                    deleted = deleted,
                 )
                 ChatThread(
                     friend = friend,
@@ -569,6 +602,12 @@ class FirestoreChatBackend(
 
         /** "Typing" goes out at most this often while the listener keeps typing. */
         private const val TYPING_EVERY_MS = 4_000L
+
+        /**
+         * The server says there is no such document, not only this phone's copy. Listeners need
+         * [MetadataChanges.INCLUDE] to be told when the one becomes the other.
+         */
+        internal fun missing(doc: DocumentSnapshot): Boolean = !doc.exists() && !doc.metadata.isFromCache
 
         /** The conversation of two listeners: both uids, sorted, so either finds the same one. */
         fun chatIdWith(a: String, b: String): String = listOf(a, b).sorted().joinToString("_")
@@ -663,7 +702,8 @@ object ChatHub {
 
     fun backend(context: Context, user: LFlyUser?): ChatBackend {
         val app = context.applicationContext
-        if (user == null) {
+        // An account being deleted counts as signed out, even for a screen that has not noticed yet.
+        if (user == null || user.uid == LFlyAccount.leaving.value?.uid) {
             // Signing out: the server's conversations and their badge go away.
             if (online != null) {
                 online?.stop()

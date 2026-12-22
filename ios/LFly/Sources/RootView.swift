@@ -22,6 +22,7 @@ struct RootView: View {
     @State private var showDevices = false
     @State private var showParty = false
     @State private var showProfile = false
+    @State private var showJam = false
     /// `-collection favorites|history|downloads`: one of the Library's own pages.
     @State private var testCollection = ["favorites", "history", "downloads"].contains(UserDefaults.standard.string(forKey: "collection") ?? "")
     @State private var showMonth = false
@@ -84,6 +85,9 @@ struct RootView: View {
             NavigationStack { SettingsView(initialPage: settingsPageArg) }
         }
         .sheet(isPresented: $showProfile) { NavigationStack { ChatProfileView() } }
+        .sheet(isPresented: $showJam) {
+            if let jam = chat.activeJam { JamSheet(threadId: jam.threadId) }
+        }
         .sheet(isPresented: $testCollection) {
             NavigationStack {
                 switch UserDefaults.standard.string(forKey: "collection") {
@@ -181,11 +185,12 @@ struct RootView: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
-        .tabViewBottomAccessory {
-            MiniPlayer()
-                .contentShape(.rect)
-                .onTapGesture { if player.current != nil { showPlayer = true } }
-        }
+        .modifier(MiniPlayerAccessory(
+            // As on the phone: only with something playing or a Jam on, and never over a conversation.
+            shown: (player.current != nil || chat.activeJam != nil) && !(tab == .chat && chatConversationOpen)
+        ) {
+            if player.current != nil { showPlayer = true } else { showJam = true }
+        })
     }
 
     private var flatShell: some View {
@@ -329,6 +334,24 @@ extension RootView {
         if d.bool(forKey: "standby") {
             showStandBy = true
         }
+    }
+}
+
+/// The mini player over the tab bar, gone when there is nothing to show in it.
+private struct MiniPlayerAccessory: ViewModifier {
+    let shown: Bool
+    let open: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.1, *) {
+            content.tabViewBottomAccessory(isEnabled: shown) { bar }
+        } else {
+            content.tabViewBottomAccessory { if shown { bar } }
+        }
+    }
+
+    private var bar: some View {
+        MiniPlayer().contentShape(.rect).onTapGesture(perform: open)
     }
 }
 

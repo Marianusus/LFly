@@ -25,6 +25,8 @@ data class ChatFriend(
     val username: String? = null,
     /** The name the friend chose on their profile ([name] may be this listener's nickname). */
     val ownName: String? = null,
+    /** Their LFly account no longer exists: what they wrote before is all there is. */
+    val deleted: Boolean = false,
 )
 
 /** The message a reply answers, as the reply shows it. */
@@ -259,7 +261,15 @@ class LocalChatStore private constructor(private val file: File) : ChatBackend {
         if (saved.code.isBlank()) commit(saved.copy(code = newFriendCode()))
     }
 
-    override val myCode: StateFlow<String> = MutableStateFlow(saved.code)
+    private val _myCode = MutableStateFlow(saved.code)
+    override val myCode: StateFlow<String> = _myCode.asStateFlow()
+
+    /** Forgets friends and messages, and takes a new friend code (the account was deleted). */
+    @Synchronized
+    fun reset() {
+        commit(Saved(code = newFriendCode()))
+        _myCode.value = saved.code
+    }
 
     override suspend fun addFriend(name: String, code: String): Result<ChatFriend> = Result.success(addLocal(name, code))
 

@@ -129,50 +129,55 @@ struct DevicesView: View {
         @Bindable var connect = connect
         NavigationStack {
             List {
-                if let f = connect.following {
-                    Section("Controlli") { RemoteView(peer: f) }
-                }
-                Section {
-                    NavigationLink { PartyView() } label: {
-                        Label("LFly Party", systemImage: "party.popper.fill")
+                Group {
+                    if let f = connect.following {
+                        Section("Controlli") { RemoteView(peer: f) }
                     }
-                }
-                Section {
-                    if connect.peers.isEmpty {
-                        Label("Cerco telefoni e computer con LFly sulla stessa Wi-Fi…", systemImage: "wifi")
-                            .foregroundStyle(.secondary)
-                            .symbolEffect(.variableColor.iterative, isActive: !theme.motionReduced)
+                    Section {
+                        NavigationLink { PartyView() } label: {
+                            Label("LFly Party", systemImage: "party.popper.fill")
+                        }
                     }
-                    ForEach(connect.peers, id: \.id) { p in
-                        Button {
-                            if connect.following?.id == p.id { connect.disconnect() } else { connect.follow(p) }
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: p.kind == "phone" ? "iphone" : p.kind == "watch" ? "applewatch" : "laptopcomputer")
-                                    .frame(width: 28)
-                                VStack(alignment: .leading) {
-                                    Text(p.name)
-                                    if p.sameAccount {
-                                        Text("Stesso account: la libreria è la stessa").font(.caption).foregroundStyle(.secondary)
+                    Section {
+                        if connect.peers.isEmpty {
+                            Label("Cerco telefoni e computer con LFly sulla stessa Wi-Fi…", systemImage: "wifi")
+                                .foregroundStyle(.secondary)
+                                .symbolEffect(.variableColor.iterative, isActive: !theme.motionReduced)
+                        }
+                        ForEach(connect.peers, id: \.id) { p in
+                            Button {
+                                if connect.following?.id == p.id { connect.disconnect() } else { connect.follow(p) }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: p.kind == "phone" ? "iphone" : p.kind == "watch" ? "applewatch" : "laptopcomputer")
+                                        .frame(width: 28)
+                                    VStack(alignment: .leading) {
+                                        Text(p.name)
+                                        if p.sameAccount {
+                                            Text("Stesso account: la libreria è la stessa").font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    if connect.following?.id == p.id {
+                                        Image(systemName: "checkmark").foregroundStyle(.tint)
+                                            .transition(theme.transition(.lflyPop))
                                     }
                                 }
-                                Spacer()
-                                if connect.following?.id == p.id {
-                                    Image(systemName: "checkmark").foregroundStyle(.tint)
-                                        .transition(theme.transition(.lflyPop))
-                                }
+                                .contentShape(.rect)
                             }
-                            .contentShape(.rect)
+                            .buttonStyle(PressScale(scale: Motion.rowPressScale))
+                            .transition(theme.transition(.lflyLift))
                         }
-                        .buttonStyle(PressScale(scale: Motion.rowPressScale))
-                        .transition(theme.transition(.lflyLift))
+                    } header: {
+                        Text("Dispositivi")
+                    } footer: {
+                        Text("Tocca un dispositivo per comandarlo da qui. Con lo stesso account YouTube Music, preferiti, playlist e cronologia restano uguali da soli.")
                     }
-                } header: {
-                    Text("Dispositivi")
-                } footer: {
-                    Text("Tocca un dispositivo per comandarlo da qui. Con lo stesso account YouTube Music, preferiti, playlist e cronologia restano uguali da soli.")
                 }
+                .listRowBackground(theme.glassTint)
             }
+            .phonePage()
+            .tint(theme.accent)
             .animation(theme.fade(Motion.smooth), value: connect.peers.map(\.id))
             .animation(theme.fade(Motion.bouncy), value: connect.following?.id)
             .sensoryFeedback(.selection, trigger: connect.following?.id)

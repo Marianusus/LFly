@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
@@ -308,6 +309,9 @@ open class StreamResolver(
         /** ...and when it did not answer in time: maybe only slow, so shorter, growing up to [REFUSED_PAUSE_MS]. */
         const val SILENT_PAUSE_MS = 60_000L
 
+        /** How often a search looks whether the source another one is trying has answered. */
+        private const val TRIAL_CHECK_MS = 100L
+
         /** With every source paused, this many are asked anyway, the ones paused longest. */
         private const val SOURCES_ASKED_ANYWAY = 2
 
@@ -375,6 +379,12 @@ open class StreamResolver(
         val base = cacheKeyBase(track.id, track.title, track.artist)
         val now = clock()
         failedSearches.entries.removeIf { it.key.startsWith("$base@") && now - it.value >= TAP_RETRY_MS }
+    }
+
+    /** True while the failure of a search for [track] is remembered: asking again would not search. */
+    fun hasJustFailed(track: Track): Boolean {
+        val failedAt = failedSearches[buildCacheKey(track.id, track.title, track.artist, TrackSourcePreferences.effective(track.id))]
+        return failedAt != null && clock() - failedAt < FAILURE_MEMORY_MS
     }
 
     /**
@@ -521,7 +531,6 @@ open class StreamResolver(
             durationMs = track.durationMs,
             skipMonochrome = !isLocal && !isVideo,
             videoId = videoIdOf(track),
-            canUseYouTube = !isLocal,
             answerBy = answerBy
         )
     }
@@ -566,7 +575,8 @@ open class StreamResolver(
                 durationMs = track.durationMs,
                 quality = quality,
                 skipMonochrome = true,
-                videoId = videoIdOf(track)
+                videoId = videoIdOf(track),
+                youTubeFollows = true
             )
             if (tiered != null) {
                 Log.i(TAG, "✓ DOWNLOAD STREAM RESOLVED for '${track.title}' ($quality): " +
@@ -582,7 +592,8 @@ open class StreamResolver(
             artist = track.artist,
             durationMs = track.durationMs,
             quality = quality,
-            skipMonochrome = !wantsLossless
+            skipMonochrome = !wantsLossless,
+            youTubeFollows = true
         )
         if (resolved != null) {
             Log.i(TAG, "✓ DOWNLOAD STREAM RESOLVED for '${track.title}' ($quality): " +
@@ -601,7 +612,7 @@ open class StreamResolver(
         durationMs: Long? = null
     ): StreamSource? = withContext(dispatcher) {
         sharedSearch(buildCacheKey(null, title, artist), "'$title - $artist'") { answerBy ->
-            resolveTieredStream(title, artist, durationMs ?: 0L, canUseYouTube = false, answerBy = answerBy)
+            resolveTieredStream(title, artist, durationMs ?: 0L, answerBy = answerBy)
         }
     }
 
@@ -618,10 +629,11 @@ open class StreamResolver(
 
     /**
      * Monochrome found the song but then could not deliver it fast enough (playback stalled on its
-     * stream): the next songs come from YouTube Music for [MONOCHROME_PAUSE_MS].
+     * stream): the next songs come from YouTube Music for [MONOCHROME_PAUSE_MS], also when a search
+     * already under way finds its song there.
      */
     fun pauseMonochrome(reason: String) {
-        sourcePauses.start(EndpointType.MONOCHROME, MONOCHROME_PAUSE_MS)
+        sourcePauses.start(EndpointType.MONOCHROME, MONOCHROME_PAUSE_MS, firm = true)
         Log.w(TAG, "Monochrome paused for ${MONOCHROME_PAUSE_MS / 60_000} min: $reason")
     }
 
@@ -665,13 +677,22 @@ open class StreamResolver(
         }
     }
 
-    /**
-     * One source to ask. [checked] when what it finds is certainly the song: asked by its id, or
-     * compared by title, artist and length. Cobalt and Piped take the first result of a search by name.
-     */
+    /** How sure a source is that what it finds is the song. */
+    private enum class Match {
+        /** The first result of a search by name. */
+        FIRST_RESULT,
+
+        /** Compared by title, artist and a length up to 20 seconds off. */
+        LOOSE,
+
+        /** Asked by its id, or compared by title, artist and a length within 8 seconds. */
+        SURE
+    }
+
+    /** One source to ask. */
     private class Source(
         val type: EndpointType,
-        val checked: Boolean = true,
+        val match: Match = Match.SURE,
         val refusedPauseMs: Long = REFUSED_PAUSE_MS,
         val silentPauseMs: Long = SILENT_PAUSE_MS,
         val request: suspend () -> Result<StreamSource>
@@ -679,9 +700,18 @@ open class StreamResolver(
 
     /**
      * [source]'s playable full stream, or null: also when it is paused. One that refuses or stays
-     * silent for [limitMs] is paused; one that merely lacks the song is not.
+     * silent for [limitMs] is paused; one that merely lacks the song is not. With [awaitTrial], when
+     * another song is trying the source again, its outcome is waited for instead of giving up.
      */
-    private suspend fun ask(source: Source, limitMs: Long, evenIfPaused: Boolean = false): StreamSource? {
+    private suspend fun ask(
+        source: Source,
+        limitMs: Long,
+        evenIfPaused: Boolean = false,
+        awaitTrial: Boolean = false
+    ): StreamSource? {
+        if (awaitTrial) withTimeoutOrNull(limitMs) {
+            while (sourcePauses.isBeingTried(source.type)) delay(TRIAL_CHECK_MS)
+        }
         if (!sourcePauses.enter(source.type, evenIfPaused)) {
             Log.d(TAG, "${source.type} is paused: skipped")
             return null
@@ -732,9 +762,9 @@ open class StreamResolver(
 
     /**
      * Asks [sources], best first, all together. The first stream wins, unless a better source
-     * brings its own within [FALLBACK_GRACE_MS]; the others are cancelled. A stream that is not
-     * [Source.checked] waits for the sources that are, until [answerBy]: speed must not turn a
-     * search by name into the wrong song.
+     * brings its own within [FALLBACK_GRACE_MS]; the others are cancelled. A stream waits for the
+     * sources with a surer [Match] than its own, until [answerBy]: speed must not turn a search by
+     * name into the wrong song.
      */
     private suspend fun askTogether(
         sources: List<Source>,
@@ -742,12 +772,13 @@ open class StreamResolver(
         answerBy: Long,
         evenIfPaused: Boolean = false
     ): StreamSource? {
-        val asked = sources.map { it to searchScope.async { ask(it, limitMs, evenIfPaused) } }
+        val asked = sources.map { it to searchScope.async { ask(it, limitMs, evenIfPaused, awaitTrial = true) } }
         try {
             var best = firstAnswer(asked) ?: return null
-            if (!best.first.checked) {
+            while (true) {
+                val surer = asked.filter { it.first.match > best.first.match }
                 val timeLeft = answerBy - clock() - FALLBACK_GRACE_MS
-                withTimeoutOrNull(timeLeft) { firstAnswer(asked.filter { it.first.checked }) }?.let { best = it }
+                best = withTimeoutOrNull(timeLeft) { firstAnswer(surer) } ?: break
             }
             val better = asked.takeWhile { it !== best }
             return (withTimeoutOrNull(FALLBACK_GRACE_MS) { firstAnswer(better) } ?: best).second.await()
@@ -900,8 +931,11 @@ open class StreamResolver(
      * Everything but YouTube Music: Monochrome first (unless [skipMonochrome]), then the fallbacks
      * together. With [videoId] Invidious and Cobalt are asked for that very video.
      *
-     * When all sources are on pause, YouTube Music included, the two paused longest are quickly
-     * asked anyway, so the app is never stuck. Not YouTube itself: its pause is always kept.
+     * When the fallbacks are all on pause, nothing is left to ask: the two sources paused longest are
+     * quickly asked anyway, so the app is never stuck. If one answers, what stopped them all (a
+     * moment without connection) is over and the others are back too. Not YouTube Music: it has had
+     * its turn, or its pause is kept. With [youTubeFollows] (a download) it is asked after this, so
+     * first it must be on pause too.
      */
     private suspend fun resolveTieredStream(
         title: String,
@@ -910,7 +944,7 @@ open class StreamResolver(
         quality: AudioQuality? = null,
         skipMonochrome: Boolean = false,
         videoId: String? = null,
-        canUseYouTube: Boolean = true,
+        youTubeFollows: Boolean = false,
         answerBy: Long = Long.MAX_VALUE
     ): StreamSource? {
         val cleanTitle = sanitizeTitle(title, artist)
@@ -925,7 +959,7 @@ open class StreamResolver(
                 jioSaavnFallbackClient.updateMirrors(apiHealthManager.getActiveMirrors(EndpointType.JIOSAAVN))
                 jioSaavnFallbackClient.resolveStream(cleanTitle, cleanArtist, wanted, durationMs.takeIf { it > 0 })
             },
-            Source(EndpointType.INVIDIOUS) {
+            Source(EndpointType.INVIDIOUS, if (videoId != null) Match.SURE else Match.LOOSE) {
                 invidiousStreamResolver.updateInstances(apiHealthManager.getActiveMirrors(EndpointType.INVIDIOUS))
                 if (videoId != null) {
                     invidiousStreamResolver.resolveByVideoId(videoId, wanted)
@@ -933,7 +967,7 @@ open class StreamResolver(
                     invidiousStreamResolver.resolveStream(cleanTitle, cleanArtist, wanted, durationMs)
                 }
             },
-            Source(EndpointType.COBALT, checked = videoId != null) {
+            Source(EndpointType.COBALT, if (videoId != null) Match.SURE else Match.FIRST_RESULT) {
                 cobaltAudioResolver.updateInstances(apiHealthManager.getActiveMirrors(EndpointType.COBALT))
                 if (videoId != null) {
                     cobaltAudioResolver.resolveByVideoId(videoId, wanted)
@@ -941,7 +975,7 @@ open class StreamResolver(
                     cobaltAudioResolver.resolveStream(cleanTitle, cleanArtist, wanted, durationMs)
                 }
             },
-            Source(EndpointType.PIPED, checked = false) {
+            Source(EndpointType.PIPED, Match.FIRST_RESULT) {
                 pipedInvidiousClient.updateInstances(
                     apiHealthManager.getActiveMirrors(EndpointType.PIPED),
                     apiHealthManager.getActiveMirrors(EndpointType.INVIDIOUS)
@@ -950,13 +984,17 @@ open class StreamResolver(
             }
         )
 
-        val everySource = listOf(monochrome) + fallbacks
-        val allPaused = everySource.all { sourcePauses.isPaused(it.type) } && (!canUseYouTube || youTubePaused())
-        if (!allPaused) return askTogether(fallbacks, TIER_TIMEOUT_MS, answerBy)
+        val nothingLeft = fallbacks.all { sourcePauses.isPaused(it.type) } && (!youTubeFollows || youTubePaused())
+        if (!nothingLeft) return askTogether(fallbacks, TIER_TIMEOUT_MS, answerBy)
 
-        val anyway = sourcePauses.longestPausedFirst(everySource.map { it.type }).take(SOURCES_ASKED_ANYWAY)
+        // A download that did not want Monochrome's lossless file does not get it here either.
+        val paused = (if (youTubeFollows && skipMonochrome) fallbacks else listOf(monochrome) + fallbacks)
+            .filter { sourcePauses.isPaused(it.type) }
+        val anyway = sourcePauses.longestPausedFirst(paused.map { it.type }).take(SOURCES_ASKED_ANYWAY)
         Log.w(TAG, "Every source is paused: asking $anyway anyway")
-        return askTogether(everySource.filter { it.type in anyway }, BLACKOUT_THRESHOLD_MS, answerBy, evenIfPaused = true)
+        val found = askTogether(paused.filter { it.type in anyway }, BLACKOUT_THRESHOLD_MS, answerBy, evenIfPaused = true)
+        if (anyway.any { !sourcePauses.isPaused(it) }) sourcePauses.endAll()
+        return found
     }
 
     private fun youTubePaused(): Boolean =
@@ -974,6 +1012,12 @@ open class StreamResolver(
         }
 
         val start = clock()
+        val network = networkChanges.get()
+        fun failed(error: String?) {
+            // Refused on the network just left: it says nothing about this one.
+            if (network != networkChanges.get()) apiHealthManager.giveBackTurn(endpointUrl)
+            else apiHealthManager.recordFailure(endpointUrl, error)
+        }
         return try {
             val source = withTimeoutOrNull(TIER_TIMEOUT_MS) {
                 if (override != null) override(track) else youTubeMusicClient.resolveStream(track)
@@ -990,15 +1034,17 @@ open class StreamResolver(
                 source.copy(isPreview = false, provider = "YouTube Music")
             } else {
                 val err = if (source == null) "YouTube Music timeout/empty" else "Unplayable YouTube Music stream"
-                apiHealthManager.recordFailure(endpointUrl, err)
+                failed(err)
                 Log.w(TAG, "YouTube Music /player failed: $err")
                 null
             }
         } catch (e: CancellationException) {
-            apiHealthManager.giveBackTurn(endpointUrl)
+            // Cut off by the limit of the search after a long silence: that is its answer.
+            if (clock() - start >= BLACKOUT_THRESHOLD_MS) failed("YouTube Music did not answer in time")
+            else apiHealthManager.recordCancelled(endpointUrl)
             throw e
         } catch (e: Exception) {
-            apiHealthManager.recordFailure(endpointUrl, e.message)
+            failed(e.message)
             Log.w(TAG, "YouTube Music /player exception: ${e.message}")
             null
         }

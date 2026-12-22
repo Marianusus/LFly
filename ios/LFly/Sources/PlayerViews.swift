@@ -19,8 +19,33 @@ struct MiniPlayer: View {
     @State private var skips = 0
 
     var body: some View {
+        if player.current == nil, let jam = chat.activeJam { idleJam(jam) } else { bar }
+    }
+
+    /// A Jam with no song yet: who it is with, and the way in.
+    private func idleJam(_ jam: ChatJamState) -> some View {
+        let colors = [Color(red: 1, green: 0x6B / 255, blue: 0x9A / 255), Color(red: 0xA6 / 255, green: 0x6B / 255, blue: 1)]
+        let gradient = LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing)
+        return HStack(spacing: 10) {
+            Image(systemName: "headphones").font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 32, height: 32).background(gradient, in: .circle)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Jam · \(jam.hostName)").font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.ink)
+                Text(L10n.t("In attesa di un brano…")).font(.system(size: 12)).foregroundStyle(colors[0])
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            Text(L10n.t("Apri")).font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
+                .padding(.horizontal, 12).padding(.vertical, 6).background(gradient, in: .capsule)
+        }
+        .padding(.horizontal, 12)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private var bar: some View {
         let inline = placement == .inline
-        HStack(spacing: inline ? 8 : 10) {
+        return HStack(spacing: inline ? 8 : 10) {
             HStack(spacing: inline ? 8 : 10) {
             Artwork(url: player.current?.coverUrl, radius: inline ? 6 : 8)
                 .frame(width: inline ? 28 : 40, height: inline ? 28 : 40)

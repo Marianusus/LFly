@@ -186,14 +186,14 @@ open class JioSaavnFallbackClient(
     /**
      * Searches JioSaavn for songs matching a query.
      * Iterates over the REST mirrors that are not paused, with active blackout detection (<=3.5s timeout).
-     * If none has the song, transparently falls back to official DES API.
+     * If none has the song, transparently falls back to official DES API, and with every mirror on
+     * pause to the one paused longest: the official API often answers with nothing where they do not.
      */
     suspend fun searchSongs(query: String, limit: Int = 10): Result<List<JioSaavnSong>> = withContext(Dispatchers.IO) {
         val prioritized = getPrioritizedMirrors().filter { isMirrorHealthy(it) }
         var answered = false
 
-        // 1. Try healthy REST mirrors in priority order
-        for (mirror in prioritized) {
+        suspend fun songsFrom(mirror: String): List<JioSaavnSong>? {
             val start = System.currentTimeMillis()
             val restResult = searchRestMirror(mirror, query, limit)
             val latency = System.currentTimeMillis() - start
@@ -203,7 +203,7 @@ open class JioSaavnFallbackClient(
                 if (songs.isNotEmpty()) {
                     pauses.end(normalizeUrl(mirror))
                     healthCallback?.invoke(mirror, true, latency, null)
-                    return@withContext Result.success(songs)
+                    return songs
                 }
             } else if (restResult.exceptionOrNull() is NoMatchException) {
                 answered = true
@@ -213,7 +213,11 @@ open class JioSaavnFallbackClient(
                 healthCallback?.invoke(mirror, false, latency, err)
                 Log.w(TAG, "Mirror $mirror blackout or search failed: $err. Instantly rotating to next mirror...")
             }
+            return null
         }
+
+        // 1. Try healthy REST mirrors in priority order
+        for (mirror in prioritized) songsFrom(mirror)?.let { return@withContext Result.success(it) }
 
         // 2. Fallback to official JioSaavn API with DES decryption
         val officialStart = System.currentTimeMillis()
@@ -231,6 +235,12 @@ open class JioSaavnFallbackClient(
             val err = officialResult.exceptionOrNull()?.message
             healthCallback?.invoke(OFFICIAL_BASE_URL, false, officialLatency, err)
             Log.e(TAG, "Official JioSaavn fallback failed: $err")
+        }
+
+        // 3. Every mirror on pause: the one paused longest
+        if (prioritized.isEmpty()) {
+            pauses.longestPausedFirst(getPrioritizedMirrors().map { normalizeUrl(it) }).firstOrNull()
+                ?.let { songsFrom(it) }?.let { return@withContext Result.success(it) }
         }
 
         val message = "All JioSaavn mirrors and official fallback failed for query '$query'"

@@ -296,6 +296,11 @@ impl DevicePublic {
     }
 }
 
+/// Removes this computer's private keys for `uid` (its account was deleted).
+pub fn forget_device(uid: &str) {
+    super::secret_store::delete(&format!("e2e-device-{uid}"));
+}
+
 /// This computer's device id and keys for `uid`, created once and kept in the system keyring.
 /// `Err` when the keyring cannot be read right now: never replace keys that may still exist.
 pub fn load_or_create_device(uid: &str) -> Result<(String, DeviceKeys), String> {

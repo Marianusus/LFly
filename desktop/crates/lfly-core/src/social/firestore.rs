@@ -5,17 +5,13 @@
 
 use serde_json::{json, Map, Value};
 
-use super::FIREBASE_PROJECT_ID;
+use super::http::Http;
 
 const BASE_DOC_PREFIX: &str = "projects/lfly-c6a50/databases/(default)/documents";
 
 pub fn doc_name(rel_path: &str) -> String {
     let clean = rel_path.trim_start_matches('/');
     format!("{BASE_DOC_PREFIX}/{clean}")
-}
-
-fn rest_root() -> String {
-    format!("https://firestore.googleapis.com/v1/projects/{FIREBASE_PROJECT_ID}/databases/(default)/documents")
 }
 
 /// Decoded Firestore document (`name` + raw `fields` map).
@@ -222,11 +218,31 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> Option<i64> {
 /// Fetches a document by relative path (e.g. `users/{uid}`).
 /// Returns `Ok(None)` for 404 Not Found or 403 Permission Denied (e.g. friend hasn't shared `now`).
 pub async fn get_doc(
-    http: &reqwest::Client,
+    http: &Http,
     id_token: &str,
     rel_path: &str,
 ) -> Result<Option<FsDoc>, String> {
-    let url = format!("{}/{}", rest_root(), rel_path.trim_start_matches('/'));
+    Ok(get_or_refused(http, id_token, rel_path).await?.unwrap_or_default())
+}
+
+/// As [get_doc], but `None` only when the document does not exist: a refusal is an error.
+pub async fn find_doc(
+    http: &Http,
+    id_token: &str,
+    rel_path: &str,
+) -> Result<Option<FsDoc>, String> {
+    get_or_refused(http, id_token, rel_path)
+        .await?
+        .ok_or_else(|| format!("Firestore GET {rel_path}: 403"))
+}
+
+/// The document (`Some(None)`: it does not exist), or `None` when the rules refuse it.
+async fn get_or_refused(
+    http: &Http,
+    id_token: &str,
+    rel_path: &str,
+) -> Result<Option<Option<FsDoc>>, String> {
+    let url = format!("{}/{}", http.documents(), rel_path.trim_start_matches('/'));
     let resp = http
         .get(&url)
         .bearer_auth(id_token)
@@ -234,8 +250,10 @@ pub async fn get_doc(
         .await
         .map_err(|e| format!("Firestore GET {rel_path}: {e}"))?;
     let status = resp.status();
-    if status.as_u16() == 404 || status.as_u16() == 403 {
-        return Ok(None);
+    match status.as_u16() {
+        404 => return Ok(Some(None)),
+        403 => return Ok(None),
+        _ => {}
     }
     let v: Value = resp
         .json()
@@ -244,16 +262,17 @@ pub async fn get_doc(
     if !status.is_success() {
         return Err(format!("Firestore GET {rel_path} ({status}): {v}"));
     }
-    Ok(FsDoc::from_value(&v))
+    Ok(Some(FsDoc::from_value(&v)))
 }
 
 /// Deletes a document by relative path. 404 is treated as success.
 pub async fn delete_doc(
-    http: &reqwest::Client,
+    http: &Http,
     id_token: &str,
     rel_path: &str,
 ) -> Result<(), String> {
-    let url = format!("{}/{}", rest_root(), rel_path.trim_start_matches('/'));
+    let _open = http.writing().await?;
+    let url = format!("{}/{}", http.documents(), rel_path.trim_start_matches('/'));
     let resp = http
         .delete(&url)
         .bearer_auth(id_token)
@@ -271,14 +290,15 @@ pub async fn delete_doc(
 
 /// Commits one or more Firestore `Write` objects atomically via `documents:commit`.
 pub async fn commit(
-    http: &reqwest::Client,
+    http: &Http,
     id_token: &str,
     writes: Vec<Value>,
 ) -> Result<(), String> {
     if writes.is_empty() {
         return Ok(());
     }
-    let url = format!("{}:commit", rest_root());
+    let _open = http.writing().await?;
+    let url = format!("{}:commit", http.documents());
     let resp = http
         .post(&url)
         .bearer_auth(id_token)
@@ -335,17 +355,17 @@ pub fn write_update(
 
 /// Runs a `structuredQuery` under `parent_rel_path` (empty string for root `documents`).
 pub async fn run_query(
-    http: &reqwest::Client,
+    http: &Http,
     id_token: &str,
     parent_rel_path: &str,
     structured_query: Value,
 ) -> Result<Vec<FsDoc>, String> {
     let url = if parent_rel_path.is_empty() {
-        format!("{}:runQuery", rest_root())
+        format!("{}:runQuery", http.documents())
     } else {
         format!(
             "{}/{}:runQuery",
-            rest_root(),
+            http.documents(),
             parent_rel_path.trim_start_matches('/')
         )
     };

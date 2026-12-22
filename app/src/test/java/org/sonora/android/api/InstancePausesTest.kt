@@ -110,6 +110,24 @@ class InstancePausesTest {
         assertEquals(listOf(failing.url to false, good.url to true, good.url to true), reported)
     }
 
+    /** The official service answers "nothing" where the mirrors have the song, as in the phone's log. */
+    @Test
+    fun `with every JioSaavn mirror on pause the one paused longest is still asked`() = runBlocking {
+        val good = instance(
+            "200 OK",
+            """{"data":{"results":[{"id":"1","name":"Song","duration":"200","artists":{"primary":[{"name":"Singer"}]},
+               "downloadUrl":[{"quality":"320kbps","url":"https://aac.saavncdn.com/test_320.mp4"}]}]}}"""
+        )
+        val other = instance("404 Not Found")
+        val client = JioSaavnFallbackClient(listOf(good.url, other.url), clock = { now++ })
+        client.markMirrorDegraded(good.url, "slow for a moment")
+        client.markMirrorDegraded(other.url, "slow for a moment")
+
+        assertTrue(client.resolveStream("Song", "Singer").isSuccess)
+        assertEquals(0, other.requests.get())
+        assertTrue(client.isMirrorHealthy(good.url))
+    }
+
     @Test
     fun `an Invidious instance without the song is not paused`() = runBlocking {
         val empty = instance("200 OK", "[]")

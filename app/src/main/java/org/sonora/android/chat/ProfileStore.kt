@@ -6,6 +6,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -113,7 +114,8 @@ object ProfileStore {
 
     val USERNAME = Regex("^[a-z0-9._]{3,24}$")
 
-    private val db by lazy { FirebaseFirestore.getInstance() }
+    /** Asked for each time: deleting the account closes the old one to erase its offline copy. */
+    private val db get() = FirebaseFirestore.getInstance()
     private var scope: CoroutineScope? = null
     private var uid: String? = null
     private var meListener: ListenerRegistration? = null
@@ -151,7 +153,12 @@ object ProfileStore {
         _showPresence.value = prefs.getBoolean(KEY_PRESENCE, true)
         val s = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         scope = s
-        meListener = db.collection("users").document(uid).addSnapshotListener { doc, _ ->
+        meListener = db.collection("users").document(uid).addSnapshotListener(MetadataChanges.INCLUDE) { doc, _ ->
+            if (doc != null && _me.value != null && FirestoreChatBackend.missing(doc)) {
+                // It was there a moment ago: the account was deleted from another device.
+                org.sonora.android.account.AccountDeletions.goneElsewhere(app, uid)
+                return@addSnapshotListener
+            }
             if (doc != null && doc.exists()) {
                 val profile = toProfile(doc)
                 _me.value = if (myPrivateCode.isNotBlank()) profile.copy(code = myPrivateCode) else profile
@@ -292,8 +299,19 @@ object ProfileStore {
     fun profile(friendUid: String): Flow<LFlyProfile?> {
         DemoChat.active.value?.let { return flowOf(it.profiles[friendUid]) }
         return callbackFlow {
-            val reg = db.collection("users").document(friendUid).addSnapshotListener { doc, _ ->
-                trySend(doc?.takeIf { it.exists() }?.let { toProfile(it) })
+            val reg = db.collection("users").document(friendUid).addSnapshotListener(MetadataChanges.INCLUDE) { doc, _ ->
+                trySend(
+                    when {
+                        doc == null -> null
+                        doc.exists() -> toProfile(doc)
+                        FirestoreChatBackend.missing(doc) -> LFlyProfile(
+                            uid = friendUid,
+                            name = org.sonora.android.SonoraApp.instance.getString(org.sonora.android.R.string.delete_account_deleted_friend),
+                            username = "", bio = "", photoUrl = null, code = "",
+                        )
+                        else -> null
+                    }
+                )
             }
             awaitClose { reg.remove() }
         }
@@ -526,7 +544,7 @@ object ProfileStore {
     @OptIn(FlowPreview::class)
     private suspend fun shareFriendsWhileOn(uid: String, backend: FirestoreChatBackend) {
         val friends = backend.threads
-            .map { list -> list.mapNotNull { t -> t.friend.uid?.let { FriendEntry(it, t.friend.ownName ?: t.friend.name, t.friend.username.orEmpty()) } } }
+            .map { list -> list.mapNotNull { t -> t.friend.uid?.takeUnless { t.friend.deleted }?.let { FriendEntry(it, t.friend.ownName ?: t.friend.name, t.friend.username.orEmpty()) } } }
             .distinctUntilChanged()
         combine(showFriends, friends) { on, list -> on to list }
             .debounce(3_000)

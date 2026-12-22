@@ -92,6 +92,9 @@ class ApiHealthManager(
     private val healthMap = ConcurrentHashMap<String, ProviderHealth>()
     private val pauses = Pauses<String>(MAX_COOLDOWN_MS, clock)
 
+    /** Requests cancelled one after another before the endpoint had answered. */
+    private val unanswered = ConcurrentHashMap<String, Int>()
+
     /** Endpoints whose last real request failed. */
     private val refused = ConcurrentHashMap.newKeySet<String>()
 
@@ -226,17 +229,35 @@ class ApiHealthManager(
     /**
      * Asks for a turn at an endpoint: false while its breaker is open. Once the pause is over one
      * request gets through, and its [recordSuccess] or [recordFailure] closes the breaker or starts
-     * a longer pause; [giveBackTurn] if it is cancelled first.
+     * a longer pause; [recordCancelled] if it is cancelled first.
      */
     fun takeTurn(endpointUrl: String): Boolean = pauses.enter(normalizeUrl(endpointUrl))
 
     fun giveBackTurn(endpointUrl: String) = pauses.giveBack(normalizeUrl(endpointUrl))
 
     /**
+     * A request that went out was cancelled without an answer (another source was faster). It is no
+     * failure and the status stays as it is, but [failureThreshold] in a row, or the one after a
+     * pause, are followed by a pause: an endpoint nobody waits for must not be asked at every song.
+     */
+    fun recordCancelled(endpointUrl: String) {
+        val normalized = normalizeUrl(endpointUrl)
+        if (pauses.isKnown(normalized)) {
+            pauses.again(normalized)
+        } else if (unanswered.merge(normalized, 1, Int::plus)!! >= failureThreshold) {
+            unanswered.remove(normalized)
+            pauses.start(normalized, cooldownMs)
+        }
+    }
+
+    /**
      * Another network: what failed on the old one may be asked again now. The status stays as it
      * is until a request proves it wrong.
      */
-    fun clearPauses() = pauses.clear()
+    fun clearPauses() {
+        pauses.clear()
+        unanswered.clear()
+    }
 
     /**
      * Rotates away from a failing endpoint and returns the next best healthy candidate.
@@ -259,6 +280,7 @@ class ApiHealthManager(
         val normalizedUrl = normalizeUrl(endpointUrl)
         pauses.end(normalizedUrl)
         refused.remove(normalizedUrl)
+        unanswered.remove(normalizedUrl)
 
         val endpoint = endpoints[normalizedUrl]
         val providerName = endpoint?.name ?: extractHost(normalizedUrl)
@@ -295,8 +317,13 @@ class ApiHealthManager(
         countFailure(endpointUrl, error, blackout = true)
     }
 
-    private fun countFailure(endpointUrl: String, error: String?, blackout: Boolean = false) {
+    /**
+     * A failed [ping] opens the breaker but never prolongs it: a page that cannot be reached every
+     * three minutes would keep the endpoint paused for ever, without one real request trying it.
+     */
+    private fun countFailure(endpointUrl: String, error: String?, blackout: Boolean = false, ping: Boolean = false) {
         val normalizedUrl = normalizeUrl(endpointUrl)
+        if (!ping) unanswered.remove(normalizedUrl)
         val endpoint = endpoints[normalizedUrl]
         val providerName = endpoint?.name ?: extractHost(normalizedUrl)
 
@@ -304,7 +331,7 @@ class ApiHealthManager(
         val newFailures = (current?.consecutiveFailures ?: 0) + 1
         val tripped = newFailures >= failureThreshold
         if (tripped) {
-            pauses.start(normalizedUrl, cooldownMs)
+            if (!ping || !pauses.isKnown(normalizedUrl)) pauses.start(normalizedUrl, cooldownMs)
             Log.w(TAG, "Circuit breaker open for $providerName ($normalizedUrl) after $newFailures consecutive failures: $error")
         }
 
@@ -365,7 +392,7 @@ class ApiHealthManager(
     internal fun recordPing(endpoint: ApiEndpoint, reachable: Boolean, latencyMs: Long) {
         val normalized = normalizeUrl(endpoint.baseUrl)
         when {
-            !reachable -> countFailure(normalized, "Unreachable / timed out")
+            !reachable -> countFailure(normalized, "Unreachable / timed out", ping = true)
             endpoint.type in PING_IS_NO_PROOF && normalized in refused -> {
                 healthMap.computeIfPresent(normalized) { _, health -> health.copy(latencyMs = latencyMs, lastChecked = clock()) }
                 publishState()

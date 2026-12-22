@@ -1,12 +1,16 @@
 package org.sonora.android.api
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.currentTime
@@ -19,9 +23,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
 
 /** How a song is searched across the sources, in virtual time and with no network. */
 @OptIn(ExperimentalCoroutinesApi::class)
+@Suppress("UNCHECKED_CAST")
 class StreamSearchTest {
 
     /** A resolver whose sources do what the test says; [asked] lists every request, with its time. */
@@ -100,8 +108,9 @@ class StreamSearchTest {
         }
 
         /**
-         * Every source on pause. Monochrome and JioSaavn failed first; the third song found everything
-         * paused, asked those two anyway and paused them again, so Invidious and Cobalt are now the oldest.
+         * Every source on pause. The first song asked them all; the second and the third found
+         * nothing left and asked Monochrome with JioSaavn, then Invidious with Cobalt: now Piped and
+         * JioSaavn are the ones paused longest.
          */
         suspend fun pauseEverything() {
             youTube = { null }
@@ -233,6 +242,19 @@ class StreamSearchTest {
         assertEquals(3_000L, currentTime - second)
     }
 
+    /** By name Invidious takes a video up to 20 s longer or shorter, JioSaavn 8: the surer one is waited for. */
+    @Test
+    fun `a looser match by name does not beat JioSaavn by being faster`() = runTest {
+        val phone = Phone(this)
+        phone.invidious = { delay(500); found("invidious") }
+        phone.piped = { delay(100); found("piped") }
+        phone.jioSaavn = { delay(2_500); found("jiosaavn") }
+        assertEquals("jiosaavn", phone.resolver.resolveStream(song(1, id = "deezer_1"), PlaybackSource.AUTO)?.provider)
+
+        phone.jioSaavn = { delay(2_500); noMatch() }
+        assertEquals("invidious", phone.resolver.resolveStream(song(2, id = "deezer_2"), PlaybackSource.AUTO)?.provider)
+    }
+
     @Test
     fun `a preview is never the answer`() = runTest {
         val phone = Phone(this)
@@ -302,20 +324,20 @@ class StreamSearchTest {
     @Test
     fun `with every source paused the two paused longest get one quick attempt, never YouTube`() = runTest {
         val phone = Phone(this).apply { pauseEverything() }
-        phone.invidious = { awaitCancellation() }
-        phone.cobalt = { awaitCancellation() }
+        phone.piped = { awaitCancellation() }
+        phone.jioSaavn = { awaitCancellation() }
         val start = currentTime
 
         assertNull(phone.play(1))
 
         assertEquals(StreamResolver.BLACKOUT_THRESHOLD_MS, currentTime - start)
-        assertEquals(setOf("invidious", "cobalt"), phone.asked.map { it.first }.toSet())
+        assertEquals(setOf("piped", "jiosaavn"), phone.asked.map { it.first }.toSet())
 
         // Those two have just failed: the next song goes to the others, and one that is back is used again.
         phone.asked.clear()
-        phone.jioSaavn = { found("jiosaavn") }
-        assertEquals("jiosaavn", phone.play(2)?.provider)
-        assertEquals(setOf("piped", "jiosaavn"), phone.asked.map { it.first }.toSet())
+        phone.invidious = { found("invidious") }
+        assertEquals("invidious", phone.play(2)?.provider)
+        assertEquals(setOf("monochrome", "invidious"), phone.asked.map { it.first }.toSet())
     }
 
     @Test
@@ -471,6 +493,209 @@ class StreamSearchTest {
         delay(1)
         phone.play(1)
         assertEquals("the memory has run out", 3, phone.times("jiosaavn"))
+    }
+
+    // ---- when things go wrong together
+
+    @Test
+    fun `a song asked while another tries the paused sources is not given up unasked`() = runTest {
+        val phone = Phone(this).apply { pauseEverything() }
+        val start = currentTime
+
+        val ended = (1..3).map { number -> async { delay(number * 10L); phone.play(number); currentTime - start - number * 10L } }.awaitAll()
+
+        assertTrue("given up at once: $ended", ended.all { it > 0 })
+        assertEquals(setOf("monochrome", "jiosaavn", "invidious", "cobalt", "piped"), phone.asked.map { it.first }.toSet())
+    }
+
+    @Test
+    fun `a song waits for the outcome when another is trying a source again`() = runTest {
+        val phone = Phone(this)
+        phone.jioSaavn = { delay(100); refused() }
+        phone.play(1)
+        delay(StreamResolver.REFUSED_PAUSE_MS)
+
+        phone.jioSaavn = { delay(800); found("jiosaavn") }
+        val both = listOf(async { phone.play(2) }, async { delay(100); phone.play(3) }).awaitAll()
+
+        assertEquals(listOf("jiosaavn", "jiosaavn"), both.map { it?.provider })
+    }
+
+    /** The player stops after four songs in a row without a stream: a short blackout must not get there. */
+    @Test
+    fun `after a moment without connection the music does not stop while YouTube refuses`() = runTest {
+        val phone = Phone(this)
+        phone.monochrome = { delay(50); Result.failure(MonochromeUnreachableException("no connection")) }
+        phone.jioSaavn = { delay(300); refused() }
+        phone.invidious = { delay(100); refused() }
+        phone.cobalt = { delay(100); refused() }
+        phone.piped = { delay(100); refused() }
+        assertNull(phone.play(1))
+
+        phone.monochrome = { delay(400); noMatch() }
+        phone.jioSaavn = { delay(400); found("jiosaavn") }
+        assertTrue((2..3).any { phone.play(it) != null })
+    }
+
+    @Test
+    fun `with only the fallbacks paused the song still gets a quick attempt`() = runTest {
+        val phone = Phone(this)
+        phone.jioSaavn = { delay(100); refused() }
+        phone.invidious = { delay(200); refused() }
+        phone.cobalt = { delay(300); refused() }
+        phone.piped = { delay(400); refused() }
+        assertNull(phone.play(1))
+
+        phone.jioSaavn = { delay(400); found("jiosaavn") }
+        assertEquals("Monochrome works but lacks the song", "jiosaavn", phone.play(2)?.provider)
+    }
+
+    @Test
+    fun `a download that did not want lossless does not get it from the quick attempt`() = runTest {
+        val phone = Phone(this).apply { pauseEverything() }
+        phone.play(1) // now Monochrome and Invidious are the ones paused longest, then Cobalt
+        phone.monochrome = { found("mono") }
+        phone.cobalt = { found("cobalt") }
+
+        assertEquals("cobalt", phone.resolver.resolveStreamForDownload(song(2), AudioQuality.HIGH)?.provider)
+    }
+
+    @Test
+    fun `a stalled Monochrome stays paused when a search under way finds a song on it`() = runTest {
+        val phone = Phone(this)
+        phone.monochrome = { delay(1_000); found("mono") }
+        val prefetch = async { phone.play(1, PlaybackSource.MONOCHROME) }
+        delay(500)
+        phone.resolver.pauseMonochrome("stalled")
+        prefetch.await()
+
+        phone.play(2, PlaybackSource.MONOCHROME)
+
+        assertEquals(1, phone.times("monochrome"))
+    }
+
+    // ---- never more requests to YouTube than before
+
+    /** Before, a request cancelled because Monochrome had won counted as a failure: 3, then silence. */
+    @Test
+    fun `YouTube requests cancelled by a faster Monochrome do not go on without end`() = runTest {
+        val phone = Phone(this)
+        phone.youTube = { delay(1_650); null }
+        phone.monochrome = { delay(500); found("mono") }
+
+        repeat(10) { phone.play(it, PlaybackSource.AUTO) }
+        assertEquals(3, phone.times("youtube"))
+        assertEquals("nothing was refused", HealthStatus.ONLINE, youTubeStatus(phone))
+
+        delay(60_000)
+        repeat(10) { phone.play(20 + it, PlaybackSource.AUTO) }
+        assertEquals("one more after the pause, though cancelled", 4, phone.times("youtube"))
+
+        phone.youTube = { delay(100); stream("yt") }
+        phone.monochrome = { delay(500); noMatch() }
+        delay(60_000)
+        assertEquals("YouTube Music", phone.play(40, PlaybackSource.AUTO)?.provider)
+    }
+
+    @Test
+    fun `a YouTube cut off by the limit after a long silence counts as silent`() = runTest {
+        val phone = Phone(this)
+        phone.youTube = { awaitCancellation() }
+        phone.resolver.youTubeSearchOverride = { _, _ -> delay(500); listOf(song(1).copy(title = "Song 1")) }
+
+        repeat(5) { phone.resolver.resolveStream(song(1, id = "deezer_$it"), PlaybackSource.YOUTUBE_MUSIC) }
+
+        assertEquals(3, phone.times("youtube"))
+        assertEquals(HealthStatus.OFFLINE, youTubeStatus(phone))
+    }
+
+    @Test
+    fun `a home page that cannot be reached does not keep YouTube paused for ever`() = runTest {
+        val phone = Phone(this)
+        repeat(3) { phone.play(it) }
+        val endpoint = phone.health.getActiveEndpoint(EndpointType.YOUTUBE_MUSIC)!!
+        repeat(2) {
+            delay(29_000)
+            phone.health.recordPing(endpoint, reachable = false, latencyMs = 3_500)
+        }
+        delay(2_000)
+
+        phone.play(10)
+        assertEquals("one attempt after the 60 s", 4, phone.times("youtube"))
+    }
+
+    @Test
+    fun `a YouTube failure on the network just left does not pause it on the new one`() = runTest {
+        val phone = Phone(this)
+        repeat(2) { phone.play(it) }
+        phone.youTube = { delay(1_000); null }
+        val search = async { phone.play(3) }
+        delay(500)
+        phone.resolver.onNetworkChanged()
+        search.await()
+
+        phone.youTube = { stream("yt") }
+        assertEquals("YouTube Music", phone.play(4)?.provider)
+    }
+
+    /** On real threads, with songs left halfway and the network changing: nothing stays behind. */
+    @Test
+    fun `many searches at once leave nothing running and no source stuck`() {
+        val busy = AtomicInteger()
+        suspend fun answer(maxMs: Long): Result<StreamSource> {
+            busy.incrementAndGet()
+            try {
+                delay(Random.nextLong(maxMs))
+                return when (Random.nextInt(3)) { 0 -> refused(); 1 -> noMatch(); else -> found("any") }
+            } finally {
+                busy.decrementAndGet()
+            }
+        }
+        val now = AtomicLong(1_000_000L)
+        val health = ApiHealthManager(scope = noHealthSweep(), clock = { now.get() })
+        val resolver = StreamResolver(
+            apiHealthManager = health,
+            monochromeApiClient = object : MonochromeApiClient() {
+                override suspend fun resolveStream(title: String, artist: String, preferredQuality: AudioQuality, durationMs: Long?, isrc: String?) = answer(20)
+            },
+            jioSaavnFallbackClient = object : JioSaavnFallbackClient() {
+                override suspend fun resolveStream(title: String, artist: String, preferredQuality: AudioQuality, durationMs: Long?) = answer(30)
+            },
+            cobaltAudioResolver = object : CobaltAudioResolver() {
+                override suspend fun resolveByVideoId(videoId: String, preferredQuality: AudioQuality) = answer(30)
+            },
+            invidiousStreamResolver = object : InvidiousStreamResolver() {
+                override suspend fun resolveByVideoId(videoId: String, preferredQuality: AudioQuality) = answer(30)
+            },
+            pipedInvidiousClient = object : PipedInvidiousClient() {
+                override suspend fun searchAndResolve(title: String, artist: String, durationMs: Long?) = answer(30)
+            },
+            clock = { now.get() }
+        ).apply { youTubeMusicResolverOverride = { answer(20).getOrNull() } }
+
+        runBlocking(Dispatchers.Default) {
+            repeat(600) { round ->
+                launch {
+                    delay(Random.nextLong(1_500))
+                    now.addAndGet(5_000)
+                    val search = async { resolver.resolveStream(song(round % 40), PlaybackSource.entries[round % PlaybackSource.entries.size]) }
+                    if (round % 3 == 0) { delay(Random.nextLong(25)); search.cancel() } else search.await()
+                    if (round % 50 == 0) resolver.onNetworkChanged()
+                }
+            }
+        }
+
+        fun field(name: String) = StreamResolver::class.java.getDeclaredField(name).apply { isAccessible = true }.get(resolver)
+        val scope = field("searchScope") as CoroutineScope
+        val end = System.currentTimeMillis() + 3_000
+        while (scope.coroutineContext[Job]!!.children.any { it.isActive } && System.currentTimeMillis() < end) Thread.sleep(10)
+        assertEquals("coroutines left", 0, scope.coroutineContext[Job]!!.children.count { it.isActive })
+        assertEquals("requests left", 0, busy.get())
+        assertTrue("searches left", (field("searches") as Map<*, *>).isEmpty())
+        val sources = field("sourcePauses") as Pauses<EndpointType>
+        assertEquals("turns never given back", emptyList<EndpointType>(), EndpointType.entries.filter { sources.isBeingTried(it) })
+        now.addAndGet(StreamResolver.MONOCHROME_PAUSE_MS)
+        assertTrue("YouTube may be asked", health.takeTurn(YouTubeMusicClient.BASE_URL))
     }
 
     // ---- downloads

@@ -531,20 +531,12 @@ struct SearchView: View {
         if UserDefaults.standard.string(forKey: "query") != q { library.addSearchHistory(q) }
         defer { searching = false }
         do {
-            // `-query UC…` fills the page from an artist's own, for when YouTube turns searches away.
-            result = q.hasPrefix("UC") && UserDefaults.standard.string(forKey: "query") == q
-                ? try await sampleResult(q) : try await model.core.search(query: q)
+            result = try await model.core.search(query: q)
         } catch {
             print("[SEARCH] \(error)")
             // A failed search says so, as on the phone, instead of going back to the empty page.
             result = SearchResult(top: nil, songs: [], albums: [], artists: [], playlists: [])
         }
         searched = q
-    }
-
-    private func sampleResult(_ id: String) async throws -> SearchResult {
-        let a = try await model.core.artist(browseId: id)
-        let me = Item(kind: .artist, id: id, title: a.name, subtitle: a.subtitle, coverUrl: a.coverUrl, song: nil)
-        return SearchResult(top: me, songs: a.songs, albums: a.albums, artists: [me], playlists: a.playlists)
     }
 }

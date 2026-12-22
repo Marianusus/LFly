@@ -86,6 +86,8 @@ class SonoraApp : Application(), coil.ImageLoaderFactory {
         // the real LFly from scripts that copied its Firebase config. Not on debuggable builds,
         // whose signature Play Integrity would not recognise anyway.
         installAppCheck()
+        // An LFly account whose deletion stopped halfway stays closed until it is finished.
+        org.sonora.android.account.AccountDeletions.onAppStart(this)
 
         // 1. Initialize native audio disk cache (SimpleCache with 200MB LRU)
         AudioCacheManager.init(this)

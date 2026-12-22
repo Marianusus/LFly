@@ -4,7 +4,6 @@
 //! `ChatJamManager.kt` and `firebase/firestore.rules`.
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use lfly_connect::protocol::TrackRef;
 use rand::Rng;
@@ -12,7 +11,9 @@ use serde_json::{json, Map, Value};
 use tokio::sync::Mutex;
 
 use super::auth::{self, SavedAccount};
+use super::delete::{DeleteError, Eraser, Step};
 use super::e2e::{self, DeviceKeys, DevicePublic, Envelope};
+use super::http::Http;
 use std::collections::BTreeMap;
 use super::firestore::{
     self, fs_array, fs_bool, fs_i64, fs_map, fs_str, val_array, val_bool, val_i64, val_map,
@@ -22,14 +23,16 @@ use super::{
     chat_id_with, normalize_friend_code, normalize_username, now_ms, ChatFriend, ChatMessage,
     ChatReply, ChatThread, FriendEntry, FriendNote, FriendPresence, JamCommand, JamSnapshot,
     LFlyProfile, Moment, NoteTag, NowListening, PhotoChange, ProfileCard, RemoteJamPreview,
-    SharedPlaylist, SocialUser, TaggedArtist, JAM_MAX_QUEUE_WINDOW, JAM_STALE_MS,
+    SharedPlaylist, SocialUser, TaggedArtist, ACCOUNT_GONE, JAM_MAX_QUEUE_WINDOW, JAM_STALE_MS,
     MOMENT_MAX_CAPTION, NOTE_MAX_CHARS, NOTE_MAX_TAGS, NOW_LISTENING_STALE_MS,
 };
 
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 pub struct SocialClient {
-    http: reqwest::Client,
+    http: Http,
+    /// Whether the account is kept on this computer (not in the tests).
+    kept: bool,
     account: Mutex<Option<SavedAccount>>,
     /// This computer's end-to-end keys for the signed-in uid: (uid, deviceId, keys, published).
     device: Mutex<Option<(String, String, DeviceKeys, bool)>>,
@@ -64,6 +67,9 @@ impl OpenedCache {
     }
 }
 
+/// The sign-in made to delete the account (None: Google says it is already gone).
+pub struct Fresh(Option<SavedAccount>);
+
 /// Message fields that travel only inside the end-to-end envelope (same as Android).
 const SECRET_FIELDS: [&str; 7] = ["text", "track", "image", "playlist", "audio", "audioMs", "replyTo"];
 const LOCKED_TEXT: &str = "🔒 Messaggio cifrato end-to-end: aggiorna LFly per leggerlo";
@@ -79,18 +85,27 @@ impl Default for SocialClient {
 
 impl SocialClient {
     pub fn new() -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .build()
-            .unwrap_or_default();
+        let account = auth::load();
+        let http = Http::default();
+        // A deletion that stopped half way: still nothing is published.
+        let pending = account.as_ref().is_some_and(|a| a.deletion_pending);
+        Self::with(if pending { http.shut() } else { http }, account, true)
+    }
+
+    pub(super) fn with(http: Http, account: Option<SavedAccount>, kept: bool) -> Self {
         Self {
             http,
-            account: Mutex::new(auth::load()),
+            kept,
+            account: Mutex::new(account),
             device: Mutex::new(None),
             devices: Mutex::new(HashMap::new()),
             opened: Mutex::new(OpenedCache::default()),
             e2e_friends: Mutex::new(Default::default()),
         }
+    }
+
+    fn keep(&self, account: &SavedAccount) -> Result<(), String> {
+        if self.kept { auth::save(account) } else { Ok(()) }
     }
 
     /// This computer's keys for `uid` (keyring read off the async workers); None if unavailable.
@@ -100,6 +115,15 @@ impl SocialClient {
             if u == uid {
                 return Some((id.clone(), keys.clone()));
             }
+        }
+        // Never new keys for an account that is going or gone.
+        if self.http.closed().await || self.account.lock().await.as_ref().is_none_or(|a| a.uid != uid) {
+            return None;
+        }
+        if !self.kept {
+            let (id, keys) = ("test".to_string(), DeviceKeys::generate());
+            *guard = Some((uid.to_string(), id.clone(), keys.clone(), false));
+            return Some((id, keys));
         }
         let owner = uid.to_string();
         match tokio::task::spawn_blocking(move || e2e::load_or_create_device(&owner)).await {
@@ -275,24 +299,118 @@ impl SocialClient {
     }
 
     pub async fn sign_in_with_google_token(&self, google_id_token: &str) -> Result<SocialUser, String> {
-        let saved = auth::exchange_google_id_token(&self.http, google_id_token).await?;
-        auth::save(&saved)?;
+        let saved = auth::exchange_google_id_token(&self.http, google_id_token, true).await?;
+        self.keep(&saved)?;
         {
             let mut guard = self.account.lock().await;
             *guard = Some(saved);
         }
+        self.http.open().await;
         self.ensure_profile().await
     }
 
     pub async fn sign_out(&self) {
         let _ = self.publish_presence("away").await;
-        auth::forget();
+        self.forget(false).await;
+    }
+
+    /// Forgets the account on this computer. [deleted]: also what lets it read the chats again
+    /// after another sign-in, its end-to-end keys and the voice notes listened to here.
+    async fn forget(&self, deleted: bool) {
+        // Out of memory first: a session being refreshed must not save it again.
+        let account = self.account.lock().await.take();
+        if self.kept {
+            auth::forget();
+        }
         *self.device.lock().await = None;
         self.devices.lock().await.clear();
         *self.opened.lock().await = OpenedCache::default();
         self.e2e_friends.lock().await.clear();
-        let mut guard = self.account.lock().await;
-        *guard = None;
+        if let (true, true, Some(a)) = (deleted, self.kept, account) {
+            e2e::forget_device(&a.uid);
+            if let Some(voice) = crate::cache_dir().map(|d| d.join("lfly").join("voice")) {
+                let _ = std::fs::remove_dir_all(voice);
+            }
+        }
+    }
+
+    // ── Deleting the account (delete.rs) ────────────────────────────────────
+
+    /// The Google sign-in that comes before anything is deleted: it must be of this account.
+    /// Nothing has changed after it, whatever it answers.
+    pub async fn reauthenticate(&self, google_id_token: &str) -> Result<Fresh, DeleteError> {
+        let me = self.current_user().await.ok_or(DeleteError::OtherAccount)?.uid;
+        match auth::exchange_google_id_token(&self.http, google_id_token, false).await {
+            Ok(a) if a.uid == me => Ok(Fresh(Some(a))),
+            Ok(_) => Err(DeleteError::OtherAccount),
+            // Nobody has this Google account: another one, or a previous run did finish.
+            Err(e) if e.is(&["USER_NOT_FOUND", "EMAIL_NOT_FOUND"]) => {
+                if self.deleted().await? { Ok(Fresh(None)) } else { Err(DeleteError::OtherAccount) }
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Whether the sign-in account of this computer no longer exists.
+    async fn deleted(&self) -> Result<bool, auth::AuthError> {
+        let token = {
+            let mut guard = self.account.lock().await;
+            let Some(acc) = guard.as_mut() else { return Ok(false) };
+            if !acc.token_valid(now_ms()) {
+                match auth::refresh_id_token(&self.http, acc).await {
+                    Err(e) if e.is(&["USER_NOT_FOUND"]) => return Ok(true),
+                    r => r?,
+                };
+                let _ = self.keep(acc);
+            }
+            acc.id_token.clone()
+        };
+        auth::is_deleted(&self.http, &token).await
+    }
+
+    /// Deletes the account of [fresh] and forgets it here. After an error the person is still
+    /// signed in, nothing else is published, and the same two calls go on from there.
+    pub async fn delete_account(&self, fresh: Fresh, said: impl Fn(Step) + Send + Sync) -> Result<(), DeleteError> {
+        self.http.close().await;
+        if let Some(mut fresh) = fresh.0 {
+            {
+                let mut guard = self.account.lock().await;
+                let acc = guard.as_mut().filter(|a| a.uid == fresh.uid).ok_or(DeleteError::OtherAccount)?;
+                fresh.friend_code = acc.friend_code.clone();
+                acc.refresh_token = fresh.refresh_token.clone();
+                acc.id_token = fresh.id_token.clone();
+                acc.expires_at_ms = fresh.expires_at_ms;
+                acc.deletion_pending = true;
+                if let Err(e) = self.keep(acc) {
+                    log::warn!("delete account, not marked: {e}");
+                }
+            }
+            Eraser { http: &self.http, account: fresh, said: &said }.run().await?;
+        }
+        self.forget(true).await;
+        Ok(())
+    }
+
+    /// Err([ACCOUNT_GONE]) when the profile this account had is no longer there: another device
+    /// deleted it, or is at it.
+    pub async fn check_profile(&self) -> Result<(), String> {
+        let (uid, _, token) = self.session().await?;
+        let there = firestore::find_doc(&self.http, &token, &format!("users/{uid}")).await?.is_some();
+        if there || !self.had_profile().await { Ok(()) } else { Err(ACCOUNT_GONE.into()) }
+    }
+
+    /// The friend code is saved here once the profile has been seen or made.
+    async fn had_profile(&self) -> bool {
+        self.account.lock().await.as_ref().is_some_and(|a| !a.friend_code.is_empty())
+    }
+
+    /// After [ACCOUNT_GONE]: forgets the account here, writing nothing. True when the account is
+    /// deleted for good; else it may still sign in (and keeps the keys to read its chats).
+    pub async fn left_elsewhere(&self) -> bool {
+        self.http.close().await;
+        let deleted = matches!(self.deleted().await, Ok(true));
+        self.forget(deleted).await;
+        deleted
     }
 
     /// Returns `(uid, display_name, valid_id_token)`, refreshing via Firebase if expired.
@@ -300,7 +418,12 @@ impl SocialClient {
         let mut guard = self.account.lock().await;
         let acc = guard.as_mut().ok_or("Non autenticato su LFly")?;
         if !acc.token_valid(now_ms()) {
-            auth::refresh_id_token(&self.http, acc).await?;
+            match auth::refresh_id_token(&self.http, acc).await {
+                // Deleted, or its session ended by Google: it cannot be used again.
+                Err(e) if e.is(&["USER_NOT_FOUND", "TOKEN_EXPIRED"]) => return Err(ACCOUNT_GONE.into()),
+                r => r?,
+            };
+            let _ = self.keep(acc);
         }
         Ok((
             acc.uid.clone(),
@@ -313,13 +436,16 @@ impl SocialClient {
     /// exist without clobbering any fields set from Android (`bio`, `username`, `photoCustom`).
     pub async fn ensure_profile(&self) -> Result<SocialUser, String> {
         let (uid, mut display_name, token) = self.session().await?;
+        let existing_user = firestore::find_doc(&self.http, &token, &format!("users/{uid}")).await?;
+        if existing_user.is_none() && self.had_profile().await {
+            return Err(ACCOUNT_GONE.into());
+        }
         self.ensure_device_published(&token, &uid).await;
         let mut photo_url = {
             let guard = self.account.lock().await;
             guard.as_ref().and_then(|a| a.photo_url.clone())
         };
 
-        let existing_user = firestore::get_doc(&self.http, &token, &format!("users/{uid}")).await?;
         if let Some(ref doc) = existing_user {
             if let Some(n) = doc.get_str("name").filter(|s| !s.trim().is_empty()) {
                 display_name = n;
@@ -429,7 +555,7 @@ impl SocialClient {
                 acc.display_name = display_name.clone();
                 acc.photo_url = photo_url.clone();
                 acc.friend_code = code.clone();
-                let _ = auth::save(acc);
+                let _ = self.keep(acc);
                 SocialUser {
                     uid: acc.uid.clone(),
                     email: acc.email.clone(),
@@ -500,7 +626,10 @@ impl SocialClient {
         let clean_name: String = name.trim().chars().take(40).collect();
         let clean_bio: String = bio.trim().chars().take(150).collect();
 
-        let existing = firestore::get_doc(&self.http, &token, &format!("users/{uid}")).await?;
+        let existing = firestore::find_doc(&self.http, &token, &format!("users/{uid}")).await?;
+        if existing.is_none() && self.had_profile().await {
+            return Err(ACCOUNT_GONE.into());
+        }
         let old_username = existing
             .as_ref()
             .and_then(|d| d.get_str("username"))
@@ -589,7 +718,7 @@ impl SocialClient {
                     acc.display_name = updated.name.clone();
                 }
                 acc.photo_url = updated.photo_url.clone();
-                let _ = auth::save(acc);
+                let _ = self.keep(acc);
             }
         }
         Ok(updated)
@@ -859,7 +988,7 @@ impl SocialClient {
             let jam_path = format!("chats/{chat_id}/live/jam");
 
             let (user_res, now_res, pres_res, note_res, jam_res, msgs_res) = tokio::join!(
-                firestore::get_doc(&self.http, &token, &user_path),
+                firestore::find_doc(&self.http, &token, &user_path),
                 firestore::get_doc(&self.http, &token, &now_path),
                 firestore::get_doc(&self.http, &token, &pres_path),
                 firestore::get_doc(&self.http, &token, &note_path),
@@ -867,14 +996,17 @@ impl SocialClient {
                 self.fetch_messages_with_token(&token, &me, &other_uid, &chat_id, msg_limit),
             );
 
+            let deleted = matches!(user_res, Ok(None));
             let profile = user_res.ok().flatten();
             let own_name = profile
                 .as_ref()
                 .and_then(|p| p.get_str("name"))
                 .filter(|s| !s.trim().is_empty());
-            let name = nickname
-                .or_else(|| own_name.clone())
-                .unwrap_or_else(|| "Amico".into());
+            let name = if deleted {
+                crate::lang::pick("Account eliminato", "Deleted account", "Cont șters").into()
+            } else {
+                nickname.or_else(|| own_name.clone()).unwrap_or_else(|| "Amico".into())
+            };
             let photo_url = profile.as_ref().and_then(photo_of_doc);
             let username = profile
                 .as_ref()
@@ -917,6 +1049,7 @@ impl SocialClient {
                     photo_url,
                     username,
                     added_at_ms: created_at_ms,
+                    deleted,
                 },
                 messages: if is_active { messages } else { Vec::new() },
                 last_message,

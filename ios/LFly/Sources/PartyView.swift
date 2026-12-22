@@ -11,9 +11,14 @@ struct PartyView: View {
 
     var body: some View {
         List {
-            if party.role == .host { hostSections } else if party.inParty { guestSections } else { startSections }
-            if party.isActive { nudgeSection }
+            Group {
+                if party.role == .host { hostSections } else if party.inParty { guestSections } else { startSections }
+                if party.isActive { nudgeSection }
+            }
+            .listRowBackground(theme.glassTint)
         }
+        .phonePage()
+        .tint(theme.accent)
         // Role, guests and nearby parties change from the network: sections and rows animate in.
         .animation(theme.fade(Motion.smooth), value: party.role)
         .animation(theme.fade(Motion.smooth), value: party.guests.map(\.id))
