@@ -44,7 +44,11 @@ The simulator takes no taps from a script, so launch arguments drive it:
 `-queue history|"query"`, `-settingsPage appearance|interface|lyrics|...`, `-party find`, `-month YES`,
 `-profile YES` with `-profileTab 1`, `-thread <id>`. `-chatDemo YES` fills the chat with demo data,
 `-lang it|en|ro` and `-appearance white|amoled|...` choose language and theme.
-`-testMonth` runs the checks of "Il tuo mese" and prints `[MONTH] PASS` or what failed.
+With the demo chat, `-friend <uid>` opens a friend's profile (`demo-elena`, `demo-luca`, `demo-sofia`)
+and `-chatOpen` what a tap would: `mix`, `sendmix`, `friends`, `moment` there, `profile`, `playlist`,
+`pick`, `info` in a conversation.
+`-testMonth` runs the checks of "Il tuo mese", "Mix insieme" and what friends share in the chat, and
+prints `[MONTH] PASS` or what failed.
 `cargo run --example connect_smoke` lists the LFly devices on the network.
 
 - LFly Connect (core: lfly-connect plus lfly-core's library, library_merge and libsync compiled
