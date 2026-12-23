@@ -786,7 +786,7 @@ object ConnectManager {
             C.EDIT_NEXT -> tracks.asReversed().forEach { playback.addNext(it) }
             C.EDIT_REMOVE -> playback.removeFromQueue(edit.index)
             C.EDIT_MOVE -> playback.moveQueueItem(edit.index, edit.to)
-            C.EDIT_CLEAR -> playback.clearUserQueue()
+            C.EDIT_CLEAR -> playback.clearUpcoming()
         }
     }
 

@@ -292,14 +292,19 @@ class PlaybackManager private constructor(private val context: Context) {
     // Guard to prevent concurrent autoplay recommendation queries
     private var isFetchingAutoplay = false
 
+    /** The play request that ran out of songs: autoplay goes on with its first one as soon as it has any. */
+    private var autoplayAwaitedBy = -1L
+
     // Identifies the newest playback request
     private val playRequestCounter = AtomicLong()
 
     // Position updater ticker
     private var positionTickerJob: Job? = null
 
-    // Pending action in case play is requested before service is attached
-    private var pendingPlayTrack: Track? = null
+    /** A song asked for before the service's player is attached: from where, and whether it waits for play. */
+    private class PendingPlay(val track: Track, val positionMs: Long = 0L, val paused: Boolean = false)
+
+    private var pendingPlay: PendingPlay? = null
 
     // ── Sleep timer, speed and crossfade ─────────────────────────────────────
     private val _sleepTimer = MutableStateFlow<SleepTimer>(SleepTimer.Off)
@@ -952,9 +957,18 @@ class PlaybackManager private constructor(private val context: Context) {
         notifyExternalStateObserver(forcePosition = true)
     }
 
-    /** The play request that loads its song paused: the music came back from the watch, paused. */
+    /** The play request that loads its song paused: it came paused from another device, or was paused while loading. */
     @Volatile
     private var startPausedRequest = -1L
+
+    /** True while the song shown is still being found: it starts by itself once its stream is known. */
+    private fun isFindingCurrent(): Boolean =
+        resolutionJob?.isActive == true && resolvingTrackId == _playbackState.value.currentTrack?.id
+
+    /** Paused while the song is still being found: it gets ready but does not start. */
+    private fun holdWhatIsStarting() {
+        if (isFindingCurrent()) startPausedRequest = playRequestCounter.get()
+    }
 
     /** What the speaker reports, shown as if it played here (the local player stays paused). */
     fun showExternalState(
@@ -1207,12 +1221,9 @@ class PlaybackManager private constructor(private val context: Context) {
         val start = index.coerceIn(0, sanitized.lastIndex)
         _playbackState.update { it.copy(queue = sanitized, currentIndex = start, userQueueSize = sanitized.size) }
         rebuildShuffleList(sanitized.size, start)
+        // Paused on the other device: it gets ready here and waits, as it did there.
+        if (!play) startPausedRequest = playRequestCounter.get() + 1
         playFromQueueIndex(start, resumePositionMs = positionMs.coerceAtLeast(0L))
-        if (!play) managerScope.launch {
-            // Let the stream start, then hold it where it was, as the other device had it.
-            kotlinx.coroutines.delay(1_500)
-            player?.pause()
-        }
     }
 
     /**
@@ -1382,11 +1393,8 @@ class PlaybackManager private constructor(private val context: Context) {
             if (!playWhenReady) {
                 cancelCrossfade()
                 stallWatchdog?.cancel()
-                // Paused (or headphones unplugged) while a failed stream is being found again:
-                // the retry gets the song ready but must not start it by itself.
-                if (player?.playerError != null && resolutionJob?.isActive == true) {
-                    startPausedRequest = playRequestCounter.get()
-                }
+                // Also when the headphones come off: nothing may start out loud by itself.
+                holdWhatIsStarting()
             }
         }
 
@@ -1459,10 +1467,16 @@ class PlaybackManager private constructor(private val context: Context) {
         if (!partyGuestMode) exoPlayer.setPlaybackParameters(PlaybackParameters(_playbackSpeed.value))
 
         // Process any pending track play request
-        val pending = pendingPlayTrack
+        val pending = pendingPlay
         if (pending != null) {
-            pendingPlayTrack = null
-            playTrack(pending)
+            pendingPlay = null
+            val state = _playbackState.value
+            if (pending.paused) startPausedRequest = playRequestCounter.get() + 1
+            if (state.queue.getOrNull(state.currentIndex)?.id == pending.track.id) {
+                playFromQueueIndex(state.currentIndex, pending.positionMs)
+            } else {
+                playTrack(pending.track)
+            }
         }
     }
 
@@ -1599,7 +1613,7 @@ class PlaybackManager private constructor(private val context: Context) {
         rebuildShuffleList(sanitizedTracks.size, clampedIndex)
 
         if (player == null) {
-            pendingPlayTrack = targetTrack
+            pendingPlay = PendingPlay(targetTrack)
             ensureServiceStarted()
             return
         }
@@ -1663,6 +1677,13 @@ class PlaybackManager private constructor(private val context: Context) {
             return
         }
 
+        if (isFindingCurrent()) {
+            // A second start would race the first, and the player may still hold the song before.
+            Log.i(TAG, "'${current.title}' is still being found: it starts when ready")
+            if (startPausedRequest == playRequestCounter.get()) startPausedRequest = -1L
+            return
+        }
+
         // No stream was found for the song shown: the player still holds the one before it.
         val holdsAnother = state.error != null && p.currentMediaItem?.mediaId != current.id
         if (p.playbackState == Player.STATE_ENDED && !holdsAnother) {
@@ -1677,17 +1698,13 @@ class PlaybackManager private constructor(private val context: Context) {
         val isIdle = p.playbackState == Player.STATE_IDLE
 
         when {
-            !hasError && noMediaItems && resolutionJob?.isActive == true && resolvingTrackId == current.id -> {
-                // The first start is still finding the stream: a second one would race it.
-                Log.i(TAG, "'${current.title}' is still being resolved: not starting it twice")
-            }
             hasError || noMediaItems -> {
                 Log.i(TAG, "Recovering playback for '${current.title}' (error=$hasError, noItems=$noMediaItems)")
                 retryCount = 0
                 consecutiveFailures = 0
                 if (state.currentIndex in state.queue.indices) {
-                    // An empty player means the service was rebuilt mid-track: pick up where it was.
-                    val resumeMs = if (noMediaItems) state.positionMs else 0L
+                    // The service was rebuilt mid-track, or the stream failed there: pick up where it was.
+                    val resumeMs = if (holdsAnother) 0L else state.positionMs
                     playFromQueueIndex(state.currentIndex, resumeMs)
                 } else {
                     playTrack(current)
@@ -1727,6 +1744,9 @@ class PlaybackManager private constructor(private val context: Context) {
 
     fun pause() {
         if (forwardToParty(PartyTransportAction.PAUSE)) return
+        // Between two songs the player is not playing, so it would not tell of this pause.
+        cancelCrossfade()
+        holdWhatIsStarting()
         player?.pause()
     }
 
@@ -1844,6 +1864,7 @@ class PlaybackManager private constructor(private val context: Context) {
         if (connectEditHandler?.invoke(RemoteEdit.Repeat(mode)) == true) return
         _playbackState.update { it.copy(repeatMode = mode) }
         applyRepeatModeToPlayer(mode)
+        prefetchNextTrack()
     }
 
     fun toggleRepeatMode() {
@@ -1857,6 +1878,7 @@ class PlaybackManager private constructor(private val context: Context) {
         if (newShuffle) {
             rebuildShuffleList(_playbackState.value.queue.size, _playbackState.value.currentIndex)
         }
+        prefetchNextTrack()
     }
 
     fun setAutoplayEnabled(enabled: Boolean) {
@@ -2123,6 +2145,7 @@ class PlaybackManager private constructor(private val context: Context) {
         if (_playbackState.value.isShuffle) {
             ShuffleIndexMath.onMove(shuffledIndices, from, to)
         }
+        prefetchNextTrack()
     }
 
     fun clearQueue() {
@@ -2155,6 +2178,7 @@ class PlaybackManager private constructor(private val context: Context) {
      * playing track keeps going.
      */
     fun clearUpcoming() {
+        if (connectEditHandler?.invoke(RemoteEdit.ClearUpcoming) == true) return
         val state = _playbackState.value
         val result = clearUpcoming(state.queue, state.currentIndex) ?: return
         if (state.isShuffle && shuffledIndices.isNotEmpty()) {
@@ -2171,6 +2195,7 @@ class PlaybackManager private constructor(private val context: Context) {
                 userQueueSize = result.userQueueSize
             )
         }
+        prefetchNextTrack()
     }
 
     /**
@@ -2417,6 +2442,8 @@ class PlaybackManager private constructor(private val context: Context) {
                     when {
                         // The host owns the queue: "next" from here would skip the song for everyone.
                         partyGuestMode -> Unit
+                        // Paused while it was being looked for: the next one must not start either.
+                        requestId == startPausedRequest -> _playbackState.update { it.copy(isPlaying = false) }
                         canAdvance -> playNext()
                         failureState.repeatMode == RepeatMode.ALL && failureQueue.isNotEmpty() ->
                             playFromQueueIndex(0, picked = false)
@@ -2518,6 +2545,8 @@ class PlaybackManager private constructor(private val context: Context) {
                     .setMediaMetadata(mediaMetadata)
                     .build()
 
+                // The song going on (after an error, from another device) is the play already counted.
+                var samePlay = forceRefresh || resumePositionMs > 0L
                 val p = player
                 val speaker = externalSpeaker
                 if (speaker != null) {
@@ -2545,6 +2574,7 @@ class PlaybackManager private constructor(private val context: Context) {
                         p.currentPosition < SAME_SONG_RESTART_GUARD_MS
                     if (alreadyStarting) {
                         Log.i(TAG, "'${playableTrack.title}' is already starting: not reloading it")
+                        samePlay = true
                     } else {
                         // Recovery of the same track resumes where it was instead of restarting at 0
                         // (e.g. a seek that hit an expired signed URL triggers this path). Loading
@@ -2569,7 +2599,8 @@ class PlaybackManager private constructor(private val context: Context) {
                     Log.i(TAG, "Started playback for: ${playableTrack.title} -> $streamUrl (resume=${resumePositionMs}ms)")
                 } else {
                     Log.w(TAG, "ExoPlayer not attached yet. Queuing track.")
-                    pendingPlayTrack = playableTrack
+                    pendingPlay = PendingPlay(playableTrack, startPositionMs, paused = requestId == startPausedRequest)
+                    samePlay = true
                     ensureServiceStarted()
                 }
 
@@ -2577,7 +2608,7 @@ class PlaybackManager private constructor(private val context: Context) {
                 musicRepository.addToHistory(playableTrack)
 
                 // 3b. Taste tracking: count the play when playback actually starts
-                musicRepository.incrementPlayCount(playableTrack)
+                if (!samePlay) musicRepository.incrementPlayCount(playableTrack)
 
                 // 4. Background prefetching and proactive queue extension
                 prefetchNextTrack()
@@ -2667,10 +2698,12 @@ class PlaybackManager private constructor(private val context: Context) {
     private fun triggerAutoplay(seedTrack: Track, playImmediately: Boolean = false) {
         // The host drives the queue during a Party; guests never self-expand it.
         if (partyGuestMode) return
+        if (playImmediately) autoplayAwaitedBy = playRequestCounter.get()
         if (isFetchingAutoplay) return
         isFetchingAutoplay = true
 
         managerScope.launch {
+            var queueChanged = false
             try {
                 Log.d(TAG, "Autoplay: Fetching style/genre recommendations for '${seedTrack.title}' by '${seedTrack.artist}'")
 
@@ -2708,7 +2741,10 @@ class PlaybackManager private constructor(private val context: Context) {
                     }
                 }
 
-                if (recommendations.isNotEmpty()) {
+                if (_playbackState.value.queue.none { it.id == seedTrack.id }) {
+                    Log.i(TAG, "Autoplay: the queue has changed, the songs after '${seedTrack.title}' are not for it")
+                    queueChanged = true
+                } else if (recommendations.isNotEmpty()) {
                     val oldQueueSize = _playbackState.value.queue.size
                     val wasAtEnd = _playbackState.value.currentIndex >= oldQueueSize - 1
 
@@ -2731,24 +2767,31 @@ class PlaybackManager private constructor(private val context: Context) {
                     // Immediately prefetch track N+1 from newly expanded queue
                     prefetchNextTrack()
 
-                    if (playImmediately && wasAtEnd) {
+                    if (autoplayAwaited() && wasAtEnd) {
                         playNext()
                     }
                 } else {
                     Log.w(TAG, "Autoplay: No recommendations returned for '${seedTrack.title}'")
-                    if (playImmediately) {
-                        _playbackState.update { it.copy(isPlaying = false, isLoading = false, positionMs = 0L) }
-                    }
+                    showStoppedForAutoplay()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error during autoplay recommendation flow", e)
-                if (playImmediately) {
-                    _playbackState.update { it.copy(isPlaying = false, isLoading = false, positionMs = 0L) }
-                }
+                showStoppedForAutoplay()
             } finally {
                 isFetchingAutoplay = false
+                autoplayAwaitedBy = -1L
             }
+            if (queueChanged) checkAndTriggerAutoplayIfNeeded()
         }
+    }
+
+    /** Something is waiting for autoplay's songs, and nothing else has been started meanwhile. */
+    private fun autoplayAwaited(): Boolean = autoplayAwaitedBy == playRequestCounter.get()
+
+    /** Autoplay has nothing to go on with: the music has stopped, unless "next" was pressed while a song still plays. */
+    private fun showStoppedForAutoplay() {
+        if (!autoplayAwaited() || player?.isPlaying == true) return
+        _playbackState.update { it.copy(isPlaying = false, isLoading = false, positionMs = 0L) }
     }
 
     /**

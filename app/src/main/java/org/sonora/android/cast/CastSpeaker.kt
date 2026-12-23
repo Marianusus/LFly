@@ -47,6 +47,7 @@ import org.sonora.android.wear.WatchSpeaker
 object CastSpeaker : PlaybackManager.ExternalSpeaker {
     private const val TAG = "LFlyCast"
     private const val TICK_MS = 500L
+    private const val MAX_SKIPPED = 3
 
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -66,6 +67,9 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
     private var wantsPlay = false
     private var endHandled = false
     private var retried = false
+
+    /** Songs skipped one after the other because they could not be played: without a network that would never end. */
+    private var skipped = 0
 
     /** Rolling 3-item Cast queue ([prev, current, next]) so Google Assistant voice skip works. */
     private enum class Role { PREV, CURRENT, NEXT }
@@ -264,7 +268,7 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
             if (mine != seq || client !== remote) return@launch
             if (mime == null) {
                 Log.w(TAG, "No stream for '${track.title}': skipping")
-                manager.playNext()
+                skip()
                 return@launch
             }
             val items = ArrayList<MediaQueueItem>(3)
@@ -484,6 +488,7 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
             when (s.playerState) {
                 MediaStatus.PLAYER_STATE_PLAYING -> {
                     retried = false
+                    skipped = 0
                     manager.showExternalState(true, false, positionMs(), durationMs = duration, forcePosition = true)
                 }
                 MediaStatus.PLAYER_STATE_BUFFERING, MediaStatus.PLAYER_STATE_LOADING ->
@@ -496,6 +501,17 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
                 MediaStatus.PLAYER_STATE_IDLE -> onIdle(s.idleReason)
             }
         }
+    }
+
+    private fun skip() {
+        if (++skipped <= MAX_SKIPPED) {
+            manager.playNext()
+            return
+        }
+        Log.w(TAG, "$skipped songs in a row could not be played: stopping")
+        skipped = 0
+        wantsPlay = false
+        manager.showExternalState(false, false, 0L, forcePosition = true)
     }
 
     private fun onIdle(reason: Int) {
@@ -515,7 +531,7 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
                 } else {
                     endHandled = true
                     Log.w(TAG, "The Cast device could not play '${track.title}': skipping")
-                    manager.playNext()
+                    skip()
                 }
             }
             // A new load replaced the song, or the session's sender stopped it: nothing to do.
