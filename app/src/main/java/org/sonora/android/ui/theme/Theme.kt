@@ -56,7 +56,7 @@ data class SonoraThemeColors(
     val ambientGradients: List<Color> = emptyList(),
     val pillButtons: Boolean = false,
     val cardShape: RoundedCornerShape = RoundedCornerShape(20.dp),
-    val buttonShape: RoundedCornerShape = RoundedCornerShape(14.dp)
+    val buttonShape: RoundedCornerShape = RoundedCornerShape(16.dp)
 )
 
 fun getSonoraColors(style: ThemeStyle): SonoraThemeColors = when (style) {
@@ -78,7 +78,7 @@ fun getSonoraColors(style: ThemeStyle): SonoraThemeColors = when (style) {
         ),
         pillButtons = false,
         cardShape = RoundedCornerShape(20.dp),
-        buttonShape = RoundedCornerShape(14.dp)
+        buttonShape = RoundedCornerShape(16.dp)
     )
     ThemeStyle.APPLE_LIQUID_GLASS -> SonoraThemeColors(
         background = LiquidGlassBackground,
@@ -98,7 +98,7 @@ fun getSonoraColors(style: ThemeStyle): SonoraThemeColors = when (style) {
             LiquidAmbientDeep
         ),
         pillButtons = true,
-        cardShape = RoundedCornerShape(22.dp),
+        cardShape = RoundedCornerShape(24.dp),
         buttonShape = RoundedCornerShape(50.dp) // Apple Music rounded pill buttons
     )
     ThemeStyle.MIDNIGHT_NEON -> SonoraThemeColors(
@@ -119,7 +119,7 @@ fun getSonoraColors(style: ThemeStyle): SonoraThemeColors = when (style) {
         ),
         pillButtons = false,
         cardShape = RoundedCornerShape(20.dp),
-        buttonShape = RoundedCornerShape(14.dp)
+        buttonShape = RoundedCornerShape(16.dp)
     )
 }
 

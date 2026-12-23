@@ -52,4 +52,16 @@
     </plurals>
     <string name="home_country_trending_title">În tendințe în %1$s</string>
     <string name="home_country_trending_subtitle">Cele mai ascultate melodii acum</string>
+    <string name="home_mood_all">Toate</string>
+    <string name="home_title">Acasă</string>
+    <string name="home_account_content_description">Cont</string>
+    <string name="home_pick_your_mix">MIXUL TĂU</string>
+    <string name="home_pick_for_you">ALES PENTRU TINE</string>
+    <string name="home_mix_tracks">%1$d melodii</string>
+    <string name="home_show_more">Arată mai multe</string>
+    <string name="home_show_less">Arată mai puține</string>
+    <string name="home_top_picks_title">Alese pentru tine</string>
+    <string name="home_recent_title">Ascultate recent</string>
+    <string name="home_made_for_you_title">Create pentru tine</string>
+    <string name="home_songs_for_you_title">Melodii pentru tine</string>
 </resources>

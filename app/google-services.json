@@ -1,0 +1,55 @@
+{
+  "project_info": {
+    "project_number": "301589786583",
+    "project_id": "lfly-c6a50",
+    "storage_bucket": "lfly-c6a50.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:301589786583:android:cfbaddb5be50ddd777e592",
+        "android_client_info": {
+          "package_name": "org.sonora.android"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "301589786583-7cai2n85k0qab6fc4qjokq7ddoku3mel.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "org.sonora.android",
+            "certificate_hash": "388d03db907b5ff53b479af4e5626cbc908aa0d1"
+          }
+        },
+        {
+          "client_id": "301589786583-iqd5bdcre3aera4v6f7jlrcm6rlos0gr.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "org.sonora.android",
+            "certificate_hash": "5834eb788cacb62560211c03f3d3fde6786d4e66"
+          }
+        },
+        {
+          "client_id": "301589786583-6puupucj29plp9ramifbj7s0rhldrp1s.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCG42luL38U0xSbSbcJ8V3F3V0JYNZ6f2Q"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "301589786583-6puupucj29plp9ramifbj7s0rhldrp1s.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -4,6 +4,10 @@
  */
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.dragLift
+import org.sonora.android.ui.theme.MotionSpecs
+import org.sonora.android.ui.theme.Durations
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,8 +38,6 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -190,7 +192,10 @@ fun BitchordQueueList(
     LaunchedEffect(sections.current?.key) {
         if (sections.current != null) listState.animateScrollToItem(0)
     }
+    val reorderHaptics = org.sonora.android.ui.haptics.rememberLFlyHaptics()
     val reorderState = rememberReorderableLazyListState(listState) { from, to ->
+        // A light tick each time the dragged row passes another.
+        reorderHaptics.play(org.sonora.android.ui.haptics.Haptic.Tick)
         val fromKey = from.key
         val toKey = to.key
         val mapped = when {
@@ -440,7 +445,7 @@ private fun QueueAutoplayHeading(
             )
             Text(
                 text = stringResource(R.string.queue_autoplay_subtitle),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                 color = Color.White.copy(alpha = 0.45f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -479,11 +484,15 @@ private fun QueuePanelRow(
     val playNowLabel = stringResource(R.string.queue_play_now)
     val removeLabel = stringResource(R.string.queue_remove_from_queue)
     val removeTint = MaterialTheme.colorScheme.error
-    val background = when {
-        isDragging -> Color.White.copy(alpha = 0.09f)
-        isCurrent -> Color.White.copy(alpha = 0.06f)
-        else -> Color.Transparent
-    }
+    val background by animateColorAsState(
+        targetValue = when {
+            isDragging -> Color.White.copy(alpha = 0.09f)
+            isCurrent -> Color.White.copy(alpha = 0.06f)
+            else -> Color.Transparent
+        },
+        animationSpec = MotionSpecs.enter(Durations.MICRO),
+        label = "queueRowBackground"
+    )
 
     val openMenu = {
         if (canRemove && contextMenu != null && anchor.rect != Rect.Zero) {
@@ -505,6 +514,7 @@ private fun QueuePanelRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .dragLift(isDragging)
                 .clip(RoundedCornerShape(8.dp))
                 .background(background)
                 .onGloballyPositioned { coordinates ->
@@ -580,7 +590,7 @@ private fun QueuePanelRow(
             }
         }
 
-        DropdownMenu(
+        LFlyDropdownMenu(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false },
             modifier = Modifier.width(280.dp),
@@ -596,8 +606,8 @@ private fun QueuePanelRow(
                 primary = Color.White,
                 secondary = Color.White.copy(alpha = 0.62f)
             )
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.queue_play_now), color = Color.White) },
+            LFlyMenuItem(
+                text = { Text(stringResource(R.string.queue_play_now)) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
@@ -610,9 +620,9 @@ private fun QueuePanelRow(
                     onPlay()
                 }
             )
-            HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.queue_remove_from_queue), color = Color.White) },
+            LFlyMenuSeparator()
+            LFlyMenuItem(
+                text = { Text(stringResource(R.string.queue_remove_from_queue)) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,

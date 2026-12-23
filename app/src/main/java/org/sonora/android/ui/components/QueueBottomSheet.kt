@@ -1,7 +1,21 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.dragLift
+import org.sonora.android.ui.theme.MotionSpecs
+import org.sonora.android.ui.theme.Durations
+import androidx.compose.animation.animateColorAsState
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.foundation.Canvas
+import androidx.compose.runtime.State
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.clipRect
+import org.sonora.android.ui.theme.LocalMotionPreferences
+import org.sonora.android.ui.theme.Springs
 import androidx.compose.animation.core.RepeatMode as AnimationRepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -41,8 +55,6 @@ import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -55,6 +67,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,6 +112,11 @@ import sh.calvin.reorderable.rememberReorderableLazyListState
 
 /**
  * Animated vertical equalizer bars indicating active audio playback.
+ *
+ * One clock drives all four bars, each at its own rate (they never move in lock-step), and the
+ * heights are read only while drawing, so nothing recomposes per frame. The clock runs only while
+ * playing and continuous motion is allowed; pausing lets the bars settle onto their resting
+ * heights, and Reduce Motion draws them still.
  */
 @Composable
 fun AnimatedPlayingBars(
@@ -97,72 +124,100 @@ fun AnimatedPlayingBars(
     modifier: Modifier = Modifier,
     barColor: Color = SonoraEmerald
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "PlayingBarsTransition")
-
-    val bar1Height by infiniteTransition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 420, easing = LinearEasing),
-            repeatMode = AnimationRepeatMode.Reverse
-        ),
-        label = "Bar1"
+    val motion = LocalMotionPreferences.current
+    val dancing = isPlaying && motion.allowContinuousMotion
+    val energy = animateFloatAsState(
+        targetValue = if (dancing) 1f else 0f,
+        animationSpec = if (motion.reduceMotion) snap() else Springs.smooth(),
+        label = "playingBarsEnergy"
     )
-
-    val bar2Height by infiniteTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 320, easing = LinearEasing),
-            repeatMode = AnimationRepeatMode.Reverse
-        ),
-        label = "Bar2"
-    )
-
-    val bar3Height by infiniteTransition.animateFloat(
-        initialValue = 0.15f,
-        targetValue = 0.85f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 520, easing = LinearEasing),
-            repeatMode = AnimationRepeatMode.Reverse
-        ),
-        label = "Bar3"
-    )
-
-    val bar4Height by infiniteTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.80f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 380, easing = LinearEasing),
-            repeatMode = AnimationRepeatMode.Reverse
-        ),
-        label = "Bar4"
-    )
-
-    Row(
-        modifier = modifier
-            .size(width = 22.dp, height = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-        verticalAlignment = Alignment.Bottom
-    ) {
-        val bars = listOf(
-            if (isPlaying) bar1Height else 0.35f,
-            if (isPlaying) bar2Height else 0.80f,
-            if (isPlaying) bar3Height else 0.55f,
-            if (isPlaying) bar4Height else 0.25f
+    // The clock stays alive until the bars have settled after a pause.
+    val alive = dancing || energy.value > 0.001f
+    val shared = LocalPlayingBarsClock.current
+    val clock: State<Float>? = if (!alive) {
+        null
+    } else if (shared != null) {
+        // A screen that shows several of these (Home) shares one clock between them.
+        DisposableEffect(shared) {
+            shared.users++
+            onDispose { shared.users-- }
+        }
+        shared.time
+    } else {
+        val transition = rememberInfiniteTransition(label = "PlayingBarsTransition")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = PLAYING_BARS_CYCLE_MS, easing = LinearEasing),
+                repeatMode = AnimationRepeatMode.Restart
+            ),
+            label = "playingBarsClock"
         )
+    }
 
-        bars.forEach { fraction ->
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(fraction.coerceIn(0.15f, 1f))
-                    .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
-                    .background(barColor)
-            )
+    Canvas(modifier = modifier.size(width = 22.dp, height = 18.dp)) {
+        val gap = 2.5.dp.toPx()
+        val barWidth = (size.width - gap * (PLAYING_BARS_REST.size - 1)) / PLAYING_BARS_REST.size
+        val radius = 2.dp.toPx()
+        val t = clock?.value ?: 0f
+        val e = energy.value
+        clipRect {
+            PLAYING_BARS_REST.forEachIndexed { i, rest ->
+                // Whole cycles per clock turn, so the loop has no seam.
+                val wave = 0.575f + 0.375f * kotlin.math.sin(
+                    2f * Math.PI.toFloat() * (PLAYING_BARS_CYCLES[i] * t + PLAYING_BARS_PHASE[i])
+                )
+                val fraction = (rest + (wave - rest) * e).coerceIn(0.15f, 1f)
+                val h = size.height * fraction
+                drawRoundRect(
+                    color = barColor,
+                    topLeft = Offset(i * (barWidth + gap), size.height - h),
+                    size = Size(barWidth, h + radius),
+                    cornerRadius = CornerRadius(radius, radius)
+                )
+            }
         }
     }
 }
+
+/**
+ * One clock for every [AnimatedPlayingBars] below [ProvideSharedPlayingBarsClock]. It ticks only
+ * while at least one of them is dancing or settling, and is read only while drawing.
+ */
+@Stable
+class PlayingBarsClock internal constructor() {
+    internal val time = mutableFloatStateOf(0f)
+    internal var users by mutableIntStateOf(0)
+}
+
+val LocalPlayingBarsClock = staticCompositionLocalOf<PlayingBarsClock?> { null }
+
+/** Lets every [AnimatedPlayingBars] in [content] run on a single screen-wide clock. */
+@Composable
+fun ProvideSharedPlayingBarsClock(content: @Composable () -> Unit) {
+    val clock = remember { PlayingBarsClock() }
+    LaunchedEffect(clock) {
+        snapshotFlow { clock.users > 0 }.collectLatest { running ->
+            if (!running) return@collectLatest
+            val base = clock.time.floatValue
+            var start = -1L
+            while (true) {
+                withFrameNanos { now ->
+                    if (start < 0L) start = now
+                    val turns = (now - start) / 1_000_000f / PLAYING_BARS_CYCLE_MS
+                    clock.time.floatValue = (base + turns) % 1f
+                }
+            }
+        }
+    }
+    CompositionLocalProvider(LocalPlayingBarsClock provides clock, content = content)
+}
+
+private const val PLAYING_BARS_CYCLE_MS = 2400
+private val PLAYING_BARS_REST = floatArrayOf(0.35f, 0.80f, 0.55f, 0.25f)
+private val PLAYING_BARS_CYCLES = intArrayOf(5, 4, 6, 7)
+private val PLAYING_BARS_PHASE = floatArrayOf(0f, 0.31f, 0.62f, 0.17f)
 
 // ==========================================
 // Pure helpers (unit-testable)
@@ -299,7 +354,10 @@ fun QueueBottomSheetContent(
     val lazyListState = rememberLazyListState()
     val canReorder = onMoveQueueItem != null && userUpcoming.size > 1
 
+    val reorderHaptics = org.sonora.android.ui.haptics.rememberLFlyHaptics()
     val reorderState = rememberReorderableLazyListState(lazyListState) { from, to ->
+        // A light tick each time the dragged row passes another.
+        reorderHaptics.play(org.sonora.android.ui.haptics.Haptic.Tick)
         val mapped = mapQueueReorderByKey(userKeys, from.key, to.key, userBaseIndex)
         if (mapped != null) {
             onMoveQueueItem?.invoke(mapped.first, mapped.second)
@@ -492,12 +550,12 @@ private fun QueueTabButton(
     val scheme = LocalBackgroundScheme.current
     val background by androidx.compose.animation.animateColorAsState(
         targetValue = if (selected) Color.White.copy(alpha = 0.13f) else Color.Transparent,
-        animationSpec = tween(180),
+        animationSpec = tween(160),
         label = "queueTabBackground"
     )
     val content by androidx.compose.animation.animateColorAsState(
         targetValue = if (selected) scheme.onBackground else scheme.onBackgroundSecondary,
-        animationSpec = tween(180),
+        animationSpec = tween(160),
         label = "queueTabContent"
     )
 
@@ -600,7 +658,7 @@ private fun QueueSheetHeader(
                 text = stringResource(R.string.queue_title),
                 style = MaterialTheme.typography.headlineSmall.copy(
                     fontWeight = FontWeight.Bold,
-                    fontSize = 27.sp,
+                    fontSize = 28.sp,
                     letterSpacing = (-0.6).sp
                 ),
                 color = scheme.onBackground
@@ -635,7 +693,7 @@ private fun QueueSheetHeader(
                     Text(
                         text = stringResource(R.string.queue_clear),
                         fontWeight = FontWeight.Medium,
-                        fontSize = 11.5.sp
+                        fontSize = 12.sp
                     )
                 }
             }
@@ -744,7 +802,7 @@ private fun NowPlayingQueueCard(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = track.subtitle(),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = scheme.onBackgroundSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -834,7 +892,7 @@ private fun AutoplayCard(
             )
             Text(
                 text = stringResource(R.string.queue_autoplay_subtitle),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                 color = scheme.onBackgroundSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -877,11 +935,15 @@ private fun UpcomingQueueItem(
     val scheme = LocalBackgroundScheme.current
     val accent = scheme.accent
 
-    val container = when {
-        isDragging -> Color.White.copy(alpha = 0.10f)
-        isCurrent -> accent.copy(alpha = if (scheme.isLight) 0.12f else 0.16f)
-        else -> Color.Transparent
-    }
+    val container by animateColorAsState(
+        targetValue = when {
+            isDragging -> Color.White.copy(alpha = 0.10f)
+            isCurrent -> accent.copy(alpha = if (scheme.isLight) 0.12f else 0.16f)
+            else -> Color.Transparent
+        },
+        animationSpec = MotionSpecs.enter(Durations.MICRO),
+        label = "queueSheetRowBackground"
+    )
     val titleColor = if (isCurrent) accent else scheme.onBackground
 
     var menuExpanded by remember { mutableStateOf(false) }
@@ -909,6 +971,7 @@ private fun UpcomingQueueItem(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .dragLift(isDragging)
             .clip(RoundedCornerShape(16.dp))
             .background(container)
             .onGloballyPositioned { coordinates ->
@@ -935,7 +998,7 @@ private fun UpcomingQueueItem(
                 text = track.title,
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
-                    fontSize = 14.5.sp,
+                    fontSize = 15.sp,
                     letterSpacing = (-0.2).sp
                 ),
                 color = titleColor,
@@ -973,7 +1036,7 @@ private fun UpcomingQueueItem(
                 )
             }
 
-            DropdownMenu(
+            LFlyDropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
                 modifier = Modifier.width(280.dp),
@@ -989,8 +1052,8 @@ private fun UpcomingQueueItem(
                     primary = Color.White,
                     secondary = Color.White.copy(alpha = 0.62f)
                 )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.queue_play_now), color = Color.White) },
+                LFlyMenuItem(
+                    text = { Text(stringResource(R.string.queue_play_now)) },
                     leadingIcon = {
                         Icon(
                             painter = painterResource(R.drawable.flamingo_play),
@@ -1004,9 +1067,9 @@ private fun UpcomingQueueItem(
                         onPlayNow()
                     }
                 )
-                HorizontalDivider(color = Color.White.copy(alpha = 0.07f))
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.queue_remove_from_queue), color = Color.White) },
+                LFlyMenuSeparator()
+                LFlyMenuItem(
+                    text = { Text(stringResource(R.string.queue_remove_from_queue)) },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Default.DeleteOutline,

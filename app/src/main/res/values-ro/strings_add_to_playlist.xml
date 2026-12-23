@@ -16,4 +16,6 @@
     <string name="add_to_playlist_already_added_content_description">Adăugat deja</string>
     <string name="add_to_playlist_added">Adăugat</string>
     <string name="add_to_playlist_add_content_description">Adaugă</string>
+    <string name="playlist_track_added_to">Adăugat în „%1$s”</string>
+    <string name="playlist_track_removed_from">Scos din „%1$s”</string>
 </resources>

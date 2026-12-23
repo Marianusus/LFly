@@ -169,3 +169,38 @@ fn player_plays_like_the_app_does() {
     player_advances_with(AudioPreference::AacFirst, Some(gain));
     player_advances_with(AudioPreference::OpusFirst, Some(gain));
 }
+
+/// A seek in a Monochrome FLAC (no SEEKTABLE), cold cache: prints how long it takes.
+#[test]
+#[ignore]
+fn monochrome_flac_seek_is_quick() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let stream = rt.block_on(async {
+        let yt = YtMusic::new().unwrap();
+        yt.set_playback_source(lfly_yt::PlaybackSource::Monochrome);
+        let track = serde_json::from_value(serde_json::json!({
+            "id": "yt_RB-RcX5DS5A", "title": "The Scientist", "artist": "Coldplay", "durationMs": 309_000
+        }))
+        .unwrap();
+        yt.resolve_stream(&track).await.unwrap()
+    });
+    eprintln!("provider {} mime {}", stream.provider, stream.mime);
+    if !stream.mime.contains("flac") {
+        eprintln!("not a FLAC from Monochrome: nothing to measure");
+        return;
+    }
+    let cache = Arc::new(DiskCache::new(temp_dir("live-mono-seek"), 512 << 20).unwrap());
+    let src = source_keyed(&stream, "mono-seek");
+    let t = Instant::now();
+    let mut dec = TrackDecoder::open(&src, &cache, ReaderCtl::detached()).unwrap();
+    eprintln!("open {:?}", t.elapsed());
+    for ms in [120_000u64, 240_000, 60_000] {
+        let t = Instant::now();
+        dec.seek(ms).unwrap();
+        let mut out = Vec::new();
+        assert!(dec.decode_next(&mut out).unwrap());
+        let took = t.elapsed();
+        eprintln!("seek to {} s and first audio: {took:?}", ms / 1000);
+        assert!(took < Duration::from_secs(6), "seek to {ms} ms took {took:?}");
+    }
+}

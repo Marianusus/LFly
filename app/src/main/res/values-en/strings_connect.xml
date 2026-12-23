@@ -15,4 +15,6 @@
     <string name="connect_current_device">Current device</string>
     <string name="connect_select_device">Select a device</string>
     <string name="connect_phone_speaker">Phone speaker</string>
+    <string name="connect_playing_on">Playing on %1$s</string>
+    <string name="connect_volume_of">%1$s volume</string>
 </resources>

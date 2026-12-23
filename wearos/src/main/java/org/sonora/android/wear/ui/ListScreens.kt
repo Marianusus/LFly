@@ -1,9 +1,33 @@
 package org.sonora.android.wear.ui
 
+import android.os.SystemClock
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.StartOffset
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -41,23 +66,33 @@ import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -67,7 +102,6 @@ import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.ExperimentalWearFoundationApi
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.ScalingLazyListScope
-import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.foundation.rememberActiveFocusRequester
 import androidx.wear.compose.material.Chip
@@ -83,6 +117,7 @@ import androidx.wear.compose.material.ToggleButton
 import androidx.wear.compose.material.ToggleButtonDefaults
 import com.google.android.gms.wearable.Asset
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.sonora.android.wear.PhoneLink
 import org.sonora.android.wear.R
 import org.sonora.android.wear.speaker.Speaker
@@ -90,6 +125,8 @@ import org.sonora.android.wear.WearProtocol as P
 
 private val RowColor = Color(0xFF1C1C1E)
 private val Secondary = Color.White.copy(alpha = 0.6f)
+/** The grey of a skeleton row's cover and lines. */
+private val Bone = Color.White.copy(alpha = 0.12f)
 
 /** Liked songs get a tile of their own, as the phone's library draws them: violet into the accent. */
 private val LikedTile = Brush.linearGradient(listOf(Color(0xFF7B5CFF), Accent))
@@ -97,15 +134,21 @@ private val AccentTile = Brush.linearGradient(listOf(Accent, Accent))
 
 // ---------- Building blocks ----------
 
-/** A curved list; it takes the crown itself while on screen. */
+/**
+ * A curved list; it takes the crown itself while on screen. [content] gets the list's first-load
+ * stagger: rows ask it for their delay once, so the list comes in once, not on every scroll.
+ */
 @Composable
 private fun WatchList(
     header: String,
     subtitle: String? = null,
     withTime: Boolean = true,
-    content: ScalingLazyListScope.() -> Unit
+    content: ScalingLazyListScope.(ListEntrance) -> Unit
 ) {
     val listState = rememberScalingLazyListState()
+    val reduce = reduceMotion()
+    val staggered = rememberSaveable { booleanArrayOf(false) }
+    val entrance = remember { ListEntrance(staggered) }
     Scaffold(
         timeText = if (withTime) ({ TimeText() }) else null,
         positionIndicator = { PositionIndicator(scalingLazyListState = listState) }
@@ -117,52 +160,160 @@ private fun WatchList(
         ) {
             item {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(bottom = 4.dp)) {
-                    Text(
-                        header,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (!subtitle.isNullOrBlank()) Text(subtitle, fontSize = 12.sp, color = Secondary)
+                    // The title settles (a collection's name replacing "Your library") with a crossfade.
+                    AnimatedContent(targetState = header, transitionSpec = { contentFade() }, contentAlignment = Alignment.TopCenter, label = "header") { text ->
+                        Text(
+                            text,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    val lastSubtitle = remember { arrayOf("") }
+                    if (!subtitle.isNullOrBlank()) lastSubtitle[0] = subtitle
+                    AnimatedVisibility(
+                        visible = !subtitle.isNullOrBlank(),
+                        enter = if (reduce) fadeIn(fadeSpec()) else fadeIn(fadeSpec()) + expandVertically(WearMotion.enter()),
+                        exit = fadeOut(WearMotion.exit<Float>())
+                    ) {
+                        Text(lastSubtitle[0], fontSize = 12.sp, color = Secondary)
+                    }
                 }
             }
-            content()
+            content(entrance)
         }
     }
 }
 
-private fun ScalingLazyListScope.loading() = item {
-    Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(modifier = Modifier.size(28.dp), indicatorColor = Accent)
+/** While a list loads: a few rows' outline, breathing softly, where the rows will come in. */
+private fun ScalingLazyListScope.loading() = items(WearMotion.SkeletonRows) { index -> SkeletonRow(index) }
+
+@Composable
+private fun SkeletonRow(index: Int) {
+    // Breathes only while the list loads (the row goes when it does); still with reduce motion.
+    val breath: State<Float>? = if (reduceMotion()) {
+        null
+    } else {
+        rememberInfiniteTransition(label = "skeleton").animateFloat(
+            initialValue = 1f,
+            targetValue = WearMotion.SkeletonDim,
+            animationSpec = infiniteRepeatable(
+                tween(WearMotion.SkeletonPulse, easing = WearMotion.EaseInOut),
+                RepeatMode.Reverse,
+                StartOffset(index * WearMotion.StaggerStep * 3)
+            ),
+            label = "breath"
+        )
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .graphicsLayer { alpha = breath?.value ?: 1f }
+            .clip(RoundedCornerShape(26.dp))
+            .background(RowColor)
+            .padding(horizontal = 14.dp)
+    ) {
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(6.dp)).background(Bone))
+        Spacer(Modifier.width(8.dp))
+        Column {
+            Box(Modifier.fillMaxWidth(0.75f).height(10.dp).clip(RoundedCornerShape(5.dp)).background(Bone))
+            Spacer(Modifier.height(6.dp))
+            Box(Modifier.fillMaxWidth(0.45f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(Bone))
+        }
     }
 }
 
 private fun ScalingLazyListScope.note(text: String) = item {
-    Text(text, fontSize = 13.sp, textAlign = TextAlign.Center, color = Secondary, modifier = Modifier.padding(12.dp))
+    Text(
+        text,
+        fontSize = 13.sp,
+        textAlign = TextAlign.Center,
+        color = Secondary,
+        modifier = Modifier.enterOnce(WearMotion.NoteDelay).padding(12.dp)
+    )
 }
 
 private fun ScalingLazyListScope.section(text: String) = item {
     ListHeader(modifier = Modifier.height(28.dp)) { Text(text, fontSize = 12.sp, color = Secondary) }
 }
 
-/** A row's cover from the phone, decoded once; [fallback] until it arrives, or on [tile] when there is none. */
+/**
+ * A row's cover from the phone, decoded once; [fallback] until it arrives, or on [tile] when there is
+ * none. A cover that has to be fetched fades in over the fallback; one already in memory is just there.
+ */
 @Composable
 private fun Cover(link: PhoneLink, art: Asset?, fallback: ImageVector, tile: Brush? = null) {
+    val asked = remember { SystemClock.uptimeMillis() }
     val image by produceState<ImageBitmap?>(null, art) { value = art?.let { link.art(it) } }
+    val shown = remember { Animatable(0f) }
+    val bitmap = image
+    LaunchedEffect(bitmap) {
+        if (bitmap == null || shown.value >= 1f) return@LaunchedEffect
+        if (SystemClock.uptimeMillis() - asked <= WearMotion.CacheHitMs) shown.snapTo(1f) else shown.animateTo(1f, WearMotion.enter())
+    }
     Box(
         Modifier
             .size(36.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(tile ?: Brush.linearGradient(listOf(Color.White.copy(alpha = 0.12f), Color.White.copy(alpha = 0.12f)))),
+            .background(tile ?: Brush.linearGradient(listOf(Bone, Bone))),
         contentAlignment = Alignment.Center
     ) {
-        val bitmap = image
         if (bitmap != null) {
-            Image(bitmap, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            Icon(fallback, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp).graphicsLayer { alpha = 1f - shown.value })
+            Image(
+                bitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = shown.value }
+            )
         } else {
             Icon(fallback, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+/** The playing song's cover, dimmed, with three bars that move while it plays. */
+@Composable
+private fun PlayingCover(cover: @Composable () -> Unit, playing: Boolean) {
+    Box(contentAlignment = Alignment.Center) {
+        cover()
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.5f)))
+        PlayingBars(playing)
+    }
+}
+
+@Composable
+private fun PlayingBars(playing: Boolean) {
+    // Moving only while the song plays, the queue is on screen and motion is welcome.
+    val moving = playing && !reduceMotion()
+    val levels: List<State<Float>>? = if (moving) {
+        val bars = rememberInfiniteTransition(label = "bars")
+        WearMotion.EqualizerPeriods.mapIndexed { i, period ->
+            bars.animateFloat(
+                initialValue = WearMotion.EqualizerRest[i],
+                targetValue = WearMotion.EqualizerLow,
+                animationSpec = infiniteRepeatable(tween(period, easing = WearMotion.EaseInOut), RepeatMode.Reverse),
+                label = "bar$i"
+            )
+        }
+    } else {
+        null
+    }
+    Canvas(Modifier.size(16.dp)) {
+        val bar = 3.dp.toPx()
+        val gap = (size.width - bar * 3) / 2f
+        for (i in 0 until 3) {
+            val h = size.height * (levels?.get(i)?.value ?: WearMotion.EqualizerRest[i])
+            drawRoundRect(
+                color = Accent,
+                topLeft = Offset(i * (bar + gap), size.height - h),
+                size = Size(bar, h),
+                cornerRadius = CornerRadius(bar / 2f)
+            )
         }
     }
 }
@@ -174,8 +325,11 @@ private fun ListRow(
     subtitle: String?,
     cover: @Composable () -> Unit,
     current: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val source = remember { MutableInteractionSource() }
+    val titleColor by animateColorAsState(if (current) Accent else Color.White, WearMotion.enter(), label = "rowTitle")
     Chip(
         onClick = onClick,
         label = {
@@ -183,7 +337,7 @@ private fun ListRow(
                 title,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = if (current) Accent else Color.White,
+                color = titleColor,
                 fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal
             )
         },
@@ -194,7 +348,8 @@ private fun ListRow(
         },
         icon = { cover() },
         colors = ChipDefaults.chipColors(backgroundColor = RowColor),
-        modifier = Modifier.fillMaxWidth()
+        interactionSource = source,
+        modifier = modifier.fillMaxWidth().pressFeedback(source)
     )
 }
 
@@ -206,11 +361,13 @@ internal fun LibraryPage(link: PhoneLink, onQueue: () -> Unit, onOpen: (String) 
     LaunchedEffect(Unit) { link.requestLibrary() }
     val empty = stringResource(R.string.wear_library_empty)
     val upNext = stringResource(R.string.wear_up_next)
-    WatchList(stringResource(R.string.wear_your_library), withTime = false) {
+    WatchList(stringResource(R.string.wear_your_library), withTime = false) { entrance ->
         item { ListRow(upNext, null, cover = { Cover(link, null, Icons.AutoMirrored.Filled.QueueMusic, tile = AccentTile) }, onClick = onQueue) }
         val list = library ?: return@WatchList loading()
         if (list.isEmpty()) note(empty)
-        items(list) { collection ->
+        items(list.size) { index ->
+            val collection = list[index]
+            val enter = remember { entrance.delayFor(index) }
             ListRow(
                 collection.title,
                 collection.subtitle,
@@ -221,7 +378,8 @@ internal fun LibraryPage(link: PhoneLink, onQueue: () -> Unit, onOpen: (String) 
                         P.COLLECTION_KIND_RECENT -> Cover(link, collection.art, Icons.Default.History)
                         else -> Cover(link, collection.art, Icons.AutoMirrored.Filled.PlaylistPlay)
                     }
-                }
+                },
+                modifier = Modifier.enterOnce(enter)
             ) { onOpen(collection.id) }
         }
     }
@@ -235,18 +393,22 @@ internal fun CollectionScreen(link: PhoneLink, id: String, onPlayed: () -> Unit)
     val info = library?.firstOrNull { it.id == id }
     val empty = stringResource(R.string.wear_collection_empty)
     val shufflePlay = stringResource(R.string.wear_shuffle_play)
-    WatchList(info?.title ?: stringResource(R.string.wear_your_library), subtitle = info?.subtitle) {
+    WatchList(info?.title ?: stringResource(R.string.wear_your_library), subtitle = info?.subtitle) { entrance ->
         val tracks = opened?.takeIf { it.id == id } ?: return@WatchList loading()
         if (tracks.rows.isEmpty()) return@WatchList note(empty)
         item {
-            // The big round shuffle button under the title, where music apps put it.
+            // The big round shuffle button under the title, where music apps put it: first in, then the songs.
+            val source = remember { MutableInteractionSource() }
+            val enter = remember { entrance.delayFor(0) }
             Box(
                 Modifier
                     .padding(vertical = 4.dp)
+                    .enterOnce(enter)
                     .size(48.dp)
+                    .pressFeedback(source)
                     .clip(CircleShape)
                     .background(Accent)
-                    .clickable {
+                    .clickable(interactionSource = source, indication = LocalIndication.current) {
                         link.playCollection(id, -1)
                         onPlayed()
                     },
@@ -255,8 +417,10 @@ internal fun CollectionScreen(link: PhoneLink, id: String, onPlayed: () -> Unit)
                 Icon(Icons.Default.Shuffle, contentDescription = shufflePlay, tint = Color.White, modifier = Modifier.size(24.dp))
             }
         }
-        items(tracks.rows) { row ->
-            ListRow(row.title, row.artist, cover = { Cover(link, row.art, Icons.Default.MusicNote) }) {
+        items(tracks.rows.size) { index ->
+            val row = tracks.rows[index]
+            val enter = remember { entrance.delayFor(index + 1) }
+            ListRow(row.title, row.artist, cover = { Cover(link, row.art, Icons.Default.MusicNote) }, modifier = Modifier.enterOnce(enter)) {
                 link.playCollection(id, row.index)
                 onPlayed()
             }
@@ -275,27 +439,39 @@ internal fun QueueScreen(link: PhoneLink, onPicked: () -> Unit) {
     val nextUp = stringResource(R.string.wear_next_up)
     val shuffle = stringResource(R.string.wear_shuffle)
     val repeat = stringResource(R.string.wear_repeat)
-    WatchList(stringResource(R.string.wear_up_next)) {
+    WatchList(stringResource(R.string.wear_up_next)) { entrance ->
         np?.let { current ->
             item {
+                val reduce = reduceMotion()
+                val shuffleSource = remember { MutableInteractionSource() }
+                val repeatSource = remember { MutableInteractionSource() }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 4.dp)) {
                     ToggleButton(
                         checked = current.shuffle,
                         onCheckedChange = { link.toggleShuffle() },
                         colors = ToggleButtonDefaults.toggleButtonColors(checkedBackgroundColor = Accent),
-                        modifier = Modifier.size(ToggleButtonDefaults.SmallToggleButtonSize)
-                    ) { Icon(Icons.Default.Shuffle, contentDescription = shuffle, modifier = Modifier.size(18.dp)) }
+                        interactionSource = shuffleSource,
+                        modifier = Modifier.size(ToggleButtonDefaults.SmallToggleButtonSize).pressFeedback(shuffleSource)
+                    ) {
+                        // Keyed on the state, so a toggle the phone takes back just swaps again.
+                        AnimatedContent(targetState = current.shuffle, transitionSpec = { iconSwap(reduce) }, label = "shuffle") {
+                            Icon(Icons.Default.Shuffle, contentDescription = shuffle, modifier = Modifier.size(18.dp))
+                        }
+                    }
                     ToggleButton(
                         checked = current.repeat != P.REPEAT_OFF,
                         onCheckedChange = { link.cycleRepeat() },
                         colors = ToggleButtonDefaults.toggleButtonColors(checkedBackgroundColor = Accent),
-                        modifier = Modifier.size(ToggleButtonDefaults.SmallToggleButtonSize)
+                        interactionSource = repeatSource,
+                        modifier = Modifier.size(ToggleButtonDefaults.SmallToggleButtonSize).pressFeedback(repeatSource)
                     ) {
-                        Icon(
-                            if (current.repeat == P.REPEAT_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                            contentDescription = repeat,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        AnimatedContent(targetState = current.repeat, transitionSpec = { iconSwap(reduce) }, label = "repeat") { mode ->
+                            Icon(
+                                if (mode == P.REPEAT_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                                contentDescription = repeat,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -305,13 +481,23 @@ internal fun QueueScreen(link: PhoneLink, onPicked: () -> Unit) {
         current.rows.firstOrNull { it.index == current.currentIndex }?.let { playing ->
             section(nowPlaying)
             item {
-                ListRow(playing.title, playing.artist, cover = { Cover(link, playing.art, Icons.Default.MusicNote) }, current = true, onClick = onPicked)
+                val enter = remember { entrance.delayFor(0) }
+                ListRow(
+                    playing.title,
+                    playing.artist,
+                    cover = { PlayingCover({ Cover(link, playing.art, Icons.Default.MusicNote) }, playing = np?.playing == true) },
+                    current = true,
+                    modifier = Modifier.enterOnce(enter),
+                    onClick = onPicked
+                )
             }
         }
         val upcoming = current.rows.filter { it.index != current.currentIndex }
         if (upcoming.isNotEmpty()) section(nextUp)
-        items(upcoming) { row ->
-            ListRow(row.title, row.artist, cover = { Cover(link, row.art, Icons.Default.MusicNote) }) {
+        items(upcoming.size) { index ->
+            val row = upcoming[index]
+            val enter = remember { entrance.delayFor(index + 1) }
+            ListRow(row.title, row.artist, cover = { Cover(link, row.art, Icons.Default.MusicNote) }, modifier = Modifier.enterOnce(enter)) {
                 link.skipTo(row.index)
                 onPicked()
             }
@@ -322,6 +508,20 @@ internal fun QueueScreen(link: PhoneLink, onPicked: () -> Unit) {
 // ---------- Devices ----------
 
 /**
+ * The devices seen when the screen opened; one found by a later poll comes in with an entrance of its
+ * own, once, wherever it lands in the list.
+ */
+private class Arrivals {
+    private var known: MutableSet<String>? = null
+
+    fun prime(ids: List<String>) {
+        if (known == null) known = ids.toMutableSet()
+    }
+
+    fun isNew(id: String): Boolean = known?.add(id) == true
+}
+
+/**
  * Where to play: the device playing now at the top, then everything else the phone can reach (its
  * outputs, LFly devices on the network, this watch). Asked again every few seconds while open,
  * since devices on the network turn up one by one.
@@ -329,44 +529,81 @@ internal fun QueueScreen(link: PhoneLink, onPicked: () -> Unit) {
 @Composable
 internal fun OutputsScreen(link: PhoneLink, onPicked: () -> Unit) {
     val outputs by link.outputs.collectAsState()
+    // True while the phone is still being asked: a small spinner under the list says so.
+    var searching by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
         repeat(6) {
             link.requestOutputs()
             delay(5_000)
         }
+        searching = false
     }
+    val arrivals = remember { Arrivals() }
+    outputs?.let { list -> arrivals.prime(list.map { it.id }) }
     val none = stringResource(R.string.wear_no_outputs)
     val listening = stringResource(R.string.wear_now_playing_on)
     val select = stringResource(R.string.wear_select_device)
     val thisWatch = stringResource(R.string.wear_output_this_watch)
-    WatchList(stringResource(R.string.wear_devices)) {
+    WatchList(stringResource(R.string.wear_devices)) { entrance ->
         val list = outputs ?: return@WatchList loading()
         if (list.isEmpty()) return@WatchList note(none)
         fun name(id: String, name: String) = if (id == P.OUTPUT_WATCH) thisWatch else name
         list.firstOrNull { it.active }?.let { active ->
             section(listening)
             item {
-                ListRow(name(active.id, active.name), null, cover = { DeviceIcon(active.kind, active = true) }, current = true, onClick = onPicked)
+                val enter = remember(active.id) { entrance.delayFor(0) ?: if (arrivals.isNew(active.id)) 0 else null }
+                ListRow(
+                    name(active.id, active.name),
+                    null,
+                    cover = { DeviceIcon(active.kind, active = true) },
+                    current = true,
+                    modifier = Modifier.enterOnce(enter, key = active.id),
+                    onClick = onPicked
+                )
             }
         }
         val others = list.filter { !it.active }
         if (others.isNotEmpty()) section(select)
-        items(others) { output ->
-            ListRow(name(output.id, output.name), null, cover = { DeviceIcon(output.kind, active = false) }) {
+        items(others.size) { index ->
+            val output = others[index]
+            val enter = remember(output.id) { entrance.delayFor(index + 1) ?: if (arrivals.isNew(output.id)) 0 else null }
+            ListRow(
+                name(output.id, output.name),
+                null,
+                cover = { DeviceIcon(output.kind, active = false) },
+                modifier = Modifier.enterOnce(enter, key = output.id)
+            ) {
                 link.selectOutput(output.id)
                 onPicked()
             }
+        }
+        item { StillSearching(searching) }
+    }
+}
+
+/** A small spinner at the end of the devices while the phone is still looking; it fades when the search ends. */
+@Composable
+private fun StillSearching(searching: Boolean) {
+    AnimatedVisibility(
+        visible = searching && !reduceMotion(),
+        enter = fadeIn(fadeSpec()),
+        exit = fadeOut(WearMotion.exit<Float>()) + shrinkVertically(WearMotion.exit())
+    ) {
+        Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), indicatorColor = Secondary, strokeWidth = 2.dp)
         }
     }
 }
 
 @Composable
 private fun DeviceIcon(kind: String, active: Boolean) {
+    val fill by animateColorAsState(if (active) Accent.copy(alpha = 0.25f) else Bone, WearMotion.enter(), label = "deviceFill")
+    val tint by animateColorAsState(if (active) Accent else Color.White, WearMotion.enter(), label = "deviceTint")
     Box(
-        Modifier.size(36.dp).clip(CircleShape).background(if (active) Accent.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.12f)),
+        Modifier.size(36.dp).clip(CircleShape).drawBehind { drawRect(fill) },
         contentAlignment = Alignment.Center
     ) {
-        Icon(outputIcon(kind), contentDescription = null, tint = if (active) Accent else Color.White, modifier = Modifier.size(20.dp))
+        Icon(outputIcon(kind), contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -382,11 +619,31 @@ internal fun VolumeScreen(link: PhoneLink) {
     val np by link.nowPlaying.collectAsState()
     val active = rememberActiveVolume(link, np)
     val context = LocalContext.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val reduce = reduceMotion()
     val focus = rememberActiveFocusRequester()
     var crown by remember { mutableFloatStateOf(0f) }
     val nudge: (Int) -> Unit = { steps -> if (active.onWatch) Speaker.nudgeVolume(context, steps) else link.nudgeVolume(steps) }
     val volume = active.volume
     val fraction = if (volume != null && volume.max > 0) volume.level.toFloat() / volume.max else 0f
+    // The arc glides to each new level; pushing past 0% or 100% thickens it for a moment.
+    val level by animateFloatAsState(fraction, WearMotion.smooth(), label = "volumeArc")
+    val bump = remember { Animatable(0f) }
+    val feedback: (Int, Boolean) -> Unit = { steps, fromCrown ->
+        val atEdge = volume != null && ((steps > 0 && volume.level >= volume.max) || (steps < 0 && volume.level <= 0))
+        if (atEdge) {
+            if (fromCrown) view.edgeReached()
+            if (!reduce) {
+                scope.launch {
+                    bump.animateTo(1f, WearMotion.snappy())
+                    bump.animateTo(0f, WearMotion.smooth())
+                }
+            }
+        } else if (fromCrown) {
+            view.crownTick()
+        }
+    }
     Box(
         Modifier
             .fillMaxSize()
@@ -396,6 +653,7 @@ internal fun VolumeScreen(link: PhoneLink) {
                 val steps = (crown / CROWN_PX_PER_STEP).toInt()
                 if (steps != 0) {
                     crown -= steps * CROWN_PX_PER_STEP
+                    feedback(steps, true)
                     nudge(steps)
                 }
                 true
@@ -404,23 +662,37 @@ internal fun VolumeScreen(link: PhoneLink) {
             .focusable(),
         contentAlignment = Alignment.Center
     ) {
-        CircularProgressIndicator(
-            progress = fraction,
-            modifier = Modifier.fillMaxSize().padding(6.dp),
-            startAngle = 135f,
-            endAngle = 45f,
-            strokeWidth = 8.dp,
-            indicatorColor = Accent,
-            trackColor = Color.White.copy(alpha = 0.15f)
-        )
+        Canvas(Modifier.fillMaxSize().padding(6.dp)) {
+            val stroke = 8.dp.toPx() * (1f + WearMotion.EdgeBump * bump.value)
+            rimArc(Color.White.copy(alpha = 0.15f), VOLUME_START, VOLUME_SWEEP, stroke)
+            rimArc(Accent, VOLUME_START, VOLUME_SWEEP * level, stroke)
+        }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(stringResource(R.string.wear_volume), fontSize = 13.sp, color = Secondary)
-            Text(
-                if (volume == null) "–" else "${(fraction * 100).toInt()}%",
-                fontSize = 34.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
+            // The number rolls: up from below when it rises, down from above when it falls.
+            val percent = if (volume == null) null else (fraction * 100).toInt()
+            AnimatedContent(
+                targetState = percent,
+                transitionSpec = {
+                    if (reduce) {
+                        contentFade()
+                    } else {
+                        val up = (targetState ?: 0) >= (initialState ?: 0)
+                        val sign = if (up) 1 else -1
+                        (slideInVertically(WearMotion.enter(WearMotion.Micro)) { h -> sign * h / 2 } + fadeIn(fadeSpec(WearMotion.Micro))) togetherWith
+                            (slideOutVertically(WearMotion.exit(WearMotion.Micro)) { h -> -sign * h / 2 } + fadeOut(WearMotion.exit<Float>(WearMotion.Micro))) using
+                            SizeTransform(clip = false)
+                    }
+                },
+                label = "volumePercent"
+            ) { value ->
+                Text(
+                    if (value == null) "–" else "$value%",
+                    fontSize = 34.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
             val where = if (active.onWatch) {
                 stringResource(R.string.wear_output_this_watch)
             } else {
@@ -436,8 +708,8 @@ internal fun VolumeScreen(link: PhoneLink) {
             )
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-                VolumeButton(Icons.AutoMirrored.Filled.VolumeDown) { nudge(-1) }
-                VolumeButton(Icons.AutoMirrored.Filled.VolumeUp) { nudge(1) }
+                VolumeButton(Icons.AutoMirrored.Filled.VolumeDown) { feedback(-1, false); nudge(-1) }
+                VolumeButton(Icons.AutoMirrored.Filled.VolumeUp) { feedback(1, false); nudge(1) }
             }
         }
     }
@@ -445,8 +717,21 @@ internal fun VolumeScreen(link: PhoneLink) {
 
 @Composable
 private fun VolumeButton(icon: ImageVector, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    // It gives under the finger and lights up a little.
+    val fill by animateColorAsState(
+        Color.White.copy(alpha = if (pressed) 0.24f else 0.14f),
+        WearMotion.enter(WearMotion.Micro),
+        label = "volumeButton"
+    )
     Box(
-        Modifier.size(44.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.14f)).clickable(onClick = onClick),
+        Modifier
+            .size(44.dp)
+            .pressFeedback(source)
+            .clip(CircleShape)
+            .drawBehind { drawRect(fill) }
+            .clickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))

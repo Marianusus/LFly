@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_title">Actualizare disponibilă</string>
+    <string name="update_body">A apărut LFly %1$s (ai %2$s).</string>
+    <string name="update_action">Actualizează</string>
+    <string name="update_later">Mai târziu</string>
+    <string name="update_downloading">Descarc actualizarea… %1$d%%</string>
+    <string name="update_installing">Confirmă instalarea în fereastra Android.</string>
+    <string name="update_failed">Actualizarea a eșuat: %1$s</string>
+    <string name="update_check">Caută actualizări</string>
+    <string name="update_checking">Caut actualizări…</string>
+    <string name="update_up_to_date">Ai deja ultima versiune</string>
+    <string name="update_version">Versiunea %1$s</string>
+    <string name="update_size">%1$d MB</string>
+    <string name="update_close">Închide</string>
+</resources>

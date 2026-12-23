@@ -1,5 +1,9 @@
 package org.sonora.android.ui
 
+import androidx.compose.material3.LocalContentColor
+import org.sonora.android.ui.components.SongMenuItems
+import org.sonora.android.ui.components.LFlyMenuItem
+import org.sonora.android.ui.components.LFlyDropdownMenu
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,8 +24,6 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -89,6 +91,32 @@ fun AlbumDetailScreen(
     sourceActions: TrackSourceActions? = null,
     modifier: Modifier = Modifier,
 ) {
+    if (org.sonora.android.ui.theme.LocalInterfaceChoices.current.pageStyle == org.sonora.android.ui.theme.PageStyle.GEMINI) {
+        org.sonora.android.ui.variants.gemini.AlbumDetailScreenGemini(
+            album = album,
+            tracks = tracks,
+            isLoading = isLoading,
+            errorMessage = errorMessage,
+            currentTrackId = currentTrackId,
+            isPlaying = isPlaying,
+            isFavorite = isFavorite,
+            onBackClick = onBackClick,
+            onTrackClick = onTrackClick,
+            onPlayAlbum = onPlayAlbum,
+            onShuffleAlbum = onShuffleAlbum,
+            onFavoriteToggle = onFavoriteToggle,
+            onRetry = onRetry,
+            onAddToQueue = onAddToQueue,
+            onPlayNextTrack = onPlayNextTrack,
+            onAddToPlaylist = onAddToPlaylist,
+            onAddCollectionToQueue = onAddCollectionToQueue,
+            downloadProgress = downloadProgress,
+            onToggleCollectionDownload = onToggleCollectionDownload,
+            sourceActions = sourceActions,
+            modifier = modifier
+        )
+        return
+    }
     SonoraBackground(
         modifier = modifier.fillMaxSize(),
         coverUrl = album?.coverUrl,
@@ -107,6 +135,7 @@ fun AlbumDetailScreen(
                 title = album?.title ?: stringResource(R.string.album_top_bar_title),
                 collapsed = album == null || collapsed,
                 onBack = onBackClick,
+                overlay = album != null && org.sonora.android.ui.theme.LocalInterfaceChoices.current.pageStyle == org.sonora.android.ui.theme.PageStyle.FULL_COVER,
             ) {
                 if (onAddCollectionToQueue != null) Box {
                     IconButton(
@@ -119,20 +148,20 @@ fun AlbumDetailScreen(
                             tint = scheme.onBackground,
                         )
                     }
-                    DropdownMenu(
+                    LFlyDropdownMenu(
                         expanded = topMenuExpanded,
                         onDismissRequest = { topMenuExpanded = false },
                         shape = RoundedCornerShape(16.dp),
                         containerColor = org.sonora.android.ui.theme.SonoraOpaqueSurfaceCard,
                         border = androidx.compose.foundation.BorderStroke(1.dp, scheme.glassBorder),
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.collection_add_to_queue), color = scheme.onBackground) },
+                        LFlyMenuItem(
+                            text = { Text(stringResource(R.string.collection_add_to_queue)) },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                                         contentDescription = null,
-                                        tint = scheme.onBackgroundSecondary,
+                                        tint = LocalContentColor.current,
                                     )
                                 },
                             onClick = {
@@ -266,65 +295,16 @@ fun AlbumDetailScreen(
                                     onFavoriteClick = { onFavoriteToggle(track) },
                                     fallbackCoverUrl = album.coverUrl,
                                     menuContent = { dismiss ->
-                                        DownloadMenuEntry(
+                                        SongMenuItems(
                                             track = track,
-                                            onDismiss = dismiss,
-                                            accent = scheme.accent,
-                                            primary = scheme.onBackground,
-                                            secondary = scheme.onBackgroundSecondary,
+                                            dismiss = dismiss,
+                                            onPlayNext = onPlayNextTrack,
+                                            onAddToQueue = onAddToQueue,
+                                            onAddToPlaylist = onAddToPlaylist,
+                                            sourceActions = sourceActions,
+                                            isFavorite = isFavorite(track.id),
+                                            onFavoriteToggle = onFavoriteToggle,
                                         )
-                                        if (onPlayNextTrack != null) {
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.album_play_next_action), color = scheme.onBackground) },
-                                                leadingIcon = {
-                                                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = scheme.accent)
-                                                },
-                                                onClick = {
-                                                    dismiss()
-                                                    onPlayNextTrack(track)
-                                                },
-                                            )
-                                        }
-                                        if (onAddToQueue != null) {
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.album_add_to_queue_action), color = scheme.onBackground) },
-                                                leadingIcon = {
-                                                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = scheme.onBackgroundSecondary)
-                                                },
-                                                onClick = {
-                                                    dismiss()
-                                                    onAddToQueue(track)
-                                                },
-                                            )
-                                        }
-                                        if (onAddToPlaylist != null) {
-                                            DropdownMenuItem(
-                                                text = { Text(stringResource(R.string.album_add_to_playlist_action), color = scheme.onBackground) },
-                                                leadingIcon = {
-                                                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, tint = scheme.onBackgroundSecondary)
-                                                },
-                                                onClick = {
-                                                    dismiss()
-                                                    onAddToPlaylist(track)
-                                                },
-                                            )
-                                        }
-                                        if (sourceActions != null &&
-                                            (track.id.startsWith("yt_") || track.id.startsWith("spotify_")) &&
-                                            !track.provider.equals("Local", ignoreCase = true)
-                                        ) {
-                                            SourceSwitchMenuItems(
-                                                sourceOverride = sourceActions.overrideFor(track.id),
-                                                onPlayViaSource = { src ->
-                                                    dismiss()
-                                                    sourceActions.onSelect(track, src)
-                                                },
-                                                onUseGlobalSource = {
-                                                    dismiss()
-                                                    sourceActions.onClear(track)
-                                                },
-                                            )
-                                        }
                                     },
                                 )
                             }

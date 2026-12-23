@@ -2,110 +2,58 @@ package org.sonora.android.ui.theme
 
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import org.sonora.android.R
+import kotlin.math.exp
 
 /**
- * OpenDesign Typography Scale for Jetpack Compose Material 3.
- *
- * Mapped according to OpenDesign Design System tokens:
- * - headlineLarge: 32sp, bold (700), tracking -0.5sp, line-height 38sp
- * - headlineMedium: 24sp, bold (700), tracking -0.3sp, line-height 30sp
- * - headlineSmall: 20sp, semi-bold (600), line-height 26sp
- * - titleLarge: 20sp, bold (700), line-height 26sp
- * - titleMedium: 18sp, semi-bold (600), tracking 0.15sp, line-height 24sp
- * - titleSmall: 16sp, medium (500), tracking 0.1sp, line-height 22sp
- * - bodyLarge: 15sp, medium (500), tracking 0.15sp, line-height 22sp
- * - bodyMedium: 13sp, normal (400), tracking 0.2sp, line-height 18sp
- * - bodySmall: 12sp, normal (400), tracking 0.25sp, line-height 16sp
- * - labelLarge: 14sp, semi-bold (600), tracking 0.1sp, line-height 20sp
- * - labelMedium: 12sp, medium (500), tracking 0.4sp, line-height 16sp
- * - labelSmall: 11sp, medium (500), tracking 0.5sp, line-height 14sp
+ * LFly's typeface: Inter (SIL OFL 1.1, licence in assets/licenses/Inter-OFL.txt), drawn for
+ * screens and close in voice to Apple's SF Pro. Four static cuts; Compose picks the nearest.
+ */
+val LFlyFont = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold),
+)
+
+/**
+ * Inter's "dynamic metrics": tracking that loosens small text and tightens large text, so every
+ * size reads as set by hand. Returned in em, so a style copied to another size stays close.
+ *   tracking(em) = -0.0223 + 0.185 · e^(-0.1745 · size)
+ */
+fun interTracking(sizeSp: Float) = (-0.0223f + 0.185f * exp(-0.1745f * sizeSp)).em
+
+private fun style(size: Int, line: Int, weight: FontWeight) = TextStyle(
+    fontFamily = LFlyFont,
+    fontWeight = weight,
+    fontSize = size.sp,
+    lineHeight = line.sp,
+    letterSpacing = interTracking(size.toFloat())
+)
+
+/**
+ * One scale for the whole app. Screens pick a role here and adjust only size or weight
+ * when they must; sizes in between snap to these steps.
  */
 val SonoraTypography = Typography(
-    headlineLarge = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Bold,
-        fontSize = 32.sp,
-        lineHeight = 38.sp,
-        letterSpacing = (-0.5).sp
-    ),
-    headlineMedium = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.3).sp
-    ),
-    headlineSmall = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-        letterSpacing = 0.sp
-    ),
-    titleLarge = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Bold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-        letterSpacing = 0.sp
-    ),
-    titleMedium = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 18.sp,
-        lineHeight = 24.sp,
-        letterSpacing = 0.15.sp
-    ),
-    titleSmall = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-        letterSpacing = 0.1.sp
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
-        fontSize = 15.sp,
-        lineHeight = 22.sp,
-        letterSpacing = 0.15.sp
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
-        letterSpacing = 0.2.sp
-    ),
-    bodySmall = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.25.sp
-    ),
-    labelLarge = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.1.sp
-    ),
-    labelMedium = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.4.sp
-    ),
-    labelSmall = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 14.sp,
-        letterSpacing = 0.5.sp
-    )
+    displayLarge = style(40, 46, FontWeight.Bold),
+    displayMedium = style(34, 40, FontWeight.Bold),
+    displaySmall = style(28, 34, FontWeight.Bold),
+    headlineLarge = style(32, 38, FontWeight.Bold),
+    headlineMedium = style(24, 30, FontWeight.Bold),
+    headlineSmall = style(20, 26, FontWeight.SemiBold),
+    titleLarge = style(20, 26, FontWeight.Bold),
+    titleMedium = style(18, 24, FontWeight.SemiBold),
+    titleSmall = style(16, 22, FontWeight.Medium),
+    bodyLarge = style(15, 22, FontWeight.Medium),
+    bodyMedium = style(13, 18, FontWeight.Normal),
+    bodySmall = style(12, 16, FontWeight.Normal),
+    labelLarge = style(14, 20, FontWeight.SemiBold),
+    labelMedium = style(12, 16, FontWeight.Medium),
+    labelSmall = style(11, 14, FontWeight.Medium),
 )

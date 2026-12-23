@@ -1,5 +1,7 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.Springs
+import org.sonora.android.ui.theme.LFlyFont
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -106,7 +108,7 @@ private const val WORD_TICK_MS = 60L
 /** Lines of the caption under the lens before it is cut short. */
 private const val MAX_LINES = 5
 
-private val CaptionStyle = TextStyle(fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium)
+private val CaptionStyle = TextStyle(fontFamily = LFlyFont, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium)
 
 /** The lens: nearly the screen's width, rounded like the iPhone's island. */
 private val LensSide = 14.dp
@@ -228,12 +230,12 @@ private class DropMotion {
             swell.snapTo(1f); width.snapTo(1f); height.snapTo(1f); content.snapTo(1f)
             return@coroutineScope
         }
-        swell.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 700f))
-        launch { width.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 300f)) }
+        swell.animateTo(1f, Springs.bouncy())
+        launch { width.animateTo(1f, Springs.bouncy()) }
         delay(80)
         launch { height.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 240f, visibilityThreshold = 0.002f)) }
         delay(220)
-        content.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = 320f))
+        content.animateTo(1f, Springs.smooth())
     }
 
     suspend fun close(instant: Boolean) = coroutineScope {
@@ -241,15 +243,15 @@ private class DropMotion {
             content.snapTo(0f); height.snapTo(0f); width.snapTo(0f); swell.snapTo(0f)
             return@coroutineScope
         }
-        content.animateTo(0f, tween(180, easing = FastOutLinearInEasing))
-        val flatten = launch { height.animateTo(0f, spring(dampingRatio = 0.9f, stiffness = 420f)) }
+        content.animateTo(0f, tween(160, easing = FastOutLinearInEasing))
+        val flatten = launch { height.animateTo(0f, Springs.smooth()) }
         delay(60)
         // While it pulls in, the bead it would round into shrinks too, so it lands on the camera's size.
-        val pull = launch { width.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 380f)) }
-        swell.animateTo(VANISH_AT, tween(320, easing = FastOutSlowInEasing))
+        val pull = launch { width.animateTo(0f, Springs.smooth()) }
+        swell.animateTo(VANISH_AT, tween(400, easing = FastOutSlowInEasing))
         pull.join()
         flatten.join()
-        swell.animateTo(0f, tween(140, easing = FastOutLinearInEasing))
+        swell.animateTo(0f, tween(160, easing = FastOutLinearInEasing))
     }
 }
 
@@ -386,13 +388,13 @@ private fun shimmer(active: Boolean): Shimmer {
     val slow by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(520, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "djShimmerSlow"
     )
     val fast by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(190, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(160, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "djShimmerFast"
     )
     val level = 0.65f * slow + 0.35f * fast

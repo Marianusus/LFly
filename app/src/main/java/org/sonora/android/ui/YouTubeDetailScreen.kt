@@ -1,5 +1,17 @@
 package org.sonora.android.ui
 
+import androidx.compose.material3.LocalContentColor
+import org.sonora.android.ui.components.SongMenuItems
+import org.sonora.android.ui.components.LFlyMenuItem
+import org.sonora.android.ui.components.LFlyDropdownMenu
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import org.sonora.android.ui.theme.pressScale
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.border
+import org.sonora.android.ui.collection.SleeveArtwork
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -39,7 +51,6 @@ import org.sonora.android.api.YouTubePlaylist
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
@@ -55,8 +66,6 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -91,14 +100,11 @@ import org.sonora.android.ui.collection.formatCollectionDuration
 import org.sonora.android.ui.collection.joinCollectionMeta
 import org.sonora.android.ui.components.DownloadMenuEntry
 import org.sonora.android.ui.components.LocalBottomChromeInset
-import org.sonora.android.ui.components.SectionHeader
-import org.sonora.android.ui.components.TrackItem
 import org.sonora.android.ui.components.SourceSwitchMenuItems
 import org.sonora.android.ui.components.TrackSourceActions
 import org.sonora.android.ui.components.stableTrackKeys
 import org.sonora.android.ui.components.asImageUrlOrNull
 import org.sonora.android.ui.components.shimmer
-import org.sonora.android.ui.theme.GlassCard
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 import org.sonora.android.ui.theme.artworkBottomFade
 import org.sonora.android.ui.theme.LocalMotionPreferences
@@ -159,6 +165,48 @@ fun YouTubeDetailScreen(
     sourceActions: TrackSourceActions? = null,
     modifier: Modifier = Modifier
 ) {
+    if (org.sonora.android.ui.theme.LocalInterfaceChoices.current.pageStyle == org.sonora.android.ui.theme.PageStyle.GEMINI) {
+        org.sonora.android.ui.variants.gemini.YouTubeDetailScreenGemini(
+            headerTitle = headerTitle,
+            headerSubtitle = headerSubtitle,
+            coverUrl = coverUrl,
+            tracks = tracks,
+            albums = albums,
+            singlesOrEps = singlesOrEps,
+            videos = videos,
+            immersiveHero = immersiveHero,
+            onAlbumClick = onAlbumClick,
+            isLoading = isLoading,
+            errorMessage = errorMessage,
+            currentTrackId = currentTrackId,
+            isPlaying = isPlaying,
+            isFavorite = isFavorite,
+            onBackClick = onBackClick,
+            onTrackClick = onTrackClick,
+            onVideoClick = onVideoClick,
+            onFavoriteToggle = onFavoriteToggle,
+            onPlayAll = onPlayAll,
+            onShuffle = onShuffle,
+            onRetry = onRetry,
+            isFollowing = isFollowing,
+            onToggleFollow = onToggleFollow,
+            onShowAllTracks = onShowAllTracks,
+            onAddToQueue = onAddToQueue,
+            onPlayNextTrack = onPlayNextTrack,
+            onAddToPlaylist = onAddToPlaylist,
+            collectionArtist = collectionArtist,
+            showTrackArtwork = showTrackArtwork,
+            showTrackNumbers = showTrackNumbers,
+            downloadProgress = downloadProgress,
+            onToggleCollectionDownload = onToggleCollectionDownload,
+            onAddCollectionToQueue = onAddCollectionToQueue,
+            onSaveToLibrary = onSaveToLibrary,
+            isSavingToLibrary = isSavingToLibrary,
+            sourceActions = sourceActions,
+            modifier = modifier
+        )
+        return
+    }
     SonoraBackground(
         modifier = modifier.fillMaxSize(),
         coverUrl = coverUrl
@@ -260,162 +308,6 @@ fun YouTubeDetailScreen(
 }
 
 @Composable
-private fun YouTubeArtistContent(
-    headerTitle: String,
-    headerSubtitle: String?,
-    coverUrl: String?,
-    tracks: List<Track>,
-    albums: List<YouTubeAlbum>,
-    singlesOrEps: List<YouTubeAlbum>,
-    videos: List<Track>,
-    currentTrackId: String?,
-    isPlaying: Boolean,
-    isFavorite: (String) -> Boolean,
-    onBackClick: () -> Unit,
-    onAlbumClick: (YouTubeAlbum) -> Unit,
-    onTrackClick: (Track, Int) -> Unit,
-    onVideoClick: (Track) -> Unit,
-    onFavoriteToggle: (Track) -> Unit,
-    onPlayAll: () -> Unit,
-    onShuffle: () -> Unit,
-    isFollowing: Boolean?,
-    onToggleFollow: (() -> Unit)?,
-    onShowAllTracks: (() -> Unit)?,
-    onAddToQueue: (Track) -> Unit,
-    onPlayNextTrack: (Track) -> Unit,
-    onAddToPlaylist: (Track) -> Unit,
-    sourceActions: TrackSourceActions?,
-) {
-    val listState = rememberLazyListState()
-    val isCollapsed by remember {
-        derivedStateOf {
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 160
-        }
-    }
-    Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = LocalBottomChromeInset.current + 8.dp)
-        ) {
-            item(key = "artist-hero", contentType = "hero") {
-                ArtistHeroBanner(
-                    title = headerTitle,
-                    subtitle = headerSubtitle,
-                    imageUrl = coverUrl,
-                    hasTracks = tracks.isNotEmpty(),
-                    isFollowing = isFollowing,
-                    onToggleFollow = onToggleFollow,
-                    onPlayAll = onPlayAll,
-                    onShuffle = onShuffle
-                )
-            }
-
-            if (tracks.isEmpty()) {
-                item(key = "empty", contentType = "empty") {
-                    CollectionEmptyState(
-                        icon = Icons.Default.MusicNote,
-                        title = stringResource(R.string.yt_detail_no_tracks),
-                        message = stringResource(R.string.yt_detail_no_tracks_body),
-                    )
-                }
-            } else {
-                item(key = "top-songs", contentType = "header") {
-                    ArtistTopSongsHeader(
-                        title = stringResource(R.string.yt_detail_popular_tracks),
-                        onPlayAll = onPlayAll,
-                        onShowAll = onShowAllTracks
-                    )
-                }
-
-                itemsIndexed(
-                    items = tracks,
-                    key = { index, track -> "${track.id}_$index" },
-                    contentType = { _, _ -> "track" },
-                ) { index, track ->
-                    val isCurrent = track.id == currentTrackId
-                    TrackItem(
-                        track = track,
-                        isPlaying = isCurrent && isPlaying,
-                        isCurrentTrack = isCurrent,
-                        isFavorite = isFavorite(track.id),
-                        onTrackClick = { onTrackClick(track, index) },
-                        onFavoriteClick = { onFavoriteToggle(track) },
-                        onAddToQueue = { onAddToQueue(track) },
-                        onPlayNextTrack = { onPlayNextTrack(track) },
-                        onAddToPlaylist = { onAddToPlaylist(track) },
-                        sourceActions = sourceActions,
-                        rank = null,
-                        fallbackCoverUrl = coverUrl,
-                        modifier = Modifier.padding(horizontal = Spacing.sm, vertical = Spacing.xs)
-                    )
-                }
-            }
-
-            if (albums.isNotEmpty()) {
-                item(key = "albums-header", contentType = "header") {
-                    SectionHeader(title = stringResource(R.string.yt_detail_albums))
-                }
-                item(key = "albums", contentType = "carousel") {
-                    MediaCarousel(
-                        items = albums,
-                        keyOf = { it.detailId ?: it.title },
-                        onClick = onAlbumClick,
-                        titleOf = { it.title },
-                        subtitleOf = { albumSubtitle(it) },
-                        imageOf = { it.thumbnailUrl }
-                    )
-                }
-            }
-
-            if (singlesOrEps.isNotEmpty()) {
-                item(key = "singles-header", contentType = "header") {
-                    SectionHeader(title = stringResource(R.string.yt_detail_singles_eps))
-                }
-                item(key = "singles", contentType = "carousel") {
-                    MediaCarousel(
-                        items = singlesOrEps,
-                        keyOf = { it.detailId ?: it.title },
-                        onClick = onAlbumClick,
-                        titleOf = { it.title },
-                        subtitleOf = { albumSubtitle(it) },
-                        imageOf = { it.thumbnailUrl }
-                    )
-                }
-            }
-
-            if (videos.isNotEmpty()) {
-                item(key = "videos-header", contentType = "header") {
-                    SectionHeader(title = stringResource(R.string.yt_detail_videos))
-                }
-                item(key = "videos", contentType = "carousel") {
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = Spacing.gutter),
-                        horizontalArrangement = Arrangement.spacedBy(Spacing.md)
-                    ) {
-                        itemsIndexed(videos, key = { index, t -> "${t.id}_$index" }) { index, video ->
-                            YouTubeMediaCard(
-                                title = video.title,
-                                subtitle = video.artist.takeIf { it.isNotBlank() },
-                                imageUrl = video.coverUrl,
-                                onClick = { onVideoClick(video) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        ImmersiveTopBar(
-            title = headerTitle,
-            collapsed = isCollapsed,
-            onBack = onBackClick,
-            modifier = Modifier.align(Alignment.TopCenter)
-        )
-    }
-}
-
-@Composable
 private fun YouTubeCollectionContent(
     title: String,
     metadata: String?,
@@ -465,6 +357,7 @@ private fun YouTubeCollectionContent(
             title = title,
             collapsed = collapsed,
             onBack = onBackClick,
+            overlay = org.sonora.android.ui.theme.LocalInterfaceChoices.current.pageStyle == org.sonora.android.ui.theme.PageStyle.FULL_COVER,
         ) {
             if (onSaveToLibrary != null) {
                 IconButton(
@@ -499,17 +392,17 @@ private fun YouTubeCollectionContent(
                             tint = scheme.onBackground,
                         )
                     }
-                    DropdownMenu(
+                    LFlyDropdownMenu(
                         expanded = topMenuExpanded,
                         onDismissRequest = { topMenuExpanded = false },
                         shape = RoundedCornerShape(16.dp),
                         containerColor = SonoraOpaqueSurfaceCard,
                         border = BorderStroke(1.dp, scheme.glassBorder),
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.collection_add_to_queue), color = scheme.onBackground) },
+                        LFlyMenuItem(
+                            text = { Text(stringResource(R.string.collection_add_to_queue)) },
                             leadingIcon = {
-                                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = scheme.onBackgroundSecondary)
+                                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = LocalContentColor.current)
                             },
                             onClick = {
                                 topMenuExpanded = false
@@ -621,59 +514,16 @@ private fun YouTubeCollectionContent(
                         onFavoriteClick = { onFavoriteToggle(track) },
                         fallbackCoverUrl = coverUrl,
                         menuContent = { dismiss ->
-                            DownloadMenuEntry(
+                            YouTubeTrackMenuItems(
                                 track = track,
-                                onDismiss = dismiss,
-                                accent = scheme.accent,
-                                primary = scheme.onBackground,
-                                secondary = scheme.onBackgroundSecondary,
+                                dismiss = dismiss,
+                                onPlayNextTrack = onPlayNextTrack,
+                                onAddToQueue = onAddToQueue,
+                                onAddToPlaylist = onAddToPlaylist,
+                                sourceActions = sourceActions,
+                                isFavorite = isFavorite(track.id),
+                                onFavoriteToggle = onFavoriteToggle,
                             )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.album_play_next_action), color = scheme.onBackground) },
-                                leadingIcon = {
-                                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = scheme.onBackgroundSecondary)
-                                },
-                                onClick = {
-                                    dismiss()
-                                    onPlayNextTrack(track)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.album_add_to_queue_action), color = scheme.onBackground) },
-                                leadingIcon = {
-                                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = scheme.onBackgroundSecondary)
-                                },
-                                onClick = {
-                                    dismiss()
-                                    onAddToQueue(track)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.album_add_to_playlist_action), color = scheme.onBackground) },
-                                leadingIcon = {
-                                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, tint = scheme.onBackgroundSecondary)
-                                },
-                                onClick = {
-                                    dismiss()
-                                    onAddToPlaylist(track)
-                                },
-                            )
-                            if (sourceActions != null &&
-                                (track.id.startsWith("yt_") || track.id.startsWith("spotify_")) &&
-                                !track.provider.equals("Local", ignoreCase = true)
-                            ) {
-                                SourceSwitchMenuItems(
-                                    sourceOverride = sourceActions.overrideFor(track.id),
-                                    onPlayViaSource = { src ->
-                                        dismiss()
-                                        sourceActions.onSelect(track, src)
-                                    },
-                                    onUseGlobalSource = {
-                                        dismiss()
-                                        sourceActions.onClear(track)
-                                    },
-                                )
-                            }
                         },
                     )
                 }
@@ -682,406 +532,38 @@ private fun YouTubeCollectionContent(
     }
 }
 
-private val ArtistBlurRadius = 64.dp
-
-/**
- * Full-width immersive artist header (YouTube Music-style): edge-to-edge artwork that
- * dissolves into a blurred copy of itself, the artist name, the real audience text and
- * the primary actions (Follow pill + Shuffle + Play). No tabs and nothing beyond this
- * header.
- */
+/** Track menu shared by the artist page and the album/playlist page. */
 @Composable
-private fun ArtistHeroBanner(
-    title: String,
-    subtitle: String?,
-    imageUrl: String?,
-    hasTracks: Boolean,
-    isFollowing: Boolean?,
-    onToggleFollow: (() -> Unit)?,
-    onPlayAll: () -> Unit,
-    onShuffle: () -> Unit
+internal fun ColumnScope.YouTubeTrackMenuItems(
+    track: Track,
+    dismiss: () -> Unit,
+    onPlayNextTrack: (Track) -> Unit,
+    onAddToQueue: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
+    sourceActions: TrackSourceActions?,
+    isFavorite: Boolean? = null,
+    onFavoriteToggle: ((Track) -> Unit)? = null,
 ) {
-    val scheme = LocalBackgroundScheme.current
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(420.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        val image = imageUrl.asImageUrlOrNull()
-        if (image != null) {
-            // Blurred twin of the photo, exactly like the player's backdrop. It stays
-            // inside the hero so scrolling never leaves the list over a bright blur.
-            AsyncImage(
-                model = image,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .artworkBottomFade(0.84f)
-                    .blur(ArtistBlurRadius)
-            )
-            // Compose cannot blur below API 31: dim the sharp duplicate so it still
-            // reads as a backdrop instead of a second hero image.
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .artworkBottomFade(0.84f)
-                        .background(Color.Black.copy(alpha = 0.45f))
-                )
-            }
-            AsyncImage(
-                model = image,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                // The bottom of the sharp photo dissolves into its blurred twin, the
-                // same way the player's sleeve melts into the backdrop.
-                modifier = Modifier
-                    .fillMaxSize()
-                    .artworkBottomFade(0.68f)
-            )
-        } else {
-            Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(scheme.gradient)))
-            Icon(
-                imageVector = Icons.Default.MusicNote,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.30f),
-                modifier = Modifier.size(96.dp)
-            )
-        }
-
-        // Scrim for the copy and actions: strongest behind the text, then it fades back
-        // into the canvas at the very bottom so the hero has no hard dark band.
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.42f to Color.Transparent,
-                        0.60f to Color.Black.copy(alpha = 0.40f),
-                        0.80f to Color.Black.copy(alpha = 0.66f),
-                        0.97f to Color.Black.copy(alpha = 0.76f),
-                        1f to Color.Transparent
-                    )
-                )
-        )
-
-        // Keeps status-bar glyphs and the floating back button legible over bright art.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(140.dp)
-                .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.Black.copy(alpha = 0.38f),
-                        0.55f to Color.Black.copy(alpha = 0.12f),
-                        1f to Color.Transparent
-                    )
-                )
-        )
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(horizontal = Spacing.gutter, vertical = Spacing.lg)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(Spacing.xs))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.90f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(modifier = Modifier.height(Spacing.md))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (isFollowing != null && onToggleFollow != null) {
-                    if (isFollowing) {
-                        OutlinedButton(
-                            onClick = onToggleFollow,
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f)),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = Color.Transparent,
-                                contentColor = Color.White
-                            )
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Check,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(Spacing.xs))
-                            Text(stringResource(R.string.yt_detail_following), fontWeight = FontWeight.SemiBold)
-                        }
-                    } else {
-                        Button(
-                            onClick = onToggleFollow,
-                            shape = RoundedCornerShape(50),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color.White,
-                                contentColor = Color.Black
-                            )
-                        ) {
-                            Text(stringResource(R.string.yt_detail_follow), fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.weight(1f))
-
-                IconButton(
-                    onClick = onShuffle,
-                    enabled = hasTracks,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f))
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Shuffle,
-                        contentDescription = stringResource(R.string.yt_detail_shuffle),
-                        tint = Color.White
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(Spacing.sm))
-
-                IconButton(
-                    onClick = onPlayAll,
-                    enabled = hasTracks,
-                    modifier = Modifier
-                        .size(60.dp)
-                        .clip(CircleShape)
-                        .background(scheme.accent)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = stringResource(R.string.yt_detail_play),
-                        tint = if (scheme.isLight) Color.White else Color.Black,
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * Transparent top bar floating over the artist hero; becomes an opaque title bar once
- * the banner is scrolled away (no continuous blur, no jank — single color animation).
- */
-@Composable
-private fun ImmersiveTopBar(
-    title: String,
-    collapsed: Boolean,
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val scheme = LocalBackgroundScheme.current
-    val topColor = scheme.gradient.firstOrNull() ?: Color.Black
-    val background by animateColorAsState(
-        targetValue = if (collapsed) topColor.copy(alpha = 0.94f) else Color.Transparent,
-        label = "immersiveTopBar"
+    SongMenuItems(
+        track = track,
+        dismiss = dismiss,
+        onPlayNext = onPlayNextTrack,
+        onAddToQueue = onAddToQueue,
+        onAddToPlaylist = onAddToPlaylist,
+        sourceActions = sourceActions,
+        isFavorite = isFavorite,
+        onFavoriteToggle = onFavoriteToggle,
     )
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(background)
-            .statusBarsPadding()
-            .padding(horizontal = Spacing.xs, vertical = Spacing.xs),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-            contentDescription = stringResource(R.string.yt_detail_back),
-            // Over the photo the bar is transparent, so the glyph stays white like the
-            // player controls; once the opaque title bar appears it follows the canvas.
-            tint = if (collapsed) scheme.onBackground else Color.White,
-            modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onBack)
-                .padding(12.dp)
-        )
-        if (collapsed) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                color = scheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = Spacing.xs)
-            )
-        }
-    }
-}
-
-/**
- * Artist "Top songs" header: title + "Riproduci tutto" pill + a chevron that opens the
- * full song list (only when the artist actually exposes a Show-all endpoint).
- */
-@Composable
-private fun ArtistTopSongsHeader(
-    title: String,
-    onPlayAll: () -> Unit,
-    onShowAll: (() -> Unit)?
-) {
-    val scheme = LocalBackgroundScheme.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = Spacing.gutter, vertical = Spacing.sm),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-            color = scheme.onBackground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        OutlinedButton(
-            onClick = onPlayAll,
-            shape = RoundedCornerShape(50),
-            border = BorderStroke(1.dp, scheme.glassBorder),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = scheme.glassTint,
-                contentColor = scheme.onBackground
-            )
-        ) {
-            Text(stringResource(R.string.yt_detail_play_all), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-        }
-        if (onShowAll != null) {
-            IconButton(onClick = onShowAll) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = stringResource(R.string.yt_detail_all_tracks),
-                    tint = scheme.onBackground
-                )
-            }
-        }
-    }
 }
 
 /** "Album • 2024 • 12 brani" (only real fields; null when nothing is available). */
 @Composable
-private fun albumSubtitle(album: YouTubeAlbum): String? =
+internal fun albumSubtitle(album: YouTubeAlbum): String? =
     listOfNotNull(
         album.type?.takeIf { it.isNotBlank() },
         album.year?.takeIf { it.isNotBlank() },
         album.trackCount?.let { pluralStringResource(R.plurals.yt_detail_track_count, it, it) }
     ).joinToString(" • ").ifBlank { null }
-
-/** Horizontal, fully scrollable carousel of media cards (all received items). */
-@Composable
-private fun <T> MediaCarousel(
-    items: List<T>,
-    keyOf: (T) -> Any,
-    onClick: (T) -> Unit,
-    titleOf: (T) -> String,
-    subtitleOf: @Composable (T) -> String?,
-    imageOf: (T) -> String?
-) {
-    LazyRow(
-        modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = Spacing.gutter),
-        horizontalArrangement = Arrangement.spacedBy(Spacing.md)
-    ) {
-        itemsIndexed(
-            items = items,
-            key = { index, item -> "${keyOf(item)}_$index" },
-        ) { index, item ->
-            YouTubeMediaCard(
-                title = titleOf(item),
-                subtitle = subtitleOf(item),
-                imageUrl = imageOf(item),
-                onClick = { onClick(item) }
-            )
-        }
-    }
-}
-
-/**
- * Compact glass media card used for the artist Album / Playlist carousels.
- */
-@Composable
-private fun YouTubeMediaCard(
-    title: String,
-    subtitle: String?,
-    imageUrl: String?,
-    onClick: () -> Unit
-) {
-    val scheme = LocalBackgroundScheme.current
-    GlassCard(
-        modifier = Modifier
-            .width(180.dp)
-            .clickable(onClick = onClick)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(180.dp)
-                .clip(RoundedCornerShape(Radius.Small)),
-            contentAlignment = Alignment.Center
-        ) {
-            if (!imageUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = imageUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Default.Album,
-                    contentDescription = null,
-                    tint = scheme.onBackgroundTertiary,
-                    modifier = Modifier.size(40.dp)
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(Spacing.sm))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyLarge,
-            color = scheme.onBackground,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = Spacing.sm)
-        )
-        if (!subtitle.isNullOrBlank()) {
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = scheme.onBackgroundSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = Spacing.sm, vertical = Spacing.xs)
-            )
-        }
-    }
-}
 
 @Composable
 private fun YouTubeDetailLoadingSkeleton(modifier: Modifier = Modifier) {

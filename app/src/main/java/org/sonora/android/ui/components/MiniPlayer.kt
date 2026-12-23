@@ -1,5 +1,10 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import androidx.compose.animation.AnimatedContent
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import org.sonora.android.ui.theme.Springs
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.runtime.collectAsState
@@ -79,6 +84,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.sonora.android.R
 import org.sonora.android.api.Track
+import org.sonora.android.chat.ChatJamManager
+import org.sonora.android.ui.chat.MiniPlayerJamBadge
+import org.sonora.android.ui.chat.MiniPlayerJamCornerDot
+import org.sonora.android.ui.chat.MiniPlayerJamGradient
+import org.sonora.android.ui.chat.MiniPlayerJamLine
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 import org.sonora.android.ui.theme.LocalMotionPreferences
 import org.sonora.android.ui.theme.SonoraSurfaceHighlight
@@ -131,6 +141,7 @@ fun MiniPlayer(
 
     val scheme = LocalBackgroundScheme.current
     val chrome = chromeSurface(scheme)
+    val jamSession by ChatJamManager.session.collectAsState()
     val textAnchor = remember { TrackAnchor() }
     val contextMenu = LocalTrackContextMenu.current
 
@@ -149,8 +160,9 @@ fun MiniPlayer(
         Modifier
     }
 
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberLFlyHaptics()
     val motion = LocalMotionPreferences.current
+    val motionTx = rememberMotionTransitions()
 
     Card(
         modifier = modifier
@@ -159,11 +171,11 @@ fun MiniPlayer(
             .then(sharedSurfaceModifier)
             .miniPlayerGestures(
                 onNext = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.play(Haptic.SkipNext)
                     onSkipNext()
                 },
                 onPrevious = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.play(Haptic.SkipPrevious)
                     onSkipPrevious()
                 },
                 onPullStart = onPullStart,
@@ -175,7 +187,11 @@ fun MiniPlayer(
             .clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = chrome.tint),
         shape = MiniPlayerShape,
-        border = androidx.compose.foundation.BorderStroke(0.5.dp, chrome.border),
+        border = if (jamSession.isActive) {
+            androidx.compose.foundation.BorderStroke(1.2.dp, MiniPlayerJamGradient)
+        } else {
+            androidx.compose.foundation.BorderStroke(0.5.dp, chrome.border)
+        },
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -190,7 +206,10 @@ fun MiniPlayer(
                     modifier = Modifier
                         .fillMaxWidth(fraction = progress)
                         .height(2.dp)
-                        .background(scheme.accent)
+                        .then(
+                            if (jamSession.isActive) Modifier.background(MiniPlayerJamGradient)
+                            else Modifier.background(scheme.accent)
+                        )
                 )
             }
 
@@ -208,19 +227,35 @@ fun MiniPlayer(
                         .border(1.dp, chrome.border.copy(alpha = 0.45f), MiniArtShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (!track.artworkUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = track.artworkUrl,
-                            contentDescription = track.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(40.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.MusicNote,
-                            contentDescription = null,
-                            tint = SonoraTextTertiary,
-                            modifier = Modifier.size(22.dp)
+                    // A new song's cover drops in as the old one slides away.
+                    AnimatedContent(
+                        targetState = track,
+                        contentKey = { it.id },
+                        transitionSpec = { motionTx.trackChange() },
+                        contentAlignment = Alignment.Center,
+                        label = "miniArtwork"
+                    ) { shown ->
+                        if (!shown.artworkUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = shown.artworkUrl,
+                                contentDescription = shown.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(40.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.MusicNote,
+                                contentDescription = null,
+                                tint = SonoraTextTertiary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    if (jamSession.isActive) {
+                        MiniPlayerJamCornerDot(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(2.dp)
                         )
                     }
                 }
@@ -243,57 +278,45 @@ fun MiniPlayer(
                         ),
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp
-                        ),
-                        color = SonoraTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    // Playing on another LFly or on the watch: say where, as Spotify's green device line does.
-                    val playingOn by org.sonora.android.connect.ConnectManager.following.collectAsState()
-                    val watchSpeaking by org.sonora.android.wear.WatchSpeaker.watch.collectAsState()
-                    val onWatch = watchSpeaking
-                    val deviceName = playingOn?.name ?: onWatch?.name
-                    if (deviceName != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (playingOn == null && onWatch != null) {
-                                    androidx.compose.material.icons.Icons.Default.Watch
-                                } else {
-                                    androidx.compose.material.icons.Icons.Default.Speaker
-                                },
-                                contentDescription = null,
-                                tint = org.sonora.android.ui.theme.SonoraEmerald,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
+                    // Active Jam or remote playback takes the subtitle line, just like Spotify Jam.
+                    val elsewhere = rememberPlayingElsewhere()
+                    // Title and artist change with the cover, in the same direction.
+                    AnimatedContent(
+                        targetState = track,
+                        contentKey = { it.id },
+                        transitionSpec = { motionTx.trackChange() },
+                        label = "miniTitle"
+                    ) { shown ->
+                        Column(verticalArrangement = Arrangement.Center) {
                             Text(
-                                text = deviceName,
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                                color = org.sonora.android.ui.theme.SonoraEmerald,
+                                text = shown.title,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                ),
+                                color = SonoraTextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            when {
+                                jamSession.isActive -> MiniPlayerJamLine(
+                                    session = jamSession,
+                                    onClick = { ChatJamManager.openSheet() }
+                                )
+                                elsewhere != null -> PlayingOnLine(elsewhere, isPlaying)
+                                else -> ArtistLinks(
+                                    track = shown,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                    color = SonoraTextSecondary
+                                )
+                            }
                         }
-                    } else {
-                        ArtistLinks(
-                            track = track,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                            color = SonoraTextSecondary
-                        )
                     }
                 }
 
                 val favScale by animateFloatAsState(
                     targetValue = if (isFavorite) 1.2f else 1.0f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    ),
+                    animationSpec = Springs.bouncy(),
                     label = "favScale"
                 )
                 val favColor by animateColorAsState(
@@ -302,36 +325,54 @@ fun MiniPlayer(
                     label = "favColor"
                 )
 
-                IconButton(
-                    onClick = onFavoriteToggle,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = stringResource(R.string.mini_player_favorite),
-                        tint = favColor,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .graphicsLayer {
-                                scaleX = favScale
-                                scaleY = favScale
-                            }
+                if (jamSession.isActive) {
+                    MiniPlayerJamBadge(
+                        session = jamSession,
+                        onClick = { ChatJamManager.openSheet() },
+                        modifier = Modifier.padding(end = 2.dp)
                     )
+                } else {
+                    IconButton(
+                        onClick = onFavoriteToggle,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = stringResource(R.string.mini_player_favorite),
+                            tint = favColor,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer {
+                                    scaleX = favScale
+                                    scaleY = favScale
+                                }
+                        )
+                    }
                 }
 
-                Box(
+                // Spinner, play and pause swap with a small pop instead of cutting.
+                AnimatedContent(
+                    targetState = if (isLoading) MiniGlyph.LOADING else if (isPlaying) MiniGlyph.PAUSE else MiniGlyph.PLAY,
+                    transitionSpec = { motionTx.glyph() },
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier.size(MiniGlyphSlot),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            color = scheme.accent,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(22.dp)
-                        )
+                    label = "miniPlayPause"
+                ) { glyph ->
+                    if (glyph == MiniGlyph.LOADING) {
+                        Box(Modifier.size(MiniGlyphSlot), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(
+                                color = scheme.accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     } else {
+                        val isPlaying = glyph == MiniGlyph.PAUSE
                         IconButton(
-                            onClick = onPlayPause,
+                            onClick = {
+                                haptics.play(if (isPlaying) Haptic.Pause else Haptic.Play)
+                                onPlayPause()
+                            },
                             modifier = Modifier.size(MiniGlyphSlot)
                         ) {
                             Icon(
@@ -462,10 +503,7 @@ internal fun Modifier.miniPlayerGestures(
                         animate(
                             initialValue = from,
                             targetValue = 0f,
-                            animationSpec = spring(
-                                dampingRatio = 0.65f,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
+                            animationSpec = Springs.bouncy()
                         ) { value, _ -> lift.floatValue = value }
                     }
                 }
@@ -480,3 +518,5 @@ internal fun miniPlayerPullLift(pulled: Float, ease: Float): Float =
     } else {
         MiniPullRate * 2f * ease * (sqrt(1f + pulled / ease) - 1f)
     }
+
+private enum class MiniGlyph { LOADING, PLAY, PAUSE }

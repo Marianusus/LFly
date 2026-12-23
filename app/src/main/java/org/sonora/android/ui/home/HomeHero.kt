@@ -150,7 +150,7 @@ internal fun HomeHero(
                     text = track.title,
                     style = MaterialTheme.typography.titleLarge.copy(
                         fontWeight = FontWeight.Bold,
-                        fontSize = 21.sp,
+                        fontSize = 22.sp,
                         lineHeight = 25.sp,
                         letterSpacing = (-0.4).sp
                     ),

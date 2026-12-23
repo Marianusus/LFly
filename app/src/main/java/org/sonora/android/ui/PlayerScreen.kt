@@ -1,5 +1,8 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.components.LFlyMenuItem
+import org.sonora.android.ui.components.LFlyDropdownMenu
+import org.sonora.android.ui.theme.Springs
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -52,8 +55,6 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbDownOffAlt
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -326,7 +327,7 @@ fun PlayerScreen(
                                 )
                             }
 
-                            DropdownMenu(
+                            LFlyDropdownMenu(
                                 expanded = menuExpanded,
                                 onDismissRequest = { menuExpanded = false },
                                 shape = RoundedCornerShape(16.dp),
@@ -334,8 +335,8 @@ fun PlayerScreen(
                                 border = androidx.compose.foundation.BorderStroke(1.dp, SonoraTheme.colors.cardBorder)
                             ) {
                                 // Riproduci dopo
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.player_play_next), color = SonoraTextPrimary) },
+                                LFlyMenuItem(
+                                    text = { Text(stringResource(R.string.player_play_next)) },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.Default.PlayArrow,
@@ -349,8 +350,8 @@ fun PlayerScreen(
                                     }
                                 )
                                 // Aggiungi alla coda
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.player_add_to_queue), color = SonoraTextPrimary) },
+                                LFlyMenuItem(
+                                    text = { Text(stringResource(R.string.player_add_to_queue)) },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.QueueMusic,
@@ -364,8 +365,8 @@ fun PlayerScreen(
                                     }
                                 )
                                 // Aggiungi a playlist
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.player_add_to_playlist), color = SonoraTextPrimary) },
+                                LFlyMenuItem(
+                                    text = { Text(stringResource(R.string.player_add_to_playlist)) },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
@@ -379,8 +380,8 @@ fun PlayerScreen(
                                     }
                                 )
                                 // Condividi
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.player_share), color = SonoraTextPrimary) },
+                                LFlyMenuItem(
+                                    text = { Text(stringResource(R.string.player_share)) },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.Default.Share,
@@ -394,8 +395,8 @@ fun PlayerScreen(
                                     }
                                 )
                                 // Equalizzatore & DSP
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.player_equalizer_dsp), color = SonoraTextPrimary) },
+                                LFlyMenuItem(
+                                    text = { Text(stringResource(R.string.player_equalizer_dsp)) },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.Default.Equalizer,
@@ -409,7 +410,7 @@ fun PlayerScreen(
                                     }
                                 )
                                 // Non mi piace
-                                DropdownMenuItem(
+                                LFlyMenuItem(
                                     text = {
                                         Text(
                                             text = if (isDisliked) stringResource(R.string.player_dislike_remove) else stringResource(R.string.player_dislike),
@@ -551,10 +552,7 @@ fun PlayerScreen(
                         // Dislike Button
                         val dislikeScale by animateFloatAsState(
                             targetValue = if (isDisliked) 1.2f else 1.0f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            ),
+                            animationSpec = Springs.bouncy(),
                             label = "dislikeScale"
                         )
 
@@ -580,10 +578,7 @@ fun PlayerScreen(
                         // Like (Heart) Button
                         val favScale by animateFloatAsState(
                             targetValue = if (isFavorite) 1.2f else 1.0f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            ),
+                            animationSpec = Springs.bouncy(),
                             label = "favScale"
                         )
                         val favColor by animateColorAsState(
@@ -869,11 +864,11 @@ fun PlayerScreen(
             AnimatedVisibility(
                 visible = isLyricsOpen,
                 modifier = Modifier.fillMaxSize(),
-                enter = fadeIn(animationSpec = tween(280)) + slideInVertically(
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                enter = fadeIn(animationSpec = tween(240)) + slideInVertically(
+                    animationSpec = Springs.smooth()
                 ) { it / 3 },
-                exit = fadeOut(animationSpec = tween(220)) + slideOutVertically(
-                    animationSpec = tween(220)
+                exit = fadeOut(animationSpec = tween(240)) + slideOutVertically(
+                    animationSpec = tween(240)
                 ) { it / 3 }
             ) {
                 LyricsView(

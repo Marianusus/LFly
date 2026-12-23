@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="song_menu_love">Mi piace</string>
+    <string name="song_menu_loved">Ti piace</string>
+    <string name="song_menu_play_next">Dopo</string>
+    <string name="song_menu_queue">In coda</string>
+    <string name="song_menu_download">Scarica</string>
+    <string name="song_menu_downloaded">Scaricato</string>
+    <string name="song_menu_downloading">Annulla</string>
+    <string name="song_menu_retry">Riprova</string>
+    <string name="song_menu_dislike">Non mi piace</string>
+    <string name="song_menu_share">Condividi</string>
+</resources>

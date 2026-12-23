@@ -20,7 +20,7 @@ import javax.crypto.spec.GCMParameterSpec
  * nothing crashes. A Keystore that cannot be used at all, as on a few OEM builds, falls back to the
  * app's private storage rather than failing.
  */
-internal class SecurePrefs(context: Context, name: String) {
+internal class SecurePrefs(context: Context, name: String, private val dropUnreadable: Boolean = true) {
     private companion object {
         const val TAG = "SecurePrefs"
         const val KEYSTORE = "AndroidKeyStore"
@@ -41,7 +41,7 @@ internal class SecurePrefs(context: Context, name: String) {
             raw.startsWith(PLAIN) -> raw.removePrefix(PLAIN)
             else -> null
         }
-        if (value == null) prefs.edit().remove(key).apply()
+        if (value == null && dropUnreadable) prefs.edit().remove(key).apply()
         return value
     }
 
@@ -57,6 +57,9 @@ internal class SecurePrefs(context: Context, name: String) {
     }
 
     fun clear() = prefs.edit().clear().apply()
+
+    /** Whether something is stored under [key], readable or not. */
+    fun contains(key: String): Boolean = prefs.contains(key)
 
     private fun key(): SecretKey {
         val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }

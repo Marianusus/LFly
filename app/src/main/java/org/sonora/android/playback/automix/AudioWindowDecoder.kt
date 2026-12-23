@@ -10,6 +10,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.DataSpec
 import java.io.File
 import java.nio.ByteOrder
@@ -31,11 +32,34 @@ internal object AudioWindowDecoder {
 
     private const val TIMEOUT_US = 10_000L
 
+    /**
+     * Decodes the window. A stream server's HTTP refusal (403, 429…) is rethrown as itself: the
+     * native extractor swallows the exceptions our data source throws, so without this the caller
+     * could not tell a refused read from an unreadable song.
+     */
     fun decode(
         source: String,
         startSeconds: Double,
         durationSeconds: Double,
         remote: DataSource.Factory
+    ): DecodedWindow? {
+        var remoteSource: Media3MediaDataSource? = null
+        val window = try {
+            decodeWindow(source, startSeconds, durationSeconds, remote) { remoteSource = it }
+        } catch (e: Exception) {
+            remoteSource?.httpError?.let { throw it }
+            throw e
+        }
+        if (window == null) remoteSource?.httpError?.let { throw it }
+        return window
+    }
+
+    private fun decodeWindow(
+        source: String,
+        startSeconds: Double,
+        durationSeconds: Double,
+        remote: DataSource.Factory,
+        onRemote: (Media3MediaDataSource) -> Unit,
     ): DecodedWindow? {
         val extractor = MediaExtractor()
         var dataSource: MediaDataSource? = null
@@ -45,7 +69,7 @@ internal object AudioWindowDecoder {
             if (localPath != null) {
                 extractor.setDataSource(localPath)
             } else {
-                dataSource = Media3MediaDataSource(remote, Uri.parse(source))
+                dataSource = Media3MediaDataSource(remote, Uri.parse(source)).also(onRemote)
                 extractor.setDataSource(dataSource)
             }
             val trackIndex = (0 until extractor.trackCount).firstOrNull {
@@ -166,7 +190,7 @@ internal object AudioWindowDecoder {
  * reopens it (a new request, which on a slow server costs more than the bytes in between).
  */
 @OptIn(UnstableApi::class)
-private class Media3MediaDataSource(factory: DataSource.Factory, private val uri: Uri) : MediaDataSource() {
+internal class Media3MediaDataSource(factory: DataSource.Factory, private val uri: Uri) : MediaDataSource() {
     private companion object {
         const val SKIP_AHEAD_BYTES = 512 * 1024
     }
@@ -216,10 +240,20 @@ private class Media3MediaDataSource(factory: DataSource.Factory, private val uri
         return true
     }
 
+    /** The HTTP error status the server answered with, kept because MediaExtractor drops it. */
+    @Volatile
+    var httpError: HttpDataSource.InvalidResponseCodeException? = null
+        private set
+
     private fun openAt(target: Long) {
         opens++
         if (opened) runCatching { source.close() }
-        val opened = source.open(DataSpec.Builder().setUri(uri).setPosition(target).build())
+        val opened = try {
+            source.open(DataSpec.Builder().setUri(uri).setPosition(target).build())
+        } catch (e: HttpDataSource.InvalidResponseCodeException) {
+            httpError = e
+            throw e
+        }
         if (target == 0L && opened != C.LENGTH_UNSET.toLong()) length = opened
         else if (opened != C.LENGTH_UNSET.toLong() && length == C.LENGTH_UNSET.toLong()) length = target + opened
         this.opened = true

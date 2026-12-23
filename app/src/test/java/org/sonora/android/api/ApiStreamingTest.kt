@@ -51,7 +51,7 @@ class ApiStreamingTest {
 
     @Test
     fun testApiHealthManagerRegistrationAndHealthyRanking() = runTest {
-        val healthManager = ApiHealthManager()
+        val healthManager = ApiHealthManager(scope = noHealthSweep())
 
         val mirrors = healthManager.getActiveMirrors(EndpointType.JIOSAAVN)
         assertTrue(mirrors.isNotEmpty())
@@ -67,7 +67,7 @@ class ApiStreamingTest {
 
     @Test
     fun testApiHealthManagerRotateEndpoint() = runTest {
-        val healthManager = ApiHealthManager()
+        val healthManager = ApiHealthManager(scope = noHealthSweep())
         val activeBefore = healthManager.getActiveEndpoint(EndpointType.JIOSAAVN)
         assertNotNull(activeBefore)
 
@@ -109,7 +109,7 @@ class ApiStreamingTest {
 
     @Test
     fun testApiHealthManagerBlackoutTripsCircuitBreaker() = runTest {
-        val healthManager = ApiHealthManager()
+        val healthManager = ApiHealthManager(scope = noHealthSweep())
         val mirror = "https://jiosaavn-api-black.vercel.app/api"
 
         // Single error must NOT trip circuit breaker (resilience rule)
@@ -172,7 +172,7 @@ class ApiStreamingTest {
 
     @Test
     fun testMonochromeEndpointRegistrationAndRanking() = runTest {
-        val healthManager = ApiHealthManager()
+        val healthManager = ApiHealthManager(scope = noHealthSweep())
         val monoEndpoints = healthManager.getHealthyEndpoints(EndpointType.MONOCHROME)
         assertTrue(monoEndpoints.isNotEmpty())
         assertTrue(monoEndpoints.any { it.baseUrl.contains("monochrome") })

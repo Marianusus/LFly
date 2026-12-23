@@ -15,6 +15,9 @@ use crate::cache::DiskCache;
 /// Attempts per request before giving up (the first one included).
 const ATTEMPTS: u32 = 4;
 const READ_PIECE: usize = 64 * 1024;
+/// A read further than this past what a missing chunk has so far is served by its own Range
+/// request from that point, instead of downloading the chunk from its start up to it.
+const SIDE_GAP: u64 = 128 * 1024;
 
 pub(crate) fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
@@ -105,6 +108,18 @@ pub struct HttpSource {
     buf: Vec<u8>,
     complete: bool,
     body: Option<ureq::BodyReader<'static>>,
+    /// Bytes read from the middle of a missing chunk (a seek far into it), never cached.
+    side: Option<Side>,
+    /// Keeps the length from symphonia's probe ([`HttpSource::without_trailing_tags`]).
+    no_trailing_tags: bool,
+}
+
+/// A Range request from `start` to the end of its chunk, kept in memory while it is read.
+struct Side {
+    start: u64,
+    end: u64,
+    buf: Vec<u8>,
+    body: Option<ureq::BodyReader<'static>>,
 }
 
 impl HttpSource {
@@ -139,6 +154,8 @@ impl HttpSource {
             buf: Vec::new(),
             complete: false,
             body: None,
+            side: None,
+            no_trailing_tags: false,
         };
         if src.len.is_none() {
             // The first response tells the length (needed to seek); retried like any read.
@@ -146,6 +163,14 @@ impl HttpSource {
             src.pull()?;
         }
         Ok(src)
+    }
+
+    /// For containers with no tags after the audio (MP4, WebM): symphonia then does not look for
+    /// them at the end of the file, a request more before the first sound, and one YouTube refuses
+    /// for a stream it serves only at the start. It finds the length by seeking when it needs it.
+    pub(crate) fn without_trailing_tags(mut self) -> Self {
+        self.no_trailing_tags = true;
+        self
     }
 
     pub fn len(&self) -> Option<u64> {
@@ -362,6 +387,108 @@ impl Drop for HttpSource {
     }
 }
 
+impl HttpSource {
+    /// Serves the read from the side request when it covers `pos`, opening one when `pos` lies
+    /// far into a chunk that is neither cached nor downloaded that far. `None`: read the chunk.
+    fn read_side(&mut self, out: &mut [u8]) -> io::Result<Option<usize>> {
+        let pos = self.pos;
+        let covers = |s: &Side| {
+            let have = s.start + s.buf.len() as u64;
+            pos >= s.start && pos < s.end && (pos < have || (s.body.is_some() && pos < have + SIDE_GAP))
+        };
+        // Only with a known length (so a side request never runs past the end).
+        let Some(len) = self.len else { return Ok(None) };
+        // The chunk comes first when it has `pos` or will soon: that is what fills the cache. A
+        // chunk being downloaded elsewhere is left alone (no load_chunk), so it is not lost.
+        let idx = pos / self.cache.chunk_size();
+        let have = if self.cur == Some(idx) {
+            if self.complete {
+                return Ok(None);
+            }
+            self.chunk_start(idx) + self.buf.len() as u64
+        } else if self.cache.has_chunk(&self.key, idx) {
+            return Ok(None);
+        } else {
+            self.chunk_start(idx)
+        };
+        if pos < have + SIDE_GAP {
+            return Ok(None);
+        }
+        if self.ctl.aborted() {
+            self.side = None;
+            return Err(aborted_error());
+        }
+        if !self.side.as_ref().is_some_and(covers) {
+            let end = self.chunk_start(idx + 1).min(len);
+            match self.side_request(pos, end) {
+                Ok(side) => self.side = Some(side),
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(e),
+                Err(e) => {
+                    // Not worth failing over: read the chunk the usual way.
+                    log::debug!("side request at {pos} of {}: {e}", self.key);
+                    self.side = None;
+                    return Ok(None);
+                }
+            }
+        }
+        let side = self.side.as_mut().expect("side set above");
+        let mut aborted = false;
+        while pos >= side.start + side.buf.len() as u64 {
+            if self.ctl.aborted() {
+                aborted = true;
+                break;
+            }
+            let Some(body) = side.body.as_mut() else { break };
+            let old = side.buf.len();
+            side.buf.resize(old + READ_PIECE, 0);
+            match body.read(&mut side.buf[old..]) {
+                Ok(n) => {
+                    // Never past the end asked for, should the server send more.
+                    let cap = (side.end - side.start) as usize;
+                    side.buf.truncate((old + n).min(cap));
+                    if n == 0 || side.buf.len() >= cap {
+                        side.body = None;
+                    }
+                }
+                Err(e) => {
+                    side.buf.truncate(old);
+                    log::debug!("side read at {pos} of {}: {e}", self.key);
+                    side.body = None;
+                }
+            }
+        }
+        if aborted {
+            self.side = None;
+            return Err(aborted_error());
+        }
+        let off = (pos - side.start) as usize;
+        if off >= side.buf.len() {
+            // The side request ended early: the chunk path takes over.
+            self.side = None;
+            return Ok(None);
+        }
+        let n = out.len().min(side.buf.len() - off);
+        out[..n].copy_from_slice(&side.buf[off..off + n]);
+        self.pos += n as u64;
+        Ok(Some(n))
+    }
+
+    fn side_request(&self, from: u64, end: u64) -> io::Result<Side> {
+        let mut req = agent().get(&self.url).header("Range", format!("bytes={from}-{}", end - 1));
+        for (k, v) in &self.headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        let resp = req.call().map_err(|e| io::Error::other(format!("request failed: {e}")))?;
+        match resp.status().as_u16() {
+            206 => Ok(Side { start: from, end, buf: Vec::new(), body: Some(resp.into_body().into_reader()) }),
+            // Past the end (the file changed?): let the chunk path find out.
+            416 => Err(io::Error::other("HTTP 416 to a Range request")),
+            status if is_permanent(status) => Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("HTTP {status}"))),
+            status => Err(io::Error::other(format!("HTTP {status} to a Range request"))),
+        }
+    }
+}
+
 impl Read for HttpSource {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if out.is_empty() {
@@ -371,6 +498,9 @@ impl Read for HttpSource {
             if self.pos >= len {
                 return Ok(0);
             }
+        }
+        if let Some(n) = self.read_side(out)? {
+            return Ok(n);
         }
         let idx = self.pos / self.cache.chunk_size();
         self.load_chunk(idx)?;
@@ -412,7 +542,7 @@ impl symphonia::core::io::MediaSource for HttpSource {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        self.len
+        self.len.filter(|_| !self.no_trailing_tags)
     }
 }
 

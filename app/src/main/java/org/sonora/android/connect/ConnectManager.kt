@@ -38,7 +38,6 @@ import org.sonora.connect.ConnectProtocol as C
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
-import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -57,7 +56,14 @@ data class ConnectDevice(
 data class ConnectPairing(val deviceName: String, val code: String)
 
 /** Another device asking to control this one; [accept] or [refuse] it. */
-class ConnectRequest(val deviceName: String, val code: String, val accept: () -> Unit, val refuse: () -> Unit)
+class ConnectRequest(
+    val deviceName: String,
+    val code: String,
+    val accept: () -> Unit,
+    val refuse: () -> Unit,
+    /** The link asking; the request goes away when it closes. */
+    internal val link: Any? = null,
+)
 
 /**
  * LFly Connect on Android: this phone as a player others can see and control, and as a remote for
@@ -71,14 +77,18 @@ object ConnectManager {
     private const val TAG = "LFlyConnect"
     private const val PREFS = "lfly_connect"
     private const val KEY_ID = "device_id"
-    private const val KEY_TRUSTED = "trusted"
+    /** Before protocol 2: ids only, which anyone on the network could claim. Removed on start. */
+    private const val KEY_TRUSTED_OLD = "trusted"
+    /** Devices of other accounts accepted here, as "id=secret" (hex). */
+    private const val KEY_TRUSTED = "trusted_keys"
+    /** Hosts that accepted this phone with a code, as "id=secret" (hex). */
+    private const val KEY_HOSTS = "paired_hosts"
 
     /** How often a playing host repeats its state, so controllers stay in step. */
     private const val STATE_EVERY_MS = 3_000L
 
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val random = SecureRandom()
     private lateinit var app: Context
     private lateinit var playback: PlaybackManager
     @Volatile private var started = false
@@ -127,6 +137,8 @@ object ConnectManager {
         app = context.applicationContext
         playback = PlaybackManager.getInstance(app)
         self = C.Device(id = deviceId(), name = deviceName(), kind = deviceKind(), owner = accountSecret()?.let { C.ownerTag(it) })
+        // Ids trusted without a secret (before protocol 2): those devices pair again once.
+        prefs().edit().remove(KEY_TRUSTED_OLD).apply()
         scope.launch {
             runCatching { startServer() }.onFailure { Log.w(TAG, "Connect server did not start: ${it.message}") }
         }
@@ -573,18 +585,35 @@ object ConnectManager {
     // This phone as the host
     // ==========================================
 
-    /** [sameAccount]: proved the account (not only paired with a code); only then the library is shared. */
-    private class Session(var device: C.Device? = null, val nonce: String, var trusted: Boolean = false, var sameAccount: Boolean = false)
+    /**
+     * One controller's link. [sameAccount]: proved the account (not only paired with a code); only
+     * then the library is shared. Once [sealer] is set, everything goes encrypted, in order.
+     */
+    private class Session(val mine: C.Ephemeral = C.Ephemeral()) {
+        @Volatile var device: C.Device? = null
+        @Volatile var base: ByteArray? = null
+        @Volatile var sealer: C.Sealer? = null
+        @Volatile var opener: C.Opener? = null
+        @Volatile var sameAccount = false
+        @Volatile var asked = false
+
+        /** Sealing and sending under one lock keeps the counter and the wire in the same order. */
+        fun send(conn: WebSocket, message: C.Message) = synchronized(this) {
+            val s = sealer ?: return@synchronized
+            if (conn.isOpen) runCatching { conn.send(s.seal(message)) }
+        }
+    }
 
     private class HostServer(port: Int) : WebSocketServer(InetSocketAddress(port)) {
         private val sessions = ConcurrentHashMap<WebSocket, Session>()
 
         override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
-            sessions[conn] = Session(nonce = newNonce())
+            sessions[conn] = Session()
         }
 
         override fun onClose(conn: WebSocket, code: Int, reason: String?, remote: Boolean) {
             sessions.remove(conn)
+            _request.value?.takeIf { it.link === conn }?.let { _request.value = null }
         }
 
         override fun onError(conn: WebSocket?, ex: Exception) {
@@ -595,55 +624,84 @@ object ConnectManager {
 
         override fun onMessage(conn: WebSocket, text: String) {
             val session = sessions[conn] ?: return
-            when (val message = C.decode(text)) {
+            val decoded = C.decode(text)
+            // Read under the lock [admit] opens the link with, so no message slips between.
+            val opener = synchronized(session) { session.opener }
+            val open = opener != null
+            // An open link only takes encrypted messages, in order; anything else ends it. One that
+            // opens but is of a newer kind is skipped.
+            val message = if (opener != null) {
+                val inner = (decoded as? C.Sealed)?.let(opener::open) ?: return conn.close()
+                C.decode(inner) ?: return
+            } else decoded
+            when (message) {
                 is C.Hello -> {
+                    if (session.device != null || open) return
+                    val base = session.mine.agree(message.epk, self.id, message.device.id, true)
+                    if (base == null || message.protocol < C.VERSION) {
+                        // An older LFly, or a bad key: it cannot link safely.
+                        Log.i(TAG, "'${message.device.name}' uses an older LFly Connect: refused")
+                        conn.send(C.encode(C.Welcome(false)))
+                        conn.close()
+                        return
+                    }
                     session.device = message.device
-                    conn.send(C.encode(C.Challenge(self, session.nonce)))
+                    session.base = base
+                    val acct = accountSecret()?.let { C.auth(C.accountKey(it), C.ROLE_HOST, base) }
+                    val pair = trustedSecret(message.device.id)?.let { C.auth(it, C.ROLE_HOST, base) }
+                    conn.send(C.encode(C.Challenge(self, C.newNonce(), session.mine.public, acct, pair)))
                 }
                 is C.Proof -> {
                     val device = session.device ?: return
+                    val base = session.base ?: return
+                    if (open || session.asked) return
                     val key = accountSecret()?.let { C.accountKey(it) }
-                    val sameAccount = key != null && message.hmac != null && message.hmac == C.proof(key, session.nonce)
+                    val sameAccount = key != null && C.verifyAuth(key, C.ROLE_CLIENT, base, message.hmac)
+                    val paired = trustedSecret(device.id)?.let { C.verifyAuth(it, C.ROLE_CLIENT, base, message.pair) } == true
                     session.sameAccount = sameAccount
-                    if (sameAccount || isTrusted(device.id)) {
+                    if (sameAccount || paired) {
                         admit(conn, session)
                     } else {
-                        val code = C.pairingCode(self.id, device.id, session.nonce)
+                        session.asked = true
+                        val code = C.pairingCode(base)
                         conn.send(C.encode(C.PairPending(code)))
                         _request.value = ConnectRequest(
                             deviceName = device.name,
                             code = code,
                             accept = {
                                 _request.value = null
-                                trust(device.id)
-                                admit(conn, session)
+                                if (conn.isOpen && session.sealer == null) {
+                                    trust(device.id, C.pairSecret(base))
+                                    admit(conn, session)
+                                }
                             },
                             refuse = {
                                 _request.value = null
-                                conn.send(C.encode(C.Welcome(false)))
+                                runCatching { conn.send(C.encode(C.Welcome(false))) }
                                 conn.close()
-                            }
+                            },
+                            link = conn,
                         )
                     }
                 }
-                is C.Command -> if (session.trusted) {
+                is C.Command -> if (open) {
                     Log.i(TAG, "Command from '${session.device?.name}': ${message.action} ${message.value}")
                     if (message.action == C.CMD_RELEASE) {
                         // The music goes back to that device: hand it everything, the stream included,
                         // so it starts at once.
                         main.post {
-                            handOver(playback.playbackState.value)?.let { conn.send(C.encode(it)) }
+                            handOver(playback.playbackState.value)?.let { session.send(conn, it) }
                             runCommand(message)
                         }
                     } else {
                         main.post { runCommand(message) }
                     }
                 }
-                is C.QueueEdit -> if (session.trusted) {
+                is C.QueueEdit -> if (open) {
                     Log.i(TAG, "Queue edit from '${session.device?.name}': ${message.op}")
                     main.post { runEdit(message) }
                 }
-                is C.Library -> if (session.trusted && session.sameAccount && !message.reply) {
+                is C.Library -> if (open && session.sameAccount && !message.reply) {
                     val offered = message.library ?: return
                     val device = session.device
                     // Off the socket thread: the merge reads and writes the library.
@@ -651,10 +709,10 @@ object ConnectManager {
                         val merged = runCatching {
                             org.sonora.android.account.LibrarySync.answer(org.sonora.android.SonoraApp.instance.musicRepository, device?.id ?: return@launch, device.name, offered)
                         }.onFailure { Log.w(TAG, "Library sync failed", it) }.getOrNull()
-                        if (merged != null && conn.isOpen) runCatching { conn.send(C.encode(C.Library(merged, reply = true))) }
+                        if (merged != null) session.send(conn, C.Library(merged, reply = true))
                     }
                 }
-                is C.Transfer -> if (session.trusted) {
+                is C.Transfer -> if (open) {
                     Log.i(TAG, "Music moved here from '${session.device?.name}': ${message.queue.size} tracks, #${message.index} at ${message.positionMs} ms")
                     main.post { receiveTransfer(message) }
                 }
@@ -662,16 +720,24 @@ object ConnectManager {
             }
         }
 
+        /** Opens the link, once: [C.Welcome] in clear, then everything encrypted. */
         private fun admit(conn: WebSocket, session: Session) {
-            session.trusted = true
+            val base = session.base ?: return
+            synchronized(session) {
+                // A second accept (double tap) must not start the counters again under the same keys.
+                if (session.sealer != null) return
+                val (sealer, opener) = C.channel(base, iAmHost = true)
+                // Ready to read before the controller can answer the Welcome.
+                session.opener = opener
+                session.sealer = sealer
+                if (runCatching { conn.send(C.encode(C.Welcome(true))) }.isFailure) return
+            }
             Log.i(TAG, "'${session.device?.name}' connected")
-            conn.send(C.encode(C.Welcome(true)))
-            conn.send(C.encode(stateOf(playback.playbackState.value)))
+            session.send(conn, stateOf(playback.playbackState.value))
         }
 
         fun broadcastState(state: C.State) {
-            val text = C.encode(state)
-            sessions.forEach { (conn, session) -> if (session.trusted && conn.isOpen) runCatching { conn.send(text) } }
+            sessions.forEach { (conn, session) -> session.send(conn, state) }
         }
     }
 
@@ -792,6 +858,15 @@ object ConnectManager {
         /** Set while this phone takes the music back: the host answers with a hand-over. */
         @Volatile var onHandOver: ((C.Transfer) -> Unit)? = null
         private var answered = false
+        private val mine = C.Ephemeral()
+        private var base: ByteArray? = null
+        private var hostId: String? = null
+        private var pairing = false
+        private var hostProved = false
+        /** Opened and admitted: only then a closed link counts as a lost device. */
+        @Volatile private var admitted = false
+        @Volatile private var sealer: C.Sealer? = null
+        private var opener: C.Opener? = null
 
         /** Closes without counting as a lost device (no reconnect). */
         fun closeQuietly() {
@@ -800,27 +875,76 @@ object ConnectManager {
         }
 
         override fun onOpen(handshake: ServerHandshake) {
-            send(C.encode(C.Hello(self)))
+            send(C.encode(C.Hello(self, C.VERSION, mine.public)))
         }
 
         override fun onMessage(text: String) {
-            when (val message = C.decode(text)) {
+            val decoded = C.decode(text)
+            val open = opener
+            // An open link only takes encrypted messages, in order; anything else ends it.
+            val message = if (open != null) {
+                val inner = (decoded as? C.Sealed)?.let(open::open) ?: return close()
+                C.decode(inner) ?: return
+            } else decoded
+            when (message) {
                 is C.Challenge -> {
-                    val key = accountSecret()?.let { C.accountKey(it) }
-                    send(C.encode(C.Proof(key?.let { C.proof(it, message.nonce) })))
-                }
-                is C.PairPending -> _pairing.value = ConnectPairing(device.name, message.code)
-                is C.Welcome -> {
-                    _pairing.value = null
-                    if (!message.accepted) {
+                    if (base != null || open != null) return
+                    // The device picked, under the id it announced (a debug-added one has none).
+                    if (message.device.id != device.id && !device.id.startsWith("manual-")) {
+                        Log.w(TAG, "'${device.name}' answered as another device: link closed")
+                        closeQuietly()
+                        ready(false)
+                        return
+                    }
+                    val agreed = mine.agree(message.epk, message.device.id, self.id, false)
+                    if (agreed == null) {
+                        Log.i(TAG, "'${device.name}' uses an older LFly Connect")
                         close()
+                        return
+                    }
+                    base = agreed
+                    hostId = message.device.id
+                    val key = accountSecret()?.let { C.accountKey(it) }
+                    val secret = pairedSecret(message.device.id)
+                    // The host proved itself on this link: same account, or paired before.
+                    hostProved = (key != null && C.verifyAuth(key, C.ROLE_HOST, agreed, message.acct)) ||
+                        (secret != null && C.verifyAuth(secret, C.ROLE_HOST, agreed, message.pair))
+                    send(C.encode(C.Proof(key?.let { C.auth(it, C.ROLE_CLIENT, agreed) }, secret?.let { C.auth(it, C.ROLE_CLIENT, agreed) })))
+                }
+                is C.PairPending -> if (open == null) {
+                    val agreed = base ?: return
+                    pairing = true
+                    // Shown from this phone's own key exchange, never from the wire: a device in the
+                    // middle has a different exchange with each end, so the two screens differ.
+                    val code = C.pairingCode(agreed)
+                    if (code != message.code) Log.w(TAG, "Pairing code from '${device.name}' does not match this link")
+                    _pairing.value = ConnectPairing(device.name, code)
+                }
+                is C.Welcome -> {
+                    if (open != null) return
+                    _pairing.value = null
+                    val agreed = base
+                    if (!message.accepted || agreed == null) {
+                        closeQuietly()
+                        ready(false)
+                    } else if (!hostProved && !pairing) {
+                        // Accepted without proving itself and without a pairing on its screen:
+                        // not the device it claims to be.
+                        Log.w(TAG, "'${device.name}' did not prove itself: link closed")
+                        closeQuietly()
                         ready(false)
                     } else {
+                        val (s, o) = C.channel(agreed, iAmHost = false)
+                        opener = o
+                        sealer = s
+                        if (pairing) hostId?.let { rememberHost(it, C.pairSecret(agreed)) }
+                        admitted = true
                         ready(true)
                     }
                 }
-                is C.Transfer -> onHandOver?.invoke(message)
+                is C.Transfer -> if (open != null) onHandOver?.invoke(message)
                 is C.State -> {
+                    if (open == null) return
                     receivedAt = System.currentTimeMillis()
                     lastState = message
                     onFirstState?.let { first ->
@@ -836,17 +960,19 @@ object ConnectManager {
 
         override fun onClose(code: Int, reason: String?, remote: Boolean) {
             _pairing.value = null
-            val wasReady = answered
+            val wasOpen = admitted
             ready(false)
-            if (!quiet && wasReady && ConnectManager.remote === this) onRemoteLost(device)
+            if (!quiet && wasOpen && ConnectManager.remote === this) onRemoteLost(device)
         }
 
         override fun onError(ex: Exception) {
             Log.w(TAG, "Link to '${device.name}': ${ex.message}")
         }
 
-        fun send(message: C.Message) {
-            if (isOpen) runCatching { send(C.encode(message)) }
+        /** Nothing is sent before the link is open, and then only encrypted, in order. */
+        fun send(message: C.Message) = synchronized(this) {
+            val s = sealer ?: return@synchronized
+            if (isOpen) runCatching { send(s.seal(message)) }
         }
 
         private fun ready(ok: Boolean) {
@@ -878,14 +1004,26 @@ object ConnectManager {
             app.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK != Configuration.UI_MODE_TYPE_TELEVISION
         ) C.KIND_TABLET else C.KIND_PHONE
 
-    private fun isTrusted(id: String) = prefs().getStringSet(KEY_TRUSTED, emptySet())!!.contains(id)
+    private fun secretIn(key: String, id: String): ByteArray? =
+        prefs().getStringSet(key, emptySet())!!.firstNotNullOfOrNull { entry ->
+            entry.substringBeforeLast('=').takeIf { it == id }?.let { C.unhex(entry.substringAfterLast('=')) }?.takeIf { it.size == 32 }
+        }
 
-    private fun trust(id: String) {
-        val set = prefs().getStringSet(KEY_TRUSTED, emptySet())!!.toMutableSet().apply { add(id) }
-        prefs().edit().putStringSet(KEY_TRUSTED, set).apply()
+    private fun putSecret(key: String, id: String, secret: ByteArray) {
+        val set = prefs().getStringSet(key, emptySet())!!.filterNot { it.substringBeforeLast('=') == id }.toMutableSet()
+        set += "$id=${C.hex(secret)}"
+        prefs().edit().putStringSet(key, set).apply()
     }
 
-    private fun newNonce(): String = ByteArray(16).also { random.nextBytes(it) }.joinToString("") { "%02x".format(it) }
+    /** The secret a device accepted here proves on every link, or null. */
+    private fun trustedSecret(id: String) = secretIn(KEY_TRUSTED, id)
+
+    private fun trust(id: String, secret: ByteArray) = putSecret(KEY_TRUSTED, id, secret)
+
+    /** The secret this phone proves to a host that accepted it, or null. */
+    private fun pairedSecret(hostId: String) = secretIn(KEY_HOSTS, hostId)
+
+    private fun rememberHost(hostId: String, secret: ByteArray) = putSecret(KEY_HOSTS, hostId, secret)
 
     private fun volume(): Int {
         val audio = app.getSystemService(AudioManager::class.java) ?: return -1

@@ -1,5 +1,7 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -221,6 +223,7 @@ fun OfflineLyricsScreen(
     val trackToRemove = removeTrack
     if (trackToRemove != null) {
         AlertDialog(
+            modifier = Modifier.dialogEnter(),
             onDismissRequest = { removeTrack = null },
             containerColor = SonoraOpaqueSurfaceCard,
             title = {
@@ -341,7 +344,7 @@ private fun OfflineLyricsRow(
             TrackThumb(
                 url = track.coverUrl,
                 size = 48.dp,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 contentDescription = track.title,
             )
             Spacer(modifier = Modifier.width(Spacing.md))

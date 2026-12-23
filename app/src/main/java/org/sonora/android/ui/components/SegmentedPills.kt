@@ -1,5 +1,8 @@
 package org.sonora.android.ui.components
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -34,6 +37,7 @@ import org.sonora.android.ui.theme.onColorFor
  * When [slidingIndicator] is true the pills render as an equal-width segmented control with
  * a single Liquid Glass "water bubble" that slides between the options (used by Settings tabs).
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun <T> SegmentedPills(
     items: List<T>,
@@ -52,10 +56,15 @@ fun <T> SegmentedPills(
         horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
         items.forEach { item ->
+            val isSelected = item == selected
+            // The chosen chip glides into view when the row is scrolled past it.
+            val bringIntoView = remember { BringIntoViewRequester() }
+            LaunchedEffect(isSelected) { if (isSelected) bringIntoView.bringIntoView() }
             GlassChip(
                 label = label(item),
-                selected = item == selected,
-                onClick = { onSelect(item) }
+                selected = isSelected,
+                onClick = { onSelect(item) },
+                modifier = Modifier.bringIntoViewRequester(bringIntoView)
             )
         }
     }
@@ -77,7 +86,7 @@ private fun <T> SlidingSegmentedPills(
         modifier = modifier
             .fillMaxWidth()
             .height(44.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(24.dp))
             .background(SonoraSurfaceHighlight)
     ) {
         SlidingLiquidIndicator(

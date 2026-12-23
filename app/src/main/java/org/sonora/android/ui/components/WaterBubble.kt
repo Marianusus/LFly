@@ -1,5 +1,6 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.Springs
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -61,10 +62,7 @@ fun SlidingLiquidIndicator(
         } else {
             anim.animateTo(
                 targetValue = target,
-                animationSpec = spring(
-                    dampingRatio = 0.62f,
-                    stiffness = Spring.StiffnessLow
-                )
+                animationSpec = Springs.bouncy()
             )
         }
     }

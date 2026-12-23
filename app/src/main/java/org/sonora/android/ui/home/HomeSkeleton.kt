@@ -43,7 +43,7 @@ internal fun HomeHeroSkeleton(modifier: Modifier = Modifier) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(21.dp)
-                    .shimmer(RoundedCornerShape(7.dp))
+                    .shimmer(RoundedCornerShape(8.dp))
             )
             Spacer(modifier = Modifier.height(7.dp))
             Box(

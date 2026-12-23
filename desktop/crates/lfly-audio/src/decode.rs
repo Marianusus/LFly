@@ -18,6 +18,7 @@ use symphonia::core::packet::Packet;
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 
 use crate::cache::DiskCache;
+use crate::flac_seek;
 use crate::http::{HttpSource, ReaderCtl};
 use crate::Source;
 
@@ -272,14 +273,16 @@ impl TrackDecoder {
             Some(d) => ms.min(d.saturating_sub(1)),
             None => ms,
         };
+        self.last_end = ms as f64 / 1000.0;
+        // A FLAC over HTTP without SEEKTABLE opens a reader of its own: no need to reopen first.
+        let spliced = ms > 0 && self.flac_http_seek(ms)?;
         // Back to the start: a fresh reader is exactly the initial state (demuxers drop the first
         // packet's encoder delay differently after a seek). Cheap: the header is cached.
-        if self.needs_reopen || ms == 0 {
+        if !spliced && (self.needs_reopen || ms == 0) {
             self.format = open_format(&self.source, &self.cache, &self.ctl)?;
             self.needs_reopen = false;
         }
-        self.last_end = ms as f64 / 1000.0;
-        if ms == 0 {
+        if ms == 0 || spliced {
             // Already there.
         } else if let Err(e) = self.seek_format(ms) {
             if e == DecodeError::Aborted {
@@ -298,6 +301,61 @@ impl TrackDecoder {
         }
         self.skip_until = Some(ms as f64 / 1000.0);
         Ok(ms)
+    }
+
+    /// A FLAC over HTTP without a SEEKTABLE: finds the frame by interpolation and reads on from
+    /// it (see `flac_seek`). `false` when it does not apply or did not work: seek the usual way.
+    fn flac_http_seek(&mut self, ms: u64) -> Result<bool, DecodeError> {
+        let Source::Http { url, cache_key, headers } = &self.source else { return Ok(false) };
+        if self.format.format_info().short_name != "flac" {
+            return Ok(false);
+        }
+        let ctl = self.ctl.clone();
+        let soft = |e: std::io::Error| match io_failure(&ctl, e) {
+            DecodeError::Aborted => Err(DecodeError::Aborted),
+            other => {
+                log::debug!("flac seek by interpolation not used: {other}");
+                Ok(false)
+            }
+        };
+        let mut src = match HttpSource::open(url, cache_key, headers, self.cache.clone(), self.ctl.clone()) {
+            Ok(src) => src,
+            Err(e) => return soft(e),
+        };
+        let info = match flac_seek::read_stream_info(&mut src) {
+            Ok(Some(info)) if !info.has_seektable => info,
+            Ok(_) => return Ok(false),
+            Err(e) => return soft(e),
+        };
+        let Some(len) = src.len() else { return Ok(false) };
+        let at = match flac_seek::locate(&mut src, len, &info, ms) {
+            Ok(Some(at)) => at,
+            Ok(None) => return Ok(false),
+            Err(e) => return soft(e),
+        };
+        let spliced = match flac_seek::Spliced::new(src, &info, at) {
+            Ok(s) => s,
+            Err(e) => return soft(e),
+        };
+        let mut hint = Hint::new();
+        hint.with_extension("flac");
+        let mss = MediaSourceStream::new(Box::new(spliced), MediaSourceStreamOptions::default());
+        match symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default()) {
+            Ok(format) => {
+                log::debug!("flac seek to {ms} ms: reading on from byte {at} of {len}");
+                self.format = format;
+                // The spliced reader cannot seek before its frame: the next seek opens a whole one.
+                self.needs_reopen = true;
+                Ok(true)
+            }
+            Err(e) => match sym_failure(&self.ctl, e) {
+                DecodeError::Aborted => Err(DecodeError::Aborted),
+                other => {
+                    log::debug!("flac seek by interpolation not used: {other}");
+                    Ok(false)
+                }
+            },
+        }
     }
 
     /// Positions the demuxer at or before `ms` (the decoder then drops what precedes `ms`).
@@ -349,14 +407,16 @@ fn open_format(source: &Source, cache: &Arc<DiskCache>, ctl: &Arc<ReaderCtl>) ->
             Box::new(File::open(path).map_err(|e| DecodeError::Failed(format!("{}: {e}", path.display())))?)
         }
         Source::Http { url, cache_key, headers } => {
-            if url.contains("audio%2Fwebm") || url.contains("audio/webm") {
+            let webm = url.contains("audio%2Fwebm") || url.contains("audio/webm");
+            let mp4 = url.contains("audio%2Fmp4") || url.contains("audio/mp4");
+            if webm {
                 hint.with_extension("webm");
-            } else if url.contains("audio%2Fmp4") || url.contains("audio/mp4") {
+            } else if mp4 {
                 hint.with_extension("m4a");
             }
             let src = HttpSource::open(url, cache_key, headers, cache.clone(), ctl.clone())
                 .map_err(|e| io_failure(ctl, e))?;
-            Box::new(src)
+            Box::new(if webm || mp4 { src.without_trailing_tags() } else { src })
         }
     };
     let mss = MediaSourceStream::new(media, MediaSourceStreamOptions::default());
@@ -574,4 +634,38 @@ impl Resample {
         out.extend_from_slice(&self.out_buf[skip * 2..produced * 2]);
         self.emitted += (produced - skip) as u64;
     }
+}
+
+/// Mono audio of `seconds` from `start_ms` of `source`, at `rate` Hz (the Automix's analysis
+/// input), read through the same decoder as playback (so priming and seeks agree), and where it
+/// starts in the song in seconds. Cancel `ctl` to stop it; an analysis has its own reader.
+pub fn decode_window(
+    source: &Source,
+    cache: &Arc<DiskCache>,
+    ctl: Arc<ReaderCtl>,
+    start_ms: u64,
+    seconds: f64,
+    rate: u32,
+) -> Result<(Vec<f32>, f64), DecodeError> {
+    let mut dec = TrackDecoder::open(source, cache, ctl)?;
+    let at = if start_ms > 0 { dec.seek(start_ms)? } else { 0 };
+    let mut rs = Resample::new(dec.sample_rate(), rate);
+    let want = (seconds * rate as f64) as usize;
+    let (mut stereo, mut buf) = (Vec::with_capacity(want * 2 + 4096), Vec::new());
+    loop {
+        buf.clear();
+        if !dec.decode_next(&mut buf)? {
+            rs.flush(&mut stereo);
+            break;
+        }
+        if dec.sample_rate() != rs.rates().0 {
+            rs = Resample::new(dec.sample_rate(), rate);
+        }
+        rs.process(&buf, &mut stereo);
+        if stereo.len() / 2 >= want {
+            break;
+        }
+    }
+    let mono = stereo.as_chunks::<2>().0.iter().take(want).map(|c| (c[0] + c[1]) * 0.5).collect();
+    Ok((mono, at as f64 / 1000.0))
 }

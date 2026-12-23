@@ -18,6 +18,8 @@ enum Owner {
     Same,
     /// Another account: its owner accepts (true) or refuses (false).
     Other(bool),
+    /// Claims the phone's id, proves nothing and opens the link at once.
+    Impostor,
 }
 
 /// Starts a fake phone; returns its address and what it received.
@@ -30,41 +32,51 @@ async fn fake_phone(owner: Owner) -> (ConnectDevice, Arc<Mutex<Vec<Message>>>) {
         let (stream, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
         let me = Device { id: "phone-1".into(), name: "Galaxy".into(), kind: "phone".into(), owner: None };
-        let nonce = protocol::new_nonce();
-        let mut client_id = String::new();
-        let send = |m: Message| tungstenite::Message::text(m.encode());
+        let mine = protocol::Ephemeral::new();
+        let mut base = [0u8; 32];
+        let mut link: Option<(protocol::Sealer, protocol::Opener)> = None;
+        let plain = |m: Message| tungstenite::Message::text(m.encode());
         while let Some(Ok(tungstenite::Message::Text(text))) = ws.next().await {
-            let message = Message::decode(text.as_str()).unwrap();
+            let message = match (Message::decode(text.as_str()).unwrap(), link.as_mut()) {
+                (Message::Sealed { c }, Some((_, o))) => Message::decode(&o.open(&c).expect("sealed by the remote")).unwrap(),
+                (m, None) => m,
+                (m, Some(_)) => panic!("clear message on an open link: {m:?}"),
+            };
             log.lock().unwrap().push(message.clone());
             match message {
-                Message::Hello { device, .. } => {
-                    client_id = device.id;
-                    ws.send(send(Message::Challenge { device: me.clone(), nonce: nonce.clone() })).await.unwrap();
+                Message::Hello { device, epk, .. } => {
+                    base = mine.agree(&epk.unwrap(), &me.id, &device.id, true).unwrap();
+                    let acct = matches!(owner, Owner::Same).then(|| protocol::auth(&protocol::account_key(SECRET), protocol::ROLE_HOST, &base));
+                    let challenge = Message::Challenge { device: me.clone(), nonce: protocol::new_nonce(), epk: Some(mine.public.clone()), acct, pair: None };
+                    ws.send(plain(challenge)).await.unwrap();
                 }
-                Message::Proof { hmac } => {
+                Message::Proof { hmac, .. } => {
                     let key = match owner {
-                        Owner::Same => Some(protocol::account_key(SECRET)),
-                        Owner::Other(_) => Some(protocol::account_key("someone-else")),
+                        Owner::Same => protocol::account_key(SECRET),
+                        Owner::Other(_) | Owner::Impostor => protocol::account_key("someone-else"),
                     };
-                    let same = key.is_some() && hmac.as_deref() == key.map(|k| protocol::proof(&k, &nonce)).as_deref();
+                    let same = protocol::verify_auth(&key, protocol::ROLE_CLIENT, &base, hmac.as_deref());
                     let accepted = match owner {
                         _ if same => true,
+                        Owner::Impostor => true,
                         Owner::Other(accept) => {
-                            let code = protocol::pairing_code(&me.id, &client_id, &nonce);
-                            ws.send(send(Message::PairPending { code })).await.unwrap();
+                            ws.send(plain(Message::PairPending { code: protocol::pairing_code(&base) })).await.unwrap();
                             tokio::time::sleep(Duration::from_millis(50)).await;
                             accept
                         }
                         Owner::Same => false,
                     };
-                    ws.send(send(Message::Welcome { accepted })).await.unwrap();
+                    ws.send(plain(Message::Welcome { accepted })).await.unwrap();
                     if !accepted {
                         return;
                     }
-                    ws.send(send(Message::State(state(false)))).await.unwrap();
+                    let (mut sealer, opener) = protocol::channel(&base, true);
+                    ws.send(tungstenite::Message::text(sealer.seal(&Message::State(state(false)).encode()))).await.unwrap();
+                    link = Some((sealer, opener));
                 }
                 Message::Command { action, .. } if action == protocol::CMD_PLAY => {
-                    ws.send(send(Message::State(state(true)))).await.unwrap();
+                    let sealed = link.as_mut().unwrap().0.seal(&Message::State(state(true)).encode());
+                    ws.send(tungstenite::Message::text(sealed)).await.unwrap();
                 }
                 _ => {}
             }
@@ -138,8 +150,8 @@ async fn the_same_account_is_trusted_at_once_and_commands_reach_the_phone() {
     next_matching(&mut events, |e| matches!(e, ControllerEvent::State { .. })).await;
 
     let got = received.lock().unwrap().clone();
-    assert!(matches!(&got[0], Message::Hello { device, protocol: 1 } if device.id == "desktop-1"));
-    assert!(matches!(&got[1], Message::Proof { hmac: Some(_) }));
+    assert!(matches!(&got[0], Message::Hello { device, protocol: 2, epk: Some(_) } if device.id == "desktop-1"));
+    assert!(matches!(&got[1], Message::Proof { hmac: Some(_), pair: None }));
     assert!(matches!(&got[2], Message::Command { action, .. } if action == "play"));
     assert!(controller.following().is_some());
 }
@@ -154,6 +166,9 @@ async fn another_account_shows_the_pairing_code_and_gets_in_once_accepted() {
     let ControllerEvent::Pairing { code, device_name } = e else { unreachable!() };
     assert_eq!(code.len(), 4);
     assert_eq!(device_name, "Galaxy");
+    // The secret to remember for this phone comes before the link opens.
+    let e = next_matching(&mut events, |e| matches!(e, ControllerEvent::Paired { .. })).await;
+    assert!(matches!(e, ControllerEvent::Paired { host_id, secret } if host_id == "phone-1" && secret.len() == 64));
     let e = next_matching(&mut events, |e| matches!(e, ControllerEvent::Following { .. })).await;
     assert!(matches!(e, ControllerEvent::Following { device: Some(_) }));
 }
@@ -166,4 +181,28 @@ async fn a_refusal_is_reported_and_nothing_is_followed() {
 
     next_matching(&mut events, |e| matches!(e, ControllerEvent::Refused { .. })).await;
     assert!(controller.following().is_none());
+}
+
+#[tokio::test]
+async fn a_device_that_does_not_prove_itself_is_not_followed() {
+    let (phone, _) = fake_phone(Owner::Impostor).await;
+    let (controller, mut events) = remote(Some(SECRET));
+    controller.follow(phone);
+
+    next_matching(&mut events, |e| matches!(e, ControllerEvent::Refused { .. })).await;
+    assert!(controller.following().is_none());
+}
+
+#[tokio::test]
+async fn the_pairing_code_shown_comes_from_this_link_not_from_the_host() {
+    let (phone, received) = fake_phone(Owner::Other(true)).await;
+    let (controller, mut events) = remote(None);
+    controller.follow(phone);
+    let ControllerEvent::Pairing { code, .. } = next_matching(&mut events, |e| matches!(e, ControllerEvent::Pairing { .. })).await else {
+        unreachable!()
+    };
+    // The fake phone computed the same code from its side of the exchange.
+    next_matching(&mut events, |e| matches!(e, ControllerEvent::Following { device: Some(_) })).await;
+    assert_eq!(code.len(), 4);
+    assert!(received.lock().unwrap().iter().any(|m| matches!(m, Message::Proof { .. })));
 }

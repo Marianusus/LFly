@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="gemini_more_caps">ALTRO</string>
+    <string name="gemini_less_caps">MENO</string>
+    <string name="gemini_shuffle_label">Casuale</string>
+    <string name="gemini_up_next_title">Successivi</string>
+    <string name="gemini_autoplay_title">Riproduzione automatica</string>
+    <string name="gemini_autoplay_off_body">Attiva ∞ per continuare con brani simili al termine della coda.</string>
+    <string name="gemini_footer_count_duration">%1$s, %2$s</string>
+    <string name="gemini_player_grabber_desc">Chiudi il lettore</string>
+    <string name="gemini_player_volume_down_desc">Riduci volume</string>
+    <string name="gemini_player_volume_up_desc">Aumenta volume</string>
+    <string name="gemini_player_volume_slider_desc">Volume</string>
+    <string name="gemini_player_seek_slider_desc">Avanzamento brano</string>
+    <string name="gemini_player_favorite_add_desc">Aggiungi ai preferiti</string>
+    <string name="gemini_player_favorite_remove_desc">Rimuovi dai preferiti</string>
+    <string name="gemini_player_lyrics_tab_desc">Mostra testi</string>
+    <string name="gemini_player_queue_tab_desc">Mostra coda</string>
+    <string name="gemini_player_airplay_desc">Uscita audio</string>
+    <string name="gemini_player_party_desc">Ascolta insieme</string>
+    <string name="gemini_queue_reorder_desc">Trascina per riordinare</string>
+    <string name="gemini_playlist_save_mix_desc">Salva mix nella libreria</string>
+    <string name="gemini_playlist_remove_mix_desc">Rimuovi mix dalla libreria</string>
+    <string name="gemini_playlist_mix_turn_on">Attiva Mix</string>
+    <string name="gemini_repeat_off_desc">Ripetizione disattiva</string>
+    <string name="gemini_repeat_all_desc">Ripeti tutto</string>
+    <string name="gemini_repeat_one_desc">Ripeti brano</string>
+</resources>

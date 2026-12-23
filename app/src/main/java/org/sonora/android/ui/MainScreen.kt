@@ -1,5 +1,27 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.dialogEnter
+
+import org.sonora.android.ui.theme.Durations
+import org.sonora.android.ui.theme.MotionSpecs
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import androidx.compose.animation.core.MutableTransitionState
+import org.sonora.android.ui.theme.PushEasing
+import org.sonora.android.ui.theme.TabMotion
+import org.sonora.android.ui.theme.pushTransition
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.animation.core.CubicBezierEasing
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import org.sonora.android.ui.theme.Springs
+import org.sonora.android.ui.components.LocalPlayerMorph
+import org.sonora.android.ui.components.playerMorphClip
+import org.sonora.android.ui.components.MorphingPlayerArtwork
+import org.sonora.android.ui.player.v2.rememberArtworkGradient
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.runtime.SideEffect
 import org.sonora.android.ui.mix.TransitionEditorDialog
 import org.sonora.android.ui.mix.SmartReorderDialog
 import org.sonora.android.ui.mix.PlaylistMixUiState
@@ -68,6 +90,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbDownOffAlt
@@ -170,19 +193,49 @@ import org.sonora.android.ui.theme.Spacing
 private fun tabMorphTransition(
     target: NavigationTab,
     initial: NavigationTab,
-    motion: MotionPreferences
+    motion: MotionPreferences,
+    style: TabMotion = TabMotion.FADE
 ): ContentTransform {
-    val forward = target.ordinal >= initial.ordinal
-    val dir = if (forward) 1 else -1
-    val nav = motion.navigationMs
-    val enter = slideInHorizontally(animationSpec = tween(nav)) { w -> dir * (w / 12) } +
-        fadeIn(animationSpec = tween(nav)) +
-        scaleIn(animationSpec = tween(nav), initialScale = 0.96f)
-    val exit = slideOutHorizontally(animationSpec = tween(nav)) { w -> -dir * (w / 16) } +
-        fadeOut(animationSpec = tween(nav)) +
-        scaleOut(animationSpec = tween(nav), targetScale = 1.03f)
-    return ContentTransform(enter, exit, sizeTransform = SizeTransform(clip = false))
+    if (motion.reduceMotion) {
+        return ContentTransform(fadeIn(tween(120)), fadeOut(tween(90)), sizeTransform = SizeTransform(clip = false))
+    }
+    val ease = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)
+    return when (style) {
+        // Tabs are siblings, not a stack: iOS swaps them in place. A quick fade-through with the
+        // incoming tab settling from 98.5% keeps the swap from looking like a cut.
+        TabMotion.FADE -> ContentTransform(
+            fadeIn(tween(220, delayMillis = 50, easing = ease)) +
+                scaleIn(tween(260, delayMillis = 50, easing = ease), initialScale = 0.985f),
+            fadeOut(tween(110, easing = LinearEasing)),
+            sizeTransform = SizeTransform(clip = false)
+        )
+        // Sideways in the order of the bar: the tab to the right comes in from the right.
+        TabMotion.SLIDE -> {
+            val dir = if (target.ordinal >= initial.ordinal) 1 else -1
+            val slide = tween<IntOffset>(380, easing = PushEasing)
+            ContentTransform(
+                slideInHorizontally(slide) { w -> dir * w / 4 } + fadeIn(tween(220, delayMillis = 40)),
+                slideOutHorizontally(slide) { w -> -dir * w / 4 } + fadeOut(tween(160)),
+                sizeTransform = SizeTransform(clip = false)
+            )
+        }
+        // The new tab rises a little from below on a soft spring.
+        TabMotion.SPRING -> ContentTransform(
+            slideInVertically(spring(dampingRatio = 0.72f, stiffness = 320f)) { h -> h / 14 } +
+                fadeIn(tween(200, delayMillis = 30)) +
+                scaleIn(spring(dampingRatio = 0.72f, stiffness = 320f), initialScale = 0.96f),
+            fadeOut(tween(120)) + scaleOut(tween(160), targetScale = 0.98f),
+            sizeTransform = SizeTransform(clip = false)
+        )
+    }
 }
+
+/** A key per page, so each pushed page keeps its own saved state (scroll position) in the stack. */
+private fun ScreenDestination.navKey(): String = when (this) {
+    ScreenDestination.TabContent -> "tabs"
+    else -> toString()
+}
+
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -194,11 +247,18 @@ fun MainScreen(
     val searchFocusRequests by viewModel.searchFocusRequests.collectAsState()
     val activityContext = LocalContext.current
     val motion = LocalMotionPreferences.current
+    val motionTx = rememberMotionTransitions()
+    val interfaceChoices = org.sonora.android.ui.theme.LocalInterfaceChoices.current
     val playbackState by viewModel.playbackState.collectAsState()
     val trackMetadata by viewModel.trackMetadata.collectAsState()
     val favorites by viewModel.favorites.collectAsState()
     val history by viewModel.history.collectAsState()
     val playlists by viewModel.playlists.collectAsState()
+    // A playlist on its way to friends in the chat (its page's menu).
+    var sendToChat by remember { mutableStateOf<org.sonora.android.data.Playlist?>(null) }
+    sendToChat?.let { org.sonora.android.ui.chat.SendPlaylistToChatSheet(it) { sendToChat = null } }
+    var sendTrackToChat by remember { mutableStateOf<Track?>(null) }
+    sendTrackToChat?.let { org.sonora.android.ui.chat.SendTrackToChatSheet(it) { sendTrackToChat = null } }
     val homeTopTracks by viewModel.homeTopTracks.collectAsState()
     val homeTopPlaylists by viewModel.homeTopPlaylists.collectAsState()
     val mixes by viewModel.mixes.collectAsState()
@@ -231,6 +291,12 @@ fun MainScreen(
     val searchYtArtists by viewModel.searchYtArtists.collectAsState()
     val searchYtAlbums by viewModel.searchYtAlbums.collectAsState()
     val searchYtPlaylists by viewModel.searchYtPlaylists.collectAsState()
+    val searchTop by viewModel.searchTop.collectAsState()
+    val homeFeed by viewModel.homeFeed.collectAsState()
+    val homeMoods by viewModel.homeMoods.collectAsState()
+    val homeMood by viewModel.homeMood.collectAsState()
+    val isRefreshingHome by viewModel.isRefreshingHome.collectAsState()
+    val tikTokLink by viewModel.tikTokLink.collectAsState()
     val followedArtists by viewModel.followedArtists.collectAsState()
     val selectedYtArtist by viewModel.selectedYtArtist.collectAsState()
     val selectedYtAlbum by viewModel.selectedYtAlbum.collectAsState()
@@ -251,6 +317,7 @@ fun MainScreen(
     var playerSuppressShared by remember { mutableStateOf(false) }
     var playerDragProgress by remember { mutableFloatStateOf(0f) }
     var playerSettleJob by remember { mutableStateOf<Job?>(null) }
+    val playerMorph = remember { org.sonora.android.ui.components.PlayerMorphGeometry() }
     LaunchedEffect(isPlayerExpanded, playerDragVisible, playerDragSession) {
         if (!isPlayerExpanded && !playerDragVisible) {
             if (playerDragSession) {
@@ -287,6 +354,7 @@ fun MainScreen(
 
     var trackToShare by remember { mutableStateOf<Track?>(null) }
     var heldTrackMenu by remember { mutableStateOf<HeldTrackMenuRequest?>(null) }
+    var pendingLocalDelete by remember { mutableStateOf<Track?>(null) }
     var infoTrack by remember { mutableStateOf<Track?>(null) }
     var savingYtPlaylistId by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -340,6 +408,13 @@ fun MainScreen(
         keyboardController?.hide()
     }
     // The full player never shares the screen with the keyboard, whatever opened it.
+    val playerFeel = rememberLFlyHaptics()
+    var playerFeelPrimed by remember { mutableStateOf(false) }
+    LaunchedEffect(isPlayerExpanded) {
+        // The player opening and closing is felt as a swell and a fall; not on first composition.
+        if (playerFeelPrimed) playerFeel.play(if (isPlayerExpanded) Haptic.Expand else Haptic.Collapse)
+        playerFeelPrimed = true
+    }
     LaunchedEffect(isPlayerExpanded) {
         if (isPlayerExpanded) dismissKeyboard()
     }
@@ -355,6 +430,11 @@ fun MainScreen(
         rotationArmed = ambientRotationArmed
     )
     AmbientWindowEffect(active = ambientVisible, forceLandscape = ambientOpenedFromMenu)
+    // Ambient fades in over the player; the player stops composing only once Ambient fully
+    // covers it (and composes again as soon as Ambient starts to leave).
+    val ambientTransition = remember { MutableTransitionState(false) }
+    ambientTransition.targetState = ambientVisible
+    val ambientCovering = ambientVisible && ambientTransition.isIdle && ambientTransition.currentState
     // Only the open player in portrait arms the rotation: a window that is already wide is not a turn.
     LaunchedEffect(isLandscape, isPlayerExpanded, ambientOpenedFromMenu) {
         when {
@@ -395,10 +475,7 @@ fun MainScreen(
             animate(
                 initialValue = playerDragProgress,
                 targetValue = if (shouldOpen) 1f else 0f,
-                animationSpec = spring(
-                    dampingRatio = 0.78f,
-                    stiffness = Spring.StiffnessMediumLow
-                )
+                animationSpec = Springs.bouncy()
             ) { value, _ -> playerDragProgress = value }
             if (shouldOpen) {
                 playerDragSession = false
@@ -418,11 +495,17 @@ fun MainScreen(
             viewModel.onSearchQueryChange("")
             viewModel.requestSearchFocus()
         } else {
+            if (tab == NavigationTab.CHAT) {
+                // Tapping Chat in the bottom bar always lands directly on the DM inbox
+                // (leaving any profile, friends list, info, or nested chat screen).
+                org.sonora.android.ui.chat.ChatChrome.inbox()
+            }
             viewModel.selectTab(tab)
         }
     }
     val translateLyrics by viewModel.translateLyrics.collectAsState()
     val translationTargetLang by viewModel.translationTargetLang.collectAsState()
+    val lyricsTranslationStatus by viewModel.lyricsTranslationStatus.collectAsState()
     val lyricsHighlightMode by viewModel.lyricsHighlightMode.collectAsState()
     val lyricsProviderMusixmatch by viewModel.lyricsProviderMusixmatch.collectAsState()
     val lyricsProviderLrclib by viewModel.lyricsProviderLrclib.collectAsState()
@@ -432,12 +515,18 @@ fun MainScreen(
     val paxsenixApiKey by viewModel.paxsenixApiKey.collectAsState()
     val activeLyricsSource by viewModel.activeLyricsSource.collectAsState()
     val lyricsProviderStates by viewModel.lyricsProviderStates.collectAsState()
+    val activeLyricsOffsetMs by viewModel.activeLyricsOffsetMs.collectAsState()
+
+    // The chat listens from the start when signed in: the Chat tab shows unread messages, and
+    // what is playing reaches friends (if shared) without opening the tab first.
+    val lflyUser by org.sonora.android.account.LFlyAccount.user.collectAsState()
+    LaunchedEffect(lflyUser?.uid) { org.sonora.android.chat.ChatHub.backend(activityContext, lflyUser) }
 
     val navItems = listOf(
         NavItem.Home,
         NavItem.Search,
         NavItem.Library,
-        NavItem.Settings
+        NavItem.Chat
     )
 
     val favoriteIds = remember(favorites) { favorites.map { it.id }.toSet() }
@@ -462,9 +551,8 @@ fun MainScreen(
         aggregateDownloadProgress(favorites, downloadStates)
     }
 
-    // Home does not need the 4 Hz playback position ticker: the resume hero is hidden
-    // while a track is playing. Keeping the last state for unrelated fields prevents
-    // the whole Home glass tree from recomposing on every position update.
+    // Home, Search, Artist and YouTube songs never show the playback position: they get this copy
+    // without the 4 Hz position ticker, so their whole trees do not recompose on every update.
     val homePlaybackState = remember(
         playbackState.currentTrack,
         playbackState.isPlaying,
@@ -489,6 +577,7 @@ fun MainScreen(
     val mainContextTopEu = stringResource(R.string.main_context_top_eu)
     val mainContextTop50 = stringResource(R.string.main_context_top_50)
     val mainContextYoutubeMusic = stringResource(R.string.main_context_youtube_music)
+    val monthContext = stringResource(R.string.month_context)
     val mainContextSearch = stringResource(R.string.main_context_search)
     val mainContextDownloaded = stringResource(R.string.main_context_downloaded)
     val mainContextFavorites = stringResource(R.string.main_context_favorites)
@@ -557,6 +646,11 @@ fun MainScreen(
         BackHandler {
             viewModel.navigateBack()
         }
+    } else if (currentTab == NavigationTab.SETTINGS || currentTab == NavigationTab.DIAGNOSTICS) {
+        // Settings are opened from the account button: back returns where they came from.
+        BackHandler {
+            viewModel.closeSettings()
+        }
     } else if (currentTab != NavigationTab.HOME) {
         // On any non-Home tab, back returns to Home first (a further back exits the app).
         BackHandler {
@@ -568,7 +662,8 @@ fun MainScreen(
         DownloadUiState(
             states = downloadStates,
             onToggle = { track -> viewModel.toggleDownload(track) },
-            onDeleteLocal = { track -> viewModel.deleteLocalDownload(track) },
+            // Asked first: the file leaves the phone, and an imported song cannot be fetched again.
+            onDeleteLocal = { track -> pendingLocalDelete = track },
             isManagedLocal = { track -> DownloadManager.isManagedLocalPath(track.streamUrl) },
             isOnline = isOnline
         )
@@ -576,8 +671,8 @@ fun MainScreen(
 
     val menuContext = LocalContext.current
     val menuAccent = LocalBackgroundScheme.current.accent
-    fun action(icon: ImageVector, label: String, tint: Color? = null, onClick: () -> Unit) =
-        HeldTrackAction(icon = icon, label = label, tint = tint, onClick = {
+    fun action(icon: ImageVector, label: String, tint: Color? = null, short: String? = null, onClick: () -> Unit) =
+        HeldTrackAction(icon = icon, label = label, tint = tint, shortLabel = short, onClick = {
             heldTrackMenu = null
             onClick()
         })
@@ -588,20 +683,24 @@ fun MainScreen(
         val progress = downloadUi.progressFor(track.id)
         val isLocal = track.provider.equals("Local", ignoreCase = true)
         val groups = buildList {
-            add(HeldTrackMenuGroup(buildList {
+            add(HeldTrackMenuGroup(quick = true, actions = buildList {
                 add(action(
                     if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                     menuContext.getString(if (isFav) R.string.track_actions_favorite_remove else R.string.track_actions_favorite_add),
-                    if (isFav) menuAccent else null,
+                    if (isFav) Color(0xFFFF375F) else null,
+                    short = menuContext.getString(if (isFav) R.string.song_menu_loved else R.string.song_menu_love),
                 ) { viewModel.toggleFavorite(track) })
                 add(action(
                     if (disliked) Icons.Default.ThumbDown else Icons.Default.ThumbDownOffAlt,
                     menuContext.getString(if (disliked) R.string.track_item_dislike_remove else R.string.track_item_dislike_add),
-                    if (disliked) Color(0xFFE57373) else null,
+                    if (disliked) Color(0xFFFF9F0A) else null,
+                    short = menuContext.getString(R.string.song_menu_dislike),
                 ) { viewModel.toggleDislike(track) })
-                add(action(Icons.AutoMirrored.Filled.PlaylistAdd, menuContext.getString(R.string.track_item_add_to_playlist)) {
-                    viewModel.showAddToPlaylistDialog(track)
-                })
+                add(action(
+                    Icons.Default.Share,
+                    menuContext.getString(R.string.track_item_share),
+                    short = menuContext.getString(R.string.song_menu_share),
+                ) { trackToShare = track })
             }))
             if (!isLocal) {
                 add(HeldTrackMenuGroup(buildList {
@@ -617,16 +716,26 @@ fun MainScreen(
                         ),
                         if (progress.status == DownloadStatus.DOWNLOADED) menuAccent else null,
                     ) { viewModel.toggleDownload(track) })
-                    if (downloadUi.isManagedLocal(track) || (isLocal && downloadUi.isDownloaded(track.id))) {
+                    if (downloadUi.isManagedLocal(track) || downloadUi.isDownloaded(track.id)) {
                         add(action(Icons.Default.DeleteOutline, menuContext.getString(R.string.download_delete_local_file), Color(0xFFE57373)) {
-                            viewModel.deleteLocalDownload(track)
+                            downloadUi.onDeleteLocal(track)
                         })
                     }
                 }))
+            } else if (downloadUi.isManagedLocal(track) || downloadUi.isDownloaded(track.id)) {
+                // An imported song (TikTok audio, a file): no download to toggle, but its file can go.
+                add(HeldTrackMenuGroup(listOf(
+                    action(Icons.Default.DeleteOutline, menuContext.getString(R.string.track_delete_from_phone), Color(0xFFE57373)) {
+                        downloadUi.onDeleteLocal(track)
+                    }
+                )))
             }
             add(HeldTrackMenuGroup(buildList {
                 add(action(Icons.Default.PlayArrow, menuContext.getString(R.string.track_item_play_next)) { viewModel.addToQueueNext(track) })
                 add(action(Icons.Default.QueueMusic, menuContext.getString(R.string.track_item_add_to_queue)) { viewModel.addToQueue(track) })
+                add(action(Icons.AutoMirrored.Filled.PlaylistAdd, menuContext.getString(R.string.track_item_add_to_playlist)) {
+                    viewModel.showAddToPlaylistDialog(track)
+                })
             }))
             add(HeldTrackMenuGroup(buildList {
                 track.albumId?.let { albumId ->
@@ -640,7 +749,7 @@ fun MainScreen(
                     })
                 }
                 add(action(Icons.Default.Info, menuContext.getString(R.string.track_info_menu)) { infoTrack = track })
-                add(action(Icons.Default.Share, menuContext.getString(R.string.track_item_share)) { trackToShare = track })
+                add(action(Icons.AutoMirrored.Filled.Send, menuContext.getString(R.string.playlist_send_chat)) { sendTrackToChat = track })
                 add(action(Icons.Default.Equalizer, menuContext.getString(R.string.player_equalizer_dsp)) { viewModel.openEqualizerDialog() })
             }))
             if (trackSourceActions != null &&
@@ -692,7 +801,13 @@ fun MainScreen(
         val navigationBarsInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val glassActive = isLiquidGlassEnabled && isLiquidGlassSupported()
         val chromeDensity = LocalDensity.current
-        val bottomChromeInset = if (glassActive) {
+        // In a chat conversation the composer takes the bottom of the screen: no chrome over it.
+        val chatFullScreen = currentTab == NavigationTab.CHAT &&
+            currentDestination is ScreenDestination.TabContent &&
+            org.sonora.android.ui.chat.ChatChrome.conversationOpen
+        val bottomChromeInset = if (chatFullScreen) {
+            navigationBarsInset
+        } else if (glassActive) {
             val glassHeight = if (playbackState.currentTrack != null) {
                 BottomChrome.GlassExpandedHeight
             } else {
@@ -742,12 +857,25 @@ fun MainScreen(
                         .fillMaxSize()
                         .padding(paddingValues)
                 ) {
-                when (val dest = currentDestination) {
+                val navHolder = rememberSaveableStateHolder()
+                val navDepthSeen = remember { intArrayOf(1) }
+                val navIsBack = remember(currentDestination) {
+                    val depth = viewModel.navDepth
+                    (depth < navDepthSeen[0]).also { navDepthSeen[0] = depth }
+                }
+                AnimatedContent(
+                    targetState = currentDestination,
+                    transitionSpec = { pushTransition(navIsBack, motion.reduceMotion) },
+                    label = "navPush",
+                    modifier = Modifier.fillMaxSize()
+                ) { navDest ->
+                navHolder.SaveableStateProvider(navDest.navKey()) {
+                when (val dest = navDest) {
                     is ScreenDestination.TabContent -> {
                         val tabStateHolder = rememberSaveableStateHolder()
                         AnimatedContent(
                             targetState = currentTab,
-                            transitionSpec = { tabMorphTransition(targetState, initialState, motion) },
+                            transitionSpec = { tabMorphTransition(targetState, initialState, motion, interfaceChoices.tabMotion) },
                             label = "tabMorph",
                             modifier = Modifier.fillMaxSize()
                         ) { tab ->
@@ -762,6 +890,7 @@ fun MainScreen(
                                     mixes = mixes,
                                     djState = djState,
                                     onDjClick = viewModel::toggleDj,
+                                    onPlayList = { tracks, index -> viewModel.playQueue(tracks, index, monthContext) },
                                     onPlaylistClick = { playlist -> viewModel.navigateToPlaylist(playlist.id) },
                                     onMixClick = { mix -> viewModel.navigateToMix(mix.id, fromLibrary = false) },
                                     onMixSaveToggle = { mix -> viewModel.toggleMixSaved(mix.id) },
@@ -797,7 +926,29 @@ fun MainScreen(
                                     onShareTrack = { track -> trackToShare = track },
                                     onDislikeTrack = { track -> viewModel.toggleDislike(track) },
                                     onAddToPlaylist = { track -> viewModel.showAddToPlaylistDialog(track) },
-                                    sourceActions = trackSourceActions
+                                    sourceActions = trackSourceActions,
+                                    homeFeed = homeFeed,
+                                    homeMoods = homeMoods,
+                                    homeMood = homeMood,
+                                    onSelectMood = viewModel::selectHomeMood,
+                                    onOpenAccount = viewModel::openSettings,
+                                    isRefreshing = isRefreshingHome,
+                                    onRefresh = viewModel::refreshHome,
+                                    onYouTubeArtistClick = { artist ->
+                                        val id = artist.discoveryDetailId()
+                                        if (id != null) viewModel.navigateToYouTubeArtist(id, artist.name)
+                                        else uiScope.launch { snackbarHostState.showSnackbar(mainDetailNotAvailable) }
+                                    },
+                                    onYouTubeAlbumClick = { album ->
+                                        val id = album.discoveryDetailId()
+                                        if (id != null) viewModel.navigateToYouTubeAlbum(id, album.title)
+                                        else uiScope.launch { snackbarHostState.showSnackbar(mainDetailNotAvailable) }
+                                    },
+                                    onYouTubePlaylistClick = { playlist ->
+                                        val id = playlist.discoveryDetailId()
+                                        if (id != null) viewModel.navigateToYouTubePlaylist(id, playlist.title)
+                                        else uiScope.launch { snackbarHostState.showSnackbar(mainDetailNotAvailable) }
+                                    }
                                 )
                             }
 
@@ -810,11 +961,12 @@ fun MainScreen(
                                     ytArtistResults = searchYtArtists,
                                     ytAlbumResults = searchYtAlbums,
                                     ytPlaylistResults = searchYtPlaylists,
+                                    searchTop = searchTop,
                                     isSearching = isSearching,
                                     isTyping = isSearchTyping,
                                     suggestions = searchSuggestions,
                                     searchHistory = searchHistory,
-                                    playbackState = playbackState,
+                                    playbackState = homePlaybackState,
                                     isFavorite = favoriteLookup,
                                     isDisliked = { id -> viewModel.isDisliked(id) },
                                     onQueryChange = { q -> viewModel.onSearchQueryChange(q) },
@@ -870,6 +1022,7 @@ fun MainScreen(
 
                             NavigationTab.LIBRARY -> {
                                 LibraryScreen(
+                                    onOpenAccount = viewModel::openSettings,
                                     favorites = favorites,
                                     playlists = playlists,
                                     history = history,
@@ -920,6 +1073,11 @@ fun MainScreen(
                                     downloadedTracks = offlineTracks,
                                     savedMixes = savedMixes,
                                     onMixClick = { mix -> viewModel.navigateToPlaylist(mix.id) },
+                                    onPlaySongs = { name, songs, index ->
+                                        viewModel.playQueue(songs, index, activityContext.getString(R.string.main_context_playlist_fmt, name))
+                                    },
+                                    onSaveSongs = { name, songs -> viewModel.createPlaylistWithTracks(name, songs) },
+                                    onOpenArtist = viewModel::openArtist,
                                     onPlayDownloads = { tracks ->
                                         if (tracks.isNotEmpty()) viewModel.playQueue(tracks, 0, mainContextDownloaded)
                                     },
@@ -930,6 +1088,23 @@ fun MainScreen(
                                         viewModel.reorderFavorites(from, to)
                                     },
                                     sourceActions = trackSourceActions
+                                )
+                            }
+
+                            NavigationTab.CHAT -> {
+                                org.sonora.android.ui.chat.ChatScreen(
+                                    currentTrack = playbackState.currentTrack,
+                                    onPlayTrack = { track -> viewModel.playTrack(track, mainContextSearch) },
+                                    onPlayAll = { tracks -> viewModel.playQueue(tracks, 0, mainContextSearch) },
+                                    onPlayList = { tracks, index -> viewModel.playQueue(tracks, index, mainContextSearch) },
+                                    onSavePlaylist = { shared -> viewModel.createPlaylistWithTracks(shared.name, shared.tracks, coverUrl = shared.cover) },
+                                    myPlaylists = playlists,
+                                    onOpenArtist = { artist ->
+                                        // A YouTube Music artist page id (UC + 22 characters); anything
+                                        // else is found by name, as the artist credits do.
+                                        if (Regex("^UC[A-Za-z0-9_-]{22}$").matches(artist.id)) viewModel.navigateToYouTubeArtist(artist.id, artist.name)
+                                        else viewModel.openArtistByName(artist.name)
+                                    }
                                 )
                             }
 
@@ -979,8 +1154,8 @@ fun MainScreen(
                                     isRefreshingApis = isRefreshingHealth,
                                     onRefreshApisClick = { viewModel.refreshHealth() },
                                     onViewDiagnosticsClick = { viewModel.navigateToDiagnostics() },
-                                    onBackClick = { viewModel.navigateBack() },
-                                    showBack = false,
+                                    onBackClick = { viewModel.closeSettings() },
+                                    showBack = true,
                                     onOpenEqualizerClick = { viewModel.openEqualizerDialog() },
                                     equalizerState = equalizerState,
                                     translateLyrics = translateLyrics,
@@ -1032,7 +1207,7 @@ fun MainScreen(
                             albums = artistAlbums,
                             isLoading = isLoadingArtistDetail,
                             errorMessage = artistDetailError,
-                            playbackState = playbackState,
+                            playbackState = homePlaybackState,
                             isFavorite = favoriteLookup,
                             onBackClick = { viewModel.navigateBack() },
                             onTrackClick = { track -> viewModel.playTrack(track, activityContext.getString(R.string.main_context_popular_tracks_fmt, selectedArtist?.name ?: track.artist)) },
@@ -1181,6 +1356,7 @@ fun MainScreen(
                         }
                         PlaylistDetailScreen(
                             playlist = activePlaylist,
+                            onSendToChat = { activePlaylist?.let { sendToChat = it } },
                             currentTrackId = collectionCurrentTrackId,
                             isPlaying = playbackState.isPlaying,
                             isFavorite = favoriteLookup,
@@ -1296,6 +1472,7 @@ fun MainScreen(
                         }
                         PlaylistDetailScreen(
                             playlist = mixPlaylist,
+                            onSendToChat = { mixPlaylist?.let { sendToChat = it } },
                             currentTrackId = collectionCurrentTrackId,
                             isPlaying = playbackState.isPlaying,
                             isFavorite = favoriteLookup,
@@ -1398,7 +1575,7 @@ fun MainScreen(
                             isLoading = isLoadingYtSongs,
                             errorMessage = ytSongsError,
                             hasMore = !page?.continuation.isNullOrBlank(),
-                            playbackState = playbackState,
+                            playbackState = homePlaybackState,
                             isFavorite = favoriteLookup,
                             onBackClick = { viewModel.navigateBack() },
                             onTrackClick = { track, index ->
@@ -1491,7 +1668,7 @@ fun MainScreen(
                             onFavoriteToggle = { track -> viewModel.toggleFavorite(track) },
                             onPlayAll = { detail?.let { viewModel.playQueue(it.tracks, 0, activityContext.getString(R.string.main_context_playlist_fmt, playlist?.title.orEmpty())) } },
                             onShuffle = { detail?.let { viewModel.playQueue(it.tracks.shuffled(), 0, activityContext.getString(R.string.main_context_playlist_fmt, playlist?.title.orEmpty())) } },
-                            onRetry = { viewModel.loadYouTubePlaylistDetail(dest.playlistId) },
+                            onRetry = { viewModel.loadYouTubePlaylistDetail(dest.playlistId, dest.title) },
                             onAddToQueue = { track -> viewModel.addToQueue(track) },
                                     onPlayNextTrack = { track -> viewModel.addToQueueNext(track) },
                             onAddToPlaylist = { track -> viewModel.showAddToPlaylistDialog(track) },
@@ -1529,6 +1706,8 @@ fun MainScreen(
                         )
                     }
                 }
+                }
+                }
             }
             }
         }
@@ -1540,7 +1719,8 @@ fun MainScreen(
             LocalDownloadUi provides downloadUi,
             LocalTrackContextMenu provides trackMenuController,
             LocalAppBackdrop provides appBackdrop,
-            LocalLiquidGlassEnabled provides glassActive
+            LocalLiquidGlassEnabled provides glassActive,
+            LocalPlayerMorph provides playerMorph
         ) {
 
         // Shared-element host for the mini player ⇄ full player morph.
@@ -1549,9 +1729,15 @@ fun MainScreen(
             Box(modifier = Modifier.fillMaxSize()) {
         // Floating Liquid Glass bottom chrome overlay (rendered outside the Scaffold so
         // content scrolls behind it; lists keep clear via LocalBottomChromeInset).
+        // It slides away while a chat conversation is open (its composer owns the bottom).
+        AnimatedVisibility(
+            visible = !chatFullScreen,
+            enter = motionTx.riseFromBottom(),
+            exit = motionTx.sinkToBottom(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
         Column(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
         ) {
@@ -1581,8 +1767,12 @@ fun MainScreen(
                         .padding(bottom = 2.dp)
                 )
             } else {
+                val activeJam by org.sonora.android.chat.ChatJamManager.session.collectAsState()
+                org.sonora.android.ui.chat.MinimizedCallBottomPill(
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+                )
                 AnimatedVisibility(
-                    visible = track != null && (!isPlayerExpanded || playerDragSession),
+                    visible = (track != null || activeJam.isActive) && (!isPlayerExpanded || playerDragSession),
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
@@ -1606,6 +1796,12 @@ fun MainScreen(
                             sharedTransitionScope = sharedScope,
                             animatedVisibilityScope = this
                         )
+                    } else if (activeJam.isActive) {
+                        org.sonora.android.ui.chat.MiniPlayerJamIdlePill(
+                            session = activeJam,
+                            onClick = { org.sonora.android.chat.ChatJamManager.openSheet() },
+                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+                        )
                     }
                 }
                 SonoraBottomNav(
@@ -1620,26 +1816,41 @@ fun MainScreen(
                 )
             }
         }
+        }
 
-        // Full player. Tap-open keeps the existing slide/shared-element motion;
-        // a finger pull drives the player's translation directly from the drag.
+        // Full player. With the glass mini player on screen a tap grows the player out of
+        // its capsule and flies the cover up (and back on close); otherwise it slides.
+        // A finger pull drives the player's translation directly from the drag.
+        val morphReady = glassActive && !motion.reduceMotion && playerMorph.canMorph
+        val morphSheet = rememberArtworkGradient(playbackState.currentTrack?.artworkUrl, LocalBackgroundScheme.current.accent).top
         AnimatedVisibility(
             visible = (isPlayerExpanded || playerDragVisible) && playbackState.currentTrack != null,
-            enter = if (playerDragSession) {
+            enter = if (playerDragSession || morphReady) {
                 EnterTransition.None
+            } else if (motion.reduceMotion) {
+                // Reduce Motion: the sheet fades in instead of sliding.
+                fadeIn(MotionSpecs.enter(Durations.MICRO))
             } else {
-                slideInVertically(initialOffsetY = { fullHeight -> fullHeight })
+                slideInVertically(Springs.smooth()) { fullHeight -> fullHeight }
             },
-            exit = if (playerCustomExit) {
+            exit = if (playerCustomExit || morphReady) {
                 ExitTransition.None
+            } else if (motion.reduceMotion) {
+                fadeOut(MotionSpecs.exit(Durations.MICRO))
             } else {
-                slideOutVertically(targetOffsetY = { fullHeight -> fullHeight })
+                slideOutVertically(Springs.smooth()) { fullHeight -> fullHeight }
             }
         ) {
             val visibilityScope = this
             val track = playbackState.currentTrack
+            val morph by transition.animateFloat(
+                transitionSpec = { Springs.smooth() },
+                label = "playerMorph"
+            ) { state -> if (state == EnterExitState.Visible) 1f else 0f }
+            val morphing = morphReady && !playerDragSession
+            SideEffect { playerMorph.progress = if (morphing) ({ morph }) else ({ 1f }) }
             // Ambient is opaque and can stay on for hours: nothing hidden under it should recompose.
-            if (track != null && !ambientVisible) {
+            if (track != null && !ambientCovering) {
                 PlayerScreenV2(
                     playbackState = playbackState,
                     mixPoint = mixPoint,
@@ -1666,7 +1877,7 @@ fun MainScreen(
                     onOpenParty = { viewModel.openPartySheet() },
                     onOpenAlbum = { albumId ->
                         viewModel.setPlayerExpanded(false)
-                        viewModel.navigateToAlbum(albumId)
+                        viewModel.openAlbum(albumId)
                     },
                     onRequestTrackMetadata = viewModel::requestTrackMetadata,
                     isPartyActive = partyState.role != PartyRole.IDLE,
@@ -1689,6 +1900,7 @@ fun MainScreen(
                         track.id !in trackMetadata,
                     translateLyrics = translateLyrics,
                     targetLang = translationTargetLang,
+                    lyricsTranslationStatus = lyricsTranslationStatus,
                     highlightMode = lyricsHighlightMode,
                     onToggleTranslate = { enabled -> viewModel.setTranslateLyrics(enabled) },
                     onTargetLangChange = { code -> viewModel.setTranslationTargetLang(code) },
@@ -1698,8 +1910,12 @@ fun MainScreen(
                     lrclibEnabled = lyricsProviderLrclib,
                     onToggleLrclib = { e -> viewModel.setLyricsProviderLrclib(e) },
                     activeLyricsSource = activeLyricsSource,
+                    lyricsSourceOrder = lyricsSourceOrder,
                     lyricsProviderStates = lyricsProviderStates,
                     onSelectLyricsSource = { source -> viewModel.selectLyricsSource(source) },
+                    lyricsOffsetMs = activeLyricsOffsetMs,
+                    onAdjustLyricsOffset = { delta -> viewModel.adjustLyricsOffset(delta) },
+                    onResetLyricsOffset = { viewModel.resetLyricsOffset() },
                     onAddToQueue = { viewModel.addToQueue(it) },
                     onPlayNextTrack = { viewModel.addToQueueNext(it) },
                     onQueueTrackClick = { index -> viewModel.playFromQueueIndex(index) },
@@ -1709,20 +1925,28 @@ fun MainScreen(
                     autoplayEnabled = isAutoplayEnabled,
                     onToggleAutoplay = { viewModel.toggleAutoplay() },
                     sourceActions = trackSourceActions,
-                    sharedTransitionScope = if (playerDragSession || playerSuppressShared) {
+                    sharedTransitionScope = if (playerDragSession || playerSuppressShared || morphing) {
                         null
                     } else {
                         sharedScope
                     },
                     animatedVisibilityScope = visibilityScope,
-                    modifier = Modifier.graphicsLayer {
-                        translationY = if (playerDragSession) {
-                            (1f - playerDragProgress) * size.height
-                        } else {
-                            0f
+                    modifier = Modifier
+                        .then(
+                            if (morphing) Modifier.playerMorphClip(playerMorph, morphSheet) { morph }
+                            else Modifier
+                        )
+                        .graphicsLayer {
+                            translationY = if (playerDragSession) {
+                                (1f - playerDragProgress) * size.height
+                            } else {
+                                0f
+                            }
                         }
-                    }
                 )
+            }
+            if (morphing && track != null && !ambientCovering) {
+                MorphingPlayerArtwork(track.artworkUrl, playerMorph) { morph }
             }
         }
             } // morph Box
@@ -1779,6 +2003,27 @@ fun MainScreen(
         }
 
         HeldTrackMenuHost(request = heldTrackMenu)
+        pendingLocalDelete?.let { track ->
+            val scheme = LocalBackgroundScheme.current
+            androidx.compose.material3.AlertDialog(
+                modifier = Modifier.dialogEnter(),
+                onDismissRequest = { pendingLocalDelete = null },
+                containerColor = org.sonora.android.ui.theme.SonoraOpaqueSurfaceCard,
+                title = { Text(stringResource(R.string.track_delete_confirm_title), color = scheme.onBackground) },
+                text = { Text(stringResource(R.string.track_delete_confirm_body, track.title), color = scheme.onBackgroundSecondary) },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(onClick = {
+                        pendingLocalDelete = null
+                        viewModel.deleteLocalDownload(track)
+                    }) { Text(stringResource(R.string.track_delete_confirm_action), color = Color(0xFFE57373)) }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { pendingLocalDelete = null }) {
+                        Text(stringResource(R.string.track_delete_confirm_cancel), color = scheme.onBackgroundSecondary)
+                    }
+                },
+            )
+        }
         infoTrack?.let { track ->
             TrackInfoSheet(track = track, onDismiss = { infoTrack = null })
         }
@@ -1787,7 +2032,8 @@ fun MainScreen(
         trackToShare?.let { track ->
             ShareTrackDialog(
                 track = track,
-                onDismiss = { trackToShare = null }
+                onDismiss = { trackToShare = null },
+                onSendToChat = { sendTrackToChat = track }
             )
         }
 
@@ -1799,10 +2045,13 @@ fun MainScreen(
                 playlists = playlists + savedMixPlaylists,
                 onDismissRequest = { viewModel.hideAddToPlaylistDialog() },
                 onPlaylistSelect = { targetPlaylist ->
+                    // Says what happened: the sheet closes, so the change must be visible.
                     if (targetPlaylist.tracks.any { it.id == currentTrackForPlaylist.id }) {
                         viewModel.removeTrackFromPlaylist(targetPlaylist.id, currentTrackForPlaylist.id)
+                        Toast.makeText(activityContext, activityContext.getString(R.string.playlist_track_removed_from, targetPlaylist.name), Toast.LENGTH_SHORT).show()
                     } else {
                         viewModel.addTrackToPlaylist(targetPlaylist.id, currentTrackForPlaylist)
+                        Toast.makeText(activityContext, activityContext.getString(R.string.playlist_track_added_to, targetPlaylist.name), Toast.LENGTH_SHORT).show()
                     }
                     viewModel.hideAddToPlaylistDialog()
                 },
@@ -1811,6 +2060,7 @@ fun MainScreen(
                         name = name,
                         tracks = listOf(currentTrackForPlaylist)
                     )
+                    Toast.makeText(activityContext, activityContext.getString(R.string.playlist_track_added_to, name), Toast.LENGTH_SHORT).show()
                     viewModel.hideAddToPlaylistDialog()
                 }
             )
@@ -1818,7 +2068,11 @@ fun MainScreen(
         }
 
         // Last child, outside the providers and the morph host: covers the player and the chrome.
-        if (ambientVisible) {
+        AnimatedVisibility(
+            visibleState = ambientTransition,
+            enter = motionTx.overlayIn(),
+            exit = motionTx.overlayOut()
+        ) {
             AmbientScreen(
                 playbackState = playbackState,
                 lyrics = lyrics,
@@ -1828,9 +2082,21 @@ fun MainScreen(
                 onPlayPrevious = { viewModel.playPrevious() },
                 onClose = { viewModel.closeAmbient() }
             )
-        } else {
+        }
+        if (!ambientVisible) {
             // Above everything, like the system's own island: the DJ talking.
             DjIsland(state = djState, backdrop = if (glassActive) appBackdrop else null)
+        }
+
+        // Live Voice Call & Online Spotify-style Jam global overlay (incoming banner, floating pill, call screen).
+        org.sonora.android.ui.chat.GlobalChatCallAndJamHost(currentTrack = playbackState.currentTrack)
+
+        // A newer LFly on GitHub, found at launch.
+        org.sonora.android.ui.components.UpdatePrompt()
+
+        // A TikTok video shared to LFly: import its audio.
+        tikTokLink?.let { link ->
+            org.sonora.android.ui.components.TikTokImportDialog(link = link, onDismiss = viewModel::dismissTikTokImport)
         }
     }
 }

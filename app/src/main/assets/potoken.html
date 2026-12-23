@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title></title><script>
+/**
+ * Hidden page that runs Google's BotGuard virtual machine, exactly as the YouTube website does.
+ *
+ * The pages calls back into LflyPoToken (the JavascriptInterface of PoTokenWebView) with the
+ * snapshot token and, later, with each minted PO token. Nothing here reads or writes the network:
+ * the interpreter and the challenge are fetched by the app in Kotlin and injected.
+ */
+"use strict";
+
+var vm = null;
+var program = null;
+var vmFunctions = {};
+var webPoSignalOutput = [];
+var integrityToken = null;
+
+function describe(error) {
+  return error && error.stack ? String(error) + "\n" + error.stack : String(error);
+}
+
+function loadBotGuard(challengeData) {
+  vm = window[challengeData.globalName];
+  program = challengeData.program;
+  vmFunctions = {};
+
+  if (!vm) throw new Error("[BotGuard] VM not found in the global object");
+  if (!vm.a) throw new Error("[BotGuard] VM has no program entry");
+
+  var vmFunctionsCallback = function (asyncSnapshot, shutdown, passEvent, checkCamera) {
+    vmFunctions = {
+      asyncSnapshot: asyncSnapshot,
+      shutdown: shutdown,
+      passEvent: passEvent,
+      checkCamera: checkCamera
+    };
+  };
+
+  vm.a(program, vmFunctionsCallback, true, undefined, function () { /* no-op */ },
+      [[], []], undefined, false, undefined);
+
+  // The VM runs the program in the background: yield until it hands us the snapshot function.
+  return new Promise(function (resolve, reject) {
+    var tries = 0;
+    var timer = setInterval(function () {
+      if (vmFunctions.asyncSnapshot) {
+        clearInterval(timer);
+        resolve();
+        return;
+      }
+      if (++tries > 10000) {
+        clearInterval(timer);
+        reject(new Error("[BotGuard] snapshot function never appeared"));
+      }
+    }, 1);
+  });
+}
+
+function snapshot(args) {
+  return new Promise(function (resolve, reject) {
+    if (!vmFunctions.asyncSnapshot) return reject(new Error("[BotGuard] no snapshot function"));
+    vmFunctions.asyncSnapshot(function (response) { resolve(response) }, [
+      args.contentBinding,
+      args.signedTimestamp,
+      args.webPoSignalOutput,
+      args.skipPrivacyBuffer
+    ]);
+  });
+}
+
+function runBotGuard(challengeData) {
+  var interpreter = challengeData.interpreterJavascript;
+  if (!interpreter) throw new Error("[BotGuard] no interpreter");
+  new Function(interpreter)();
+
+  webPoSignalOutput = [];
+  return loadBotGuard(challengeData)
+    .then(function () { return snapshot({ webPoSignalOutput: webPoSignalOutput }) })
+    .then(function (response) {
+      return { webPoSignalOutput: webPoSignalOutput, botguardResponse: response };
+    });
+}
+
+function startBotguard(challengeData) {
+  runBotGuard(challengeData).then(function (result) {
+    webPoSignalOutput = result.webPoSignalOutput;
+    LflyPoToken.onSnapshot(result.botguardResponse);
+  }, function (error) {
+    LflyPoToken.onError("init", "", describe(error));
+  });
+}
+
+function mintToken(identifier, u8Identifier) {
+  try {
+    var getMinter = webPoSignalOutput[0];
+    if (!getMinter) throw new Error("PMD:Undefined");
+
+    Promise.resolve(getMinter(integrityToken)).then(function (mintCallback) {
+      if (typeof mintCallback !== "function") throw new Error("APF:Failed");
+      return Promise.resolve(mintCallback(u8Identifier));
+    }).then(function (result) {
+      if (!result) throw new Error("YNJ:Undefined");
+      if (!(result instanceof Uint8Array)) throw new Error("ODM:Invalid");
+      LflyPoToken.onMinted(identifier, Array.prototype.join.call(result, ","));
+    }).catch(function (error) {
+      LflyPoToken.onError("mint", identifier, describe(error));
+    });
+  } catch (error) {
+    LflyPoToken.onError("mint", identifier, describe(error));
+  }
+}
+
+function setIntegrityToken(bytes) {
+  integrityToken = bytes;
+}
+</script></head><body>
+<script>LflyPoToken.onPageReady();</script>
+</body></html>

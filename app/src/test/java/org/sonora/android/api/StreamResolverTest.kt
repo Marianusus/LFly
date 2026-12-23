@@ -1,5 +1,7 @@
 package org.sonora.android.api
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,6 +10,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.IOException
+
+/** A scope that runs nothing: the health manager under test must not ping the real services. */
+internal fun noHealthSweep() = CoroutineScope(Job().apply { cancel() })
 
 class StreamResolverTest {
 
@@ -33,7 +38,7 @@ class StreamResolverTest {
 
     @Before
     fun setUp() {
-        fakeHealthManager = ApiHealthManager()
+        fakeHealthManager = ApiHealthManager(scope = noHealthSweep())
         fakeMonochrome = FakeMonochromeApiClient()
         fakeJioSaavn = FakeJioSaavnFallbackClient()
         fakeCobalt = FakeCobaltAudioResolver()
@@ -50,6 +55,9 @@ class StreamResolverTest {
             pipedInvidiousClient = fakePiped,
             deezerClient = fakeDeezer
         )
+        // No real YouTube Music search in unit tests: catalogue songs find no match unless a
+        // test supplies one.
+        resolver.youTubeSearchOverride = { _, _ -> emptyList() }
     }
 
     @Test
@@ -102,7 +110,6 @@ class StreamResolverTest {
         assertEquals(320, resolved?.bitrate)
         assertFalse("Must NOT be marked as preview", resolved!!.isPreview)
         assertTrue("Provider should be JioSaavn", resolved.provider.contains("JioSaavn"))
-        assertEquals("Tier 1 succeeded, downstream resolvers should not be called", 0, fakeCobalt.resolveCount)
     }
 
     @Test
@@ -123,14 +130,13 @@ class StreamResolverTest {
         // When
         val resolved = resolver.resolveStream(testTrack)
 
-        // Then: Resolver automatically rotated to Tier 2 (Cobalt)
+        // Then: the fallbacks are asked together and Cobalt, the only one to have it, wins
         assertNotNull(resolved)
         assertEquals("https://cobalt.stream.org/audio.opus", resolved?.url)
         assertFalse(resolved!!.isPreview)
         assertTrue(resolved.provider.contains("Cobalt"))
         assertEquals(1, fakeJioSaavn.resolveCount)
         assertEquals(1, fakeCobalt.resolveCount)
-        assertEquals(0, fakeInvidious.resolveCount)
     }
 
     @Test
@@ -152,7 +158,7 @@ class StreamResolverTest {
         // When
         val resolved = resolver.resolveStream(testTrack)
 
-        // Then: Resolver rotated to Tier 3 (Invidious)
+        // Then: the fallbacks are asked together and Invidious, the only one to have it, wins
         assertNotNull(resolved)
         assertEquals("https://rr2---sn.googlevideo.com/videoplayback?id=123", resolved?.url)
         assertFalse(resolved!!.isPreview)
@@ -160,7 +166,6 @@ class StreamResolverTest {
         assertEquals(1, fakeJioSaavn.resolveCount)
         assertEquals(1, fakeCobalt.resolveCount)
         assertEquals(1, fakeInvidious.resolveCount)
-        assertEquals(0, fakePiped.resolveCount)
     }
 
     @Test
@@ -183,7 +188,7 @@ class StreamResolverTest {
         // When
         val resolved = resolver.resolveStream(testTrack)
 
-        // Then: Resolver rotated to Tier 4 (Piped)
+        // Then: the fallbacks are asked together and Piped, the only one to have it, wins
         assertNotNull(resolved)
         assertEquals("https://pipedproxy.kavin.rocks/audio.m4a", resolved?.url)
         assertFalse(resolved!!.isPreview)
@@ -613,6 +618,51 @@ class StreamResolverTest {
     }
 
     @Test
+    fun testChartTrackWithoutYouTubeIdResolvesViaYouTubeMatchBeforeFallbacks() = runBlocking {
+        // A Europe-charts song: no yt_ id, no duration, not in Monochrome's catalogue.
+        val track = Track(
+            id = "eu_ro_88a80cda",
+            title = "Aroganta",
+            artist = "Mariano",
+            album = "",
+            durationMs = 0L,
+            coverUrl = null,
+            streamUrl = null,
+            provider = "EuropeCharts"
+        )
+        fakeMonochrome.resultToReturn = Result.failure(IOException("no match"))
+        val match = Track(
+            id = "yt_VxzRsTwzBYo",
+            title = "Aroganta",
+            artist = "Mariano",
+            album = "YouTube",
+            durationMs = 190_000L,
+            coverUrl = null,
+            streamUrl = null,
+            provider = "YouTube"
+        )
+        resolver.youTubeSearchOverride = { _, _ -> listOf(match) }
+        resolver.youTubeMusicResolverOverride = {
+            StreamSource(
+                url = "https://example.com/aroganta.m4a",
+                format = "audio/mp4",
+                quality = AudioQuality.HIGH,
+                provider = "YouTube Music",
+                bitrate = 131,
+                isPreview = false
+            )
+        }
+
+        val resolved = resolver.resolveStream(track)
+
+        assertNotNull(resolved)
+        assertEquals("https://example.com/aroganta.m4a", resolved?.url)
+        assertEquals("JioSaavn must not be reached", 0, fakeJioSaavn.resolveCount)
+        assertEquals("Cobalt must not be reached", 0, fakeCobalt.resolveCount)
+        assertEquals("Piped must not be reached", 0, fakePiped.resolveCount)
+    }
+
+    @Test
     fun testSpotifyReliableYtMatchUsesVisionOsAndKeepsStableTrack() = runBlocking {
         val track = Track(
             id = "spotify_abc123",
@@ -762,7 +812,8 @@ class StreamResolverTest {
         override suspend fun resolveStream(
             title: String,
             artist: String,
-            preferredQuality: AudioQuality
+            preferredQuality: AudioQuality,
+            durationMs: Long?
         ): Result<StreamSource> {
             resolveCount++
             lastTitleQueried = title

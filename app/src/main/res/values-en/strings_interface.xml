@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_settings_page">Interface</string>
+    <string name="ui_section_pages">Playlist and album pages</string>
+    <string name="ui_section_pages_footer">How playlist and album pages are laid out.</string>
+    <string name="ui_section_player">Player</string>
+    <string name="ui_section_player_footer">The look of the full player, lyrics and queue.</string>
+    <string name="ui_section_tabs">Switching tabs</string>
+    <string name="ui_section_tabs_footer">The motion when you move from one tab to another.</string>
+    <string name="ui_page_classic">Classic</string>
+    <string name="ui_page_classic_sub">Cover in the middle, title and buttons below</string>
+    <string name="ui_page_full_cover">Full cover</string>
+    <string name="ui_page_full_cover_sub">The cover spans the full width and fades into the page</string>
+    <string name="ui_player_classic">Classic</string>
+    <string name="ui_player_classic_sub">Large cover on a coloured background</string>
+    <string name="ui_player_immersive">Immersive</string>
+    <string name="ui_player_immersive_sub">Floating cover over its own blur, shrinks when paused; larger lyrics</string>
+    <string name="ui_tabs_fade">Fade</string>
+    <string name="ui_tabs_fade_sub">The new tab appears over the old one</string>
+    <string name="ui_tabs_slide">Slide</string>
+    <string name="ui_tabs_slide_sub">Tabs slide sideways, in the order of the bar</string>
+    <string name="ui_tabs_spring">Spring</string>
+    <string name="ui_tabs_spring_sub">The new tab rises from below with a spring</string>
+    <string name="ui_light">Sound light</string>
+    <string name="ui_page_light_sub">Centred cover tinting the page in its colours, flat song list</string>
+    <string name="ui_player_light_sub">Animated background in the cover\'s colours, huge lyrics, controls at the bottom</string>
+</resources>

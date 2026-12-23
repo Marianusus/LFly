@@ -39,4 +39,15 @@ class DriveSyncMergeTest {
     fun historyJoinsWithoutRepeats() {
         assertEquals(listOf("x", "y", "z"), ids(LibraryMerge.mergeHistory(arr(t("x"), t("y")), arr(t("y"), t("z")))))
     }
+
+    @Test
+    fun historyAtCapStillIncludesRecentRemotePlays() {
+        val local = JsonArray().apply { repeat(100) { add(t("l$it")) } }
+        val remote = JsonArray().apply { repeat(5) { add(t("r$it")) } }
+        val merged = ids(LibraryMerge.mergeHistory(local, remote))
+        assertEquals(100, merged.size)
+        for (i in 0 until 5) {
+            assertEquals("r$i missing from merged history", true, "r$i" in merged)
+        }
+    }
 }

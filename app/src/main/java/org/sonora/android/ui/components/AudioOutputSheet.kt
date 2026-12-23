@@ -1,5 +1,10 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.sheetPushTransition
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import org.sonora.android.ui.theme.LocalMotionPreferences
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Headset
@@ -63,6 +68,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -85,8 +91,9 @@ import org.sonora.android.R
 import org.sonora.android.cast.CastDiscovery
 import org.sonora.android.playback.AudioRouting
 import org.sonora.android.playback.PlaybackManager
-import org.sonora.android.playback.audioVolumeFraction
-import org.sonora.android.playback.audioVolumeIndex
+import org.sonora.android.playback.musicMaxVolume
+import org.sonora.android.playback.readMusicVolume
+import org.sonora.android.playback.writeMusicVolume
 import org.sonora.android.ui.theme.SonoraEmerald
 import org.sonora.android.ui.theme.SonoraOpaqueSurfaceCard
 import org.sonora.android.ui.theme.SonoraSurfaceHighlight
@@ -138,6 +145,7 @@ fun AudioOutputSheet(
     val castSupported by CastDiscovery.supported.collectAsStateWithLifecycle()
     val castActiveName by CastDiscovery.activeName.collectAsStateWithLifecycle()
     var page by remember { mutableStateOf(AudioSheetPage.OUTPUTS) }
+    val reduceMotion = LocalMotionPreferences.current.reduceMotion
 
     DisposableEffect(Unit) {
         CastDiscovery.ensureStarted(context)
@@ -162,7 +170,13 @@ fun AudioOutputSheet(
         containerColor = SonoraOpaqueSurfaceCard,
         shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
     ) {
-        if (page == AudioSheetPage.CAST) {
+        // Outputs and Cast push sideways and the sheet's height glides between them.
+        AnimatedContent(
+            targetState = page,
+            transitionSpec = { sheetPushTransition(back = targetState == AudioSheetPage.OUTPUTS, reduceMotion = reduceMotion) },
+            label = "audioSheetPage",
+        ) { shownPage ->
+        if (shownPage == AudioSheetPage.CAST) {
             CastPickerPage(
                 devices = castDevices,
                 activeName = castActiveName,
@@ -188,6 +202,7 @@ fun AudioOutputSheet(
                     }
                 },
             )
+        }
         }
     }
 }
@@ -215,6 +230,8 @@ private fun OutputsPage(
     val nearbyWatch by WearBridge.watch.collectAsStateWithLifecycle()
     val watchSpeaking by WatchSpeaker.watch.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val isPlaying by PlaybackManager.getInstance(context).playbackState
+        .collectAsStateWithLifecycle().let { state -> remember { derivedStateOf { state.value.isPlaying } } }
     DisposableEffect(Unit) {
         ConnectManager.startDiscovery()
         onDispose { ConnectManager.stopDiscovery() }
@@ -242,21 +259,20 @@ private fun OutputsPage(
         // ---- Current device ----
         SheetLabel(stringResource(R.string.connect_current_device))
         if (playingOn != null) {
-            DeviceRow(
+            CurrentDeviceCard(
                 icon = connectIconFor(playingOn.kind),
-                title = playingOn.name,
+                name = playingOn.name,
                 subtitle = stringResource(R.string.connect_lfly_connect),
-                active = true,
-                onClick = {}
+                playing = isPlaying,
+                volume = remoteVolume.takeIf { it >= 0 },
             )
-            if (remoteVolume >= 0) RemoteVolumeRow(remoteVolume)
         } else if (speakingOn != null) {
-            DeviceRow(
+            CurrentDeviceCard(
                 icon = Icons.Default.Watch,
-                title = speakingOn.name,
+                name = speakingOn.name,
                 subtitle = stringResource(R.string.watch_speaker_active),
-                active = true,
-                onClick = {}
+                playing = isPlaying,
+                volume = null,
             )
             Text(
                 text = stringResource(R.string.watch_speaker_volume_hint),
@@ -466,13 +482,13 @@ private fun CastPickerPage(
 private fun VolumeRow(routeKey: Any) {
     val context = LocalContext.current
     val manager = remember(context) { AudioRouting.manager(context) }
-    var level by remember { mutableFloatStateOf(readVolume(manager)) }
+    var level by remember { mutableFloatStateOf(readMusicVolume(manager)) }
     var dragging by remember { mutableStateOf(false) }
-    var maxVolume by remember { mutableIntStateOf(streamMaxVolume(manager)) }
+    var maxVolume by remember { mutableIntStateOf(musicMaxVolume(manager)) }
 
     fun refresh() {
-        maxVolume = streamMaxVolume(manager)
-        if (!dragging) level = readVolume(manager)
+        maxVolume = musicMaxVolume(manager)
+        if (!dragging) level = readMusicVolume(manager)
     }
 
     LaunchedEffect(routeKey) {
@@ -517,7 +533,7 @@ private fun VolumeRow(routeKey: Any) {
                 Icons.AutoMirrored.Filled.VolumeOff
             },
             contentDescription = null,
-            tint = SonoraTextSecondary,
+            tint = ConnectGreen,
             modifier = Modifier.size(21.dp),
         )
         Spacer(Modifier.width(12.dp))
@@ -526,13 +542,13 @@ private fun VolumeRow(routeKey: Any) {
             onValueChange = { value ->
                 dragging = true
                 level = value
-                writeVolume(manager, value, maxVolume)
+                writeMusicVolume(manager, value, maxVolume)
             },
             onValueChangeFinished = { dragging = false },
             valueRange = 0f..1f,
             colors = SliderDefaults.colors(
-                thumbColor = SonoraEmerald,
-                activeTrackColor = SonoraEmerald,
+                thumbColor = ConnectGreen,
+                activeTrackColor = ConnectGreen,
                 inactiveTrackColor = SonoraTextTertiary.copy(alpha = 0.22f),
             ),
             modifier = Modifier
@@ -546,24 +562,6 @@ private fun VolumeRow(routeKey: Any) {
             color = SonoraTextSecondary,
             modifier = Modifier.width(38.dp),
         )
-    }
-}
-
-private fun streamMaxVolume(manager: AudioManager): Int =
-    runCatching { manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }
-        .getOrDefault(1)
-        .coerceAtLeast(1)
-
-private fun readVolume(manager: AudioManager): Float {
-    val value = runCatching { manager.getStreamVolume(AudioManager.STREAM_MUSIC) }
-        .getOrDefault(0)
-    return audioVolumeFraction(value, streamMaxVolume(manager))
-}
-
-private fun writeVolume(manager: AudioManager, fraction: Float, max: Int) {
-    val value = audioVolumeIndex(fraction, max)
-    runCatching {
-        manager.setStreamVolume(AudioManager.STREAM_MUSIC, value, 0)
     }
 }
 
@@ -652,6 +650,7 @@ private fun OutputRow(
     clickableWhenActive: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val motionTx = rememberMotionTransitions()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -707,7 +706,8 @@ private fun OutputRow(
                 )
             }
         }
-        if (active) {
+        // The check pops in on the new output and out of the old one.
+        AnimatedVisibility(visible = active, enter = motionTx.popIn(), exit = motionTx.popOut()) {
             Icon(
                 imageVector = Icons.Default.Check,
                 contentDescription = null,

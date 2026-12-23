@@ -5,6 +5,8 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    // Firebase (LFly account, chat) from app/google-services.json.
+    id("com.google.gms.google-services")
 }
 
 val keystorePropertiesFile = rootProject.file("keystore.properties")
@@ -23,8 +25,8 @@ android {
         applicationId = "org.sonora.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.8"
+        versionCode = 26
+        versionName = "1.10.2.7"
 
         if (!abiFilter.isNullOrBlank()) {
             ndk {
@@ -140,6 +142,8 @@ dependencies {
     implementation("org.yaml:snakeyaml:2.3")
     implementation("org.jsoup:jsoup:1.18.1")
     implementation("com.google.code.gson:gson:2.11.0")
+    // E2E chat: X25519 / Ed25519 / HKDF (lightweight API, no JCA provider)
+    implementation("org.bouncycastle:bcprov-jdk18on:1.79")
 
     // On-device translation (ML Kit)
     implementation("com.google.mlkit:translate:17.0.3")
@@ -160,9 +164,22 @@ dependencies {
     // LFly Connect: each device serves a small WebSocket on the local network (pure Java, also on desktop).
     implementation("org.java-websocket:Java-WebSocket:1.5.7")
 
+    // Chat voice calls: peer-to-peer WebRTC audio with Firestore signaling.
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
+
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
+    // LFly account (Google sign-in), friends chat, Google Drive backup.
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-auth")
+    implementation("com.google.firebase:firebase-firestore")
+    // App Check: Firestore and Auth requests carry a Play Integrity proof that they come from LFly.
+    implementation("com.google.firebase:firebase-appcheck-playintegrity")
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
 
     // Core AndroidX
     implementation("androidx.core:core-ktx:1.15.0")

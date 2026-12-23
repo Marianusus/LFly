@@ -23,7 +23,9 @@ import javax.crypto.spec.SecretKeySpec
  */
 open class JioSaavnFallbackClient(
     mirrors: List<String> = DEFAULT_REST_MIRRORS,
-    private val healthCallback: ((url: String, success: Boolean, latencyMs: Long, error: String?) -> Unit)? = null
+    private val healthCallback: ((url: String, success: Boolean, latencyMs: Long, error: String?) -> Unit)? = null,
+    clock: () -> Long = System::currentTimeMillis,
+    private val officialBaseUrl: String = OFFICIAL_BASE_URL
 ) {
 
     companion object {
@@ -65,7 +67,7 @@ open class JioSaavnFallbackClient(
         if (mirrors.isNotEmpty()) mirrors else DEFAULT_REST_MIRRORS
     )
 
-    private val degradedMirrors = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val pauses = Pauses<String>(DEGRADATION_COOLDOWN_MS, clock)
 
     private val gson: Gson = HttpClientProvider.gson
 
@@ -88,33 +90,27 @@ open class JioSaavnFallbackClient(
         }
     }
 
+    /** Another network: every mirror may be asked again. */
+    internal fun clearPauses() = pauses.clear()
+
     /**
      * Marks a mirror as degraded and temporarily removes it from active rotation.
      */
     fun markMirrorDegraded(mirrorUrl: String, reason: String? = null) {
         val normalized = normalizeUrl(mirrorUrl)
-        val until = System.currentTimeMillis() + DEGRADATION_COOLDOWN_MS
-        degradedMirrors[normalized] = until
+        pauses.start(normalized, DEGRADATION_COOLDOWN_MS)
         Log.w(TAG, "Blackout detected: marked JioSaavn mirror degraded for 5m: $normalized (reason=$reason)")
     }
 
     /**
      * Checks if a mirror is healthy and not in a blackout degradation cooldown.
      */
-    fun isMirrorHealthy(mirrorUrl: String): Boolean {
-        val normalized = normalizeUrl(mirrorUrl)
-        val until = degradedMirrors[normalized] ?: return true
-        return System.currentTimeMillis() > until
-    }
+    fun isMirrorHealthy(mirrorUrl: String): Boolean = !pauses.isPaused(normalizeUrl(mirrorUrl))
 
     /**
      * Self-heals the mirror pool by restoring recovered mirrors and adding candidate endpoints.
      */
     fun selfHealMirrors(): List<String> {
-        val now = System.currentTimeMillis()
-        val expired = degradedMirrors.entries.filter { it.value <= now }.map { it.key }
-        expired.forEach { degradedMirrors.remove(it) }
-
         // Ensure candidate mirrors are present in pool
         for (candidate in CANDIDATE_SELF_HEALING_MIRRORS) {
             val normalized = normalizeUrl(candidate)
@@ -129,12 +125,8 @@ open class JioSaavnFallbackClient(
      * Returns prioritized mirrors, with currently healthy instances ranked first.
      */
     fun getPrioritizedMirrors(): List<String> {
-        val now = System.currentTimeMillis()
         val current = mirrorList.toList().ifEmpty { DEFAULT_REST_MIRRORS }
-        return current.sortedBy { mirror ->
-            val degradedUntil = degradedMirrors[normalizeUrl(mirror)] ?: 0L
-            if (degradedUntil > now) 1 else 0
-        }
+        return current.sortedBy { mirror -> if (isMirrorHealthy(mirror)) 0 else 1 }
     }
 
     /**
@@ -145,18 +137,27 @@ open class JioSaavnFallbackClient(
     open suspend fun resolveStream(
         title: String,
         artist: String,
-        preferredQuality: AudioQuality = AudioQuality.HIGH
+        preferredQuality: AudioQuality = AudioQuality.HIGH,
+        durationMs: Long? = null
     ): Result<StreamSource> = withContext(Dispatchers.IO) {
         try {
             val cleanTitle = cleanTitle(title)
             val cleanArtist = cleanArtist(artist)
 
+            // Whether JioSaavn answered at all, even with nothing: then the song is missing, not the service.
+            var answered = false
+            suspend fun songsFor(query: String, limit: Int): List<JioSaavnSong> {
+                val result = searchSongs(query, limit)
+                if (result.isSuccess || result.exceptionOrNull() is NoMatchException) answered = true
+                return result.getOrElse { emptyList() }
+            }
+
             // 1. Try combined query: cleanTitle + cleanArtist
             val combinedQuery = "$cleanTitle $cleanArtist".trim()
-            val songs = searchSongs(combinedQuery, limit = 5).getOrElse { emptyList() }
+            val songs = songsFor(combinedQuery, limit = 5)
 
             if (songs.isNotEmpty()) {
-                val matchedSong = findBestMatch(songs, cleanTitle, cleanArtist)
+                val matchedSong = findBestMatch(songs, cleanTitle, cleanArtist, durationMs)
                 if (matchedSong != null) {
                     return@withContext resolveBestStream(listOf(matchedSong), preferredQuality)
                 }
@@ -165,9 +166,9 @@ open class JioSaavnFallbackClient(
             // 2. Automatic fallback: search with cleanTitle only, then filter results by artist
             if (cleanTitle.isNotBlank()) {
                 Log.d(TAG, "Combined query '$combinedQuery' returned no songs. Falling back to search by cleanTitle: '$cleanTitle'")
-                val fallbackSongs = searchSongs(cleanTitle, limit = 10).getOrElse { emptyList() }
+                val fallbackSongs = songsFor(cleanTitle, limit = 10)
                 if (fallbackSongs.isNotEmpty()) {
-                    val matchedSong = findArtistMatch(fallbackSongs, cleanTitle, cleanArtist)
+                    val matchedSong = findBestMatch(fallbackSongs, cleanTitle, cleanArtist, durationMs)
                     if (matchedSong != null) {
                         Log.i(TAG, "✓ Matched song from cleanTitle fallback for artist '$cleanArtist': '${matchedSong.title}' by '${matchedSong.artist}'")
                         return@withContext resolveBestStream(listOf(matchedSong), preferredQuality)
@@ -175,22 +176,25 @@ open class JioSaavnFallbackClient(
                 }
             }
 
-            Result.failure(IOException("No JioSaavn stream candidate found for '$title - $artist'"))
+            val message = "No JioSaavn stream candidate found for '$title - $artist'"
+            Result.failure(if (answered) NoMatchException(message) else IOException(message))
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
         }
     }
 
     /**
      * Searches JioSaavn for songs matching a query.
-     * Iterates over healthy REST mirrors with active blackout detection (<=3.5s timeout).
-     * If all REST mirrors fail, transparently falls back to official DES API.
+     * Iterates over the REST mirrors that are not paused, with active blackout detection (<=3.5s timeout).
+     * If none has the song, transparently falls back to official DES API, and with every mirror on
+     * pause to the one paused longest: the official API often answers with nothing where they do not.
      */
     suspend fun searchSongs(query: String, limit: Int = 10): Result<List<JioSaavnSong>> = withContext(Dispatchers.IO) {
-        val prioritized = getPrioritizedMirrors()
+        val prioritized = getPrioritizedMirrors().filter { isMirrorHealthy(it) }
+        var answered = false
 
-        // 1. Try healthy REST mirrors in priority order
-        for (mirror in prioritized) {
+        suspend fun songsFrom(mirror: String): List<JioSaavnSong>? {
             val start = System.currentTimeMillis()
             val restResult = searchRestMirror(mirror, query, limit)
             val latency = System.currentTimeMillis() - start
@@ -198,17 +202,23 @@ open class JioSaavnFallbackClient(
             if (restResult.isSuccess) {
                 val songs = restResult.getOrDefault(emptyList())
                 if (songs.isNotEmpty()) {
-                    degradedMirrors.remove(normalizeUrl(mirror))
+                    pauses.end(normalizeUrl(mirror))
                     healthCallback?.invoke(mirror, true, latency, null)
-                    return@withContext Result.success(songs)
+                    return songs
                 }
+            } else if (restResult.exceptionOrNull() is NoMatchException) {
+                answered = true
             } else {
                 val err = restResult.exceptionOrNull()?.message
                 markMirrorDegraded(mirror, err)
                 healthCallback?.invoke(mirror, false, latency, err)
                 Log.w(TAG, "Mirror $mirror blackout or search failed: $err. Instantly rotating to next mirror...")
             }
+            return null
         }
+
+        // 1. Try healthy REST mirrors in priority order
+        for (mirror in prioritized) songsFrom(mirror)?.let { return@withContext Result.success(it) }
 
         // 2. Fallback to official JioSaavn API with DES decryption
         val officialStart = System.currentTimeMillis()
@@ -216,6 +226,7 @@ open class JioSaavnFallbackClient(
         val officialLatency = System.currentTimeMillis() - officialStart
 
         if (officialResult.isSuccess) {
+            answered = true
             val songs = officialResult.getOrDefault(emptyList())
             if (songs.isNotEmpty()) {
                 healthCallback?.invoke(OFFICIAL_BASE_URL, true, officialLatency, null)
@@ -227,7 +238,14 @@ open class JioSaavnFallbackClient(
             Log.e(TAG, "Official JioSaavn fallback failed: $err")
         }
 
-        Result.failure(IOException("All JioSaavn mirrors and official fallback failed for query '$query'"))
+        // 3. Every mirror on pause: the one paused longest
+        if (prioritized.isEmpty()) {
+            pauses.longestPausedFirst(getPrioritizedMirrors().map { normalizeUrl(it) }).firstOrNull()
+                ?.let { songsFrom(it) }?.let { return@withContext Result.success(it) }
+        }
+
+        val message = "All JioSaavn mirrors and official fallback failed for query '$query'"
+        Result.failure(if (answered) NoMatchException(message) else IOException(message))
     }
 
     /**
@@ -248,13 +266,14 @@ open class JioSaavnFallbackClient(
                         if (songs.isNotEmpty()) {
                             Result.success(songs)
                         } else {
-                            Result.failure(IOException("Empty results returned from $mirrorUrl"))
+                            Result.failure(NoMatchException("Empty results returned from $mirrorUrl"))
                         }
                     },
                     onFailure = { Result.failure(it) }
                 )
             } ?: Result.failure(IOException("Blackout timeout: mirror $mirrorUrl exceeded ${BLACKOUT_TIMEOUT_MS}ms"))
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -276,7 +295,7 @@ open class JioSaavnFallbackClient(
      * Parses the JSON payload from jiosaavn-api implementations.
      */
     private fun parseRestSongs(rawJson: String): List<JioSaavnSong> {
-        val cleanJson = rawJson.trim().dropWhile { it != '{' }.takeLastWhile { it != '}' }
+        val cleanJson = rawJson.trim().dropWhile { it != '{' }.dropLastWhile { it != '}' }
         if (cleanJson.isBlank()) return emptyList()
 
         return try {
@@ -383,6 +402,7 @@ open class JioSaavnFallbackClient(
 
             songs
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Log.w(TAG, "Error parsing REST Saavn JSON: ${e.message}")
             emptyList()
         }
@@ -395,12 +415,12 @@ open class JioSaavnFallbackClient(
         try {
             kotlinx.coroutines.withTimeoutOrNull(BLACKOUT_TIMEOUT_MS) {
                 val encodedQuery = URLEncoder.encode(query, "UTF-8")
-                val url = "$OFFICIAL_BASE_URL?__call=search.getResults&_format=json&_marker=0&cc=in&includeMetaTags=1&p=1&n=$limit&q=$encodedQuery"
+                val url = "$officialBaseUrl?__call=search.getResults&_format=json&_marker=0&cc=in&includeMetaTags=1&p=1&n=$limit&q=$encodedQuery"
 
                 val responseResult = HttpClientProvider.getJson(url)
                 responseResult.fold(
                     onSuccess = { rawJson ->
-                        val cleanJson = rawJson.trim().dropWhile { it != '{' }.takeLastWhile { it != '}' }
+                        val cleanJson = rawJson.trim().dropWhile { it != '{' }.dropLastWhile { it != '}' }
                         val responseDto: JioSaavnSearchResponseDto? = gson.fromJson(cleanJson, JioSaavnSearchResponseDto::class.java)
 
                         val songs = responseDto?.results.orEmpty().mapNotNull { dto ->
@@ -444,6 +464,7 @@ open class JioSaavnFallbackClient(
                 )
             } ?: Result.failure(IOException("Blackout timeout: official JioSaavn API exceeded ${BLACKOUT_TIMEOUT_MS}ms"))
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -522,7 +543,7 @@ open class JioSaavnFallbackClient(
         }
 
         if (selectedUrl.isNullOrBlank()) {
-            return Result.failure(IOException("Unable to extract valid stream URL for ${candidate.title}"))
+            return Result.failure(NoMatchException("Unable to extract valid stream URL for ${candidate.title}"))
         }
 
         Log.i(TAG, "Resolved JioSaavn full audio stream: '${candidate.title}' -> $selectedUrl ($selectedBitrate kbps)")
@@ -572,7 +593,8 @@ open class JioSaavnFallbackClient(
             val decodedBytes = decodeBase64Safe(encryptedUrl)
             val decryptedBytes = cipher.doFinal(decodedBytes)
             String(decryptedBytes, Charsets.UTF_8)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             null
         }
     }
@@ -637,44 +659,19 @@ open class JioSaavnFallbackClient(
         return null
     }
 
-    private fun findBestMatch(candidates: List<JioSaavnSong>, title: String, artist: String): JioSaavnSong? {
-        val cleanTitleLower = title.lowercase().trim()
-        val cleanArtistLower = artist.lowercase().trim()
-
+    /**
+     * The very song or nothing: the same title once its extras are off (not one merely containing
+     * it), a compatible artist, and the same length within 8 s when both are known. It used to take
+     * any song of the artist when the title was missing, which played the wrong song.
+     */
+    private fun findBestMatch(candidates: List<JioSaavnSong>, title: String, artist: String, durationMs: Long?): JioSaavnSong? {
+        val wantArtist = normalizeMatchText(artist)
         return candidates.firstOrNull { song ->
-            val songTitleLower = song.title.lowercase()
-            val songArtistLower = song.artist.lowercase()
-            val titleMatches = songTitleLower.contains(cleanTitleLower) || cleanTitleLower.contains(songTitleLower)
-            val artistMatches = if (cleanArtistLower.isNotBlank()) {
-                songArtistLower.contains(cleanArtistLower) || cleanArtistLower.contains(songArtistLower)
-            } else true
-            titleMatches && artistMatches
+            val artistOk = wantArtist.isBlank() || matchArtist(wantArtist, normalizeMatchText(song.artist)).compatible
+            val lengthOk = durationMs == null || durationMs <= 0 || song.durationSeconds <= 0 ||
+                kotlin.math.abs(song.durationSeconds * 1000 - durationMs) <= 8_000
+            sameSongTitle(title, song.title, listOf(artist, song.artist)) && artistOk && lengthOk
         }
-    }
-
-    private fun findArtistMatch(candidates: List<JioSaavnSong>, cleanTitle: String, cleanArtist: String): JioSaavnSong? {
-        val cleanArtistLower = cleanArtist.lowercase().trim()
-        val cleanTitleLower = cleanTitle.lowercase().trim()
-
-        // 1. Both title and artist match
-        val bothMatch = candidates.firstOrNull { song ->
-            val songTitleLower = song.title.lowercase()
-            val songArtistLower = song.artist.lowercase()
-            (songTitleLower.contains(cleanTitleLower) || cleanTitleLower.contains(songTitleLower)) &&
-                    (songArtistLower.contains(cleanArtistLower) || cleanArtistLower.contains(songArtistLower))
-        }
-        if (bothMatch != null) return bothMatch
-
-        // 2. Artist match alone (since songs were already fetched using cleanTitle)
-        if (cleanArtistLower.isNotBlank()) {
-            val artistMatch = candidates.firstOrNull { song ->
-                val songArtistLower = song.artist.lowercase()
-                songArtistLower.contains(cleanArtistLower) || cleanArtistLower.contains(songArtistLower)
-            }
-            if (artistMatch != null) return artistMatch
-        }
-
-        return null
     }
 
     private fun cleanTitle(title: String): String {

@@ -1,5 +1,10 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.dialogEnter
+
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import org.sonora.android.ui.theme.LocalMotionPreferences
+import androidx.compose.material.icons.filled.Dashboard
 import org.sonora.android.playback.CrossfadeMath
 import org.sonora.android.playback.automix.MixStyle
 import androidx.compose.runtime.mutableFloatStateOf
@@ -58,6 +63,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import coil.compose.AsyncImage
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bedtime
@@ -178,10 +184,12 @@ private enum class SettingsPage(@StringRes val titleRes: Int) {
     ROOT(R.string.settings_header_title),
     ACCOUNT(R.string.yt_account_section_title),
     PLAYBACK(R.string.settings_page_playback),
+    ALARM(R.string.alarm_title),
     AUDIO(R.string.settings_page_audio),
     DOWNLOADS(R.string.settings_page_downloads),
     LYRICS(R.string.settings_page_lyrics),
     APPEARANCE(R.string.settings_tab_appearance),
+    INTERFACE(R.string.ui_settings_page),
     LANGUAGE(R.string.settings_page_language),
     WATCH(R.string.settings_page_watch),
     DATA(R.string.settings_page_data),
@@ -246,6 +254,8 @@ private fun SettingsRootList(reduceMotion: Boolean, onOpen: (SettingsPage) -> Un
         SettingsGroup(modifier = Modifier.settingsStagger(1, reduceMotion)) {
             row(SettingsPage.PLAYBACK, Icons.Default.PlayArrow, SettingsTile.Red)
             SettingsRowDivider(hasLeading = true)
+            row(SettingsPage.ALARM, Icons.Default.Alarm, SettingsTile.Indigo)
+            SettingsRowDivider(hasLeading = true)
             row(SettingsPage.AUDIO, Icons.Default.GraphicEq, SettingsTile.Orange)
             SettingsRowDivider(hasLeading = true)
             row(SettingsPage.DOWNLOADS, Icons.Default.Download, SettingsTile.Green)
@@ -254,6 +264,8 @@ private fun SettingsRootList(reduceMotion: Boolean, onOpen: (SettingsPage) -> Un
         }
         SettingsGroup(modifier = Modifier.settingsStagger(2, reduceMotion)) {
             row(SettingsPage.APPEARANCE, Icons.Default.Palette, SettingsTile.Blue)
+            SettingsRowDivider(hasLeading = true)
+            row(SettingsPage.INTERFACE, Icons.Default.Dashboard, SettingsTile.Teal)
             SettingsRowDivider(hasLeading = true)
             row(SettingsPage.LANGUAGE, Icons.Default.Language, SettingsTile.Indigo)
             SettingsRowDivider(hasLeading = true)
@@ -383,16 +395,10 @@ fun SettingsScreen(
         androidx.compose.animation.AnimatedContent(
             targetState = page,
             transitionSpec = {
-                val forward = targetState != SettingsPage.ROOT
-                if (reduceMotion) {
-                    androidx.compose.animation.fadeIn(tween(150)) togetherWith androidx.compose.animation.fadeOut(tween(150))
-                } else {
-                    val dir = if (forward) 1 else -1
-                    (androidx.compose.animation.slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { w -> dir * w / 3 } +
-                        androidx.compose.animation.fadeIn(tween(220, delayMillis = 60))) togetherWith
-                        (androidx.compose.animation.slideOutHorizontally(tween(320, easing = FastOutSlowInEasing)) { w -> -dir * w / 4 } +
-                            androidx.compose.animation.fadeOut(tween(160)))
-                }
+                org.sonora.android.ui.theme.pushTransition(
+                    back = targetState == SettingsPage.ROOT,
+                    reduceMotion = reduceMotion
+                )
             },
             label = "settingsPage"
         ) { shown ->
@@ -431,6 +437,8 @@ fun SettingsScreen(
                 when (shown) {
                     SettingsPage.ROOT -> item { SettingsRootList(reduceMotion = reduceMotion, onOpen = { page = it }) }
                     SettingsPage.ACCOUNT -> {
+                        item { org.sonora.android.ui.settings.LFlyAccountSection() }
+                        item { org.sonora.android.ui.settings.LFlyPrivacySection() }
                         item { org.sonora.android.ui.settings.YouTubeAccountSection() }
                         item { org.sonora.android.ui.settings.SpotifyAccountSection() }
                         item { org.sonora.android.ui.settings.SettingsGroups { org.sonora.android.ui.settings.DiscordSection() } }
@@ -461,6 +469,7 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    SettingsPage.ALARM -> item { org.sonora.android.ui.settings.AlarmSection() }
                     SettingsPage.AUDIO -> {
                         item {
                             StreamingSourceSection(
@@ -535,6 +544,7 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    SettingsPage.INTERFACE -> item { InterfaceChoicesSection() }
                     SettingsPage.LANGUAGE -> {
                         item {
                             SettingsGroup {
@@ -655,6 +665,7 @@ private fun CountryPickerDialog(
 ) {
     val accent = SonoraTheme.colors.primaryAccent
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
         containerColor = SonoraOpaqueSurfaceCard,
         title = {
@@ -673,7 +684,7 @@ private fun CountryPickerDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { onSelect(country.code) }
                             .padding(horizontal = 8.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -730,6 +741,7 @@ private fun AppLanguageDialog(
         AppLanguage.ROMANIAN to stringResource(R.string.language_romanian)
     )
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
         containerColor = SonoraOpaqueSurfaceCard,
         title = {
@@ -745,7 +757,7 @@ private fun AppLanguageDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { onSelect(tag) }
                             .padding(horizontal = 8.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -861,7 +873,7 @@ private fun ThemeSelectionSection(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(
                                 if (isSelected) accentColor.copy(alpha = 0.14f)
                                 else SonoraSurfaceHighlight
@@ -869,7 +881,7 @@ private fun ThemeSelectionSection(
                             .border(
                                 width = if (isSelected) 1.5.dp else 1.dp,
                                 color = if (isSelected) accentColor else if (style == ThemeStyle.APPLE_LIQUID_GLASS) LiquidGlassCardBorder else Color.Transparent,
-                                shape = RoundedCornerShape(14.dp)
+                                shape = RoundedCornerShape(16.dp)
                             )
                             .clickable { onThemeSelected(style) }
                             .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -884,12 +896,12 @@ private fun ThemeSelectionSection(
                             Box(
                                 modifier = Modifier
                                     .size(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(cardBgColor)
                                     .border(
                                         width = 1.dp,
                                         color = if (style == ThemeStyle.APPLE_LIQUID_GLASS) LiquidGlassCardBorder else Color(0x33FFFFFF),
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = RoundedCornerShape(12.dp)
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1148,6 +1160,7 @@ private fun PlaybackSection(
     onAutomixStyleChange: (MixStyle) -> Unit,
     djVoice: DjVoiceSettings
 ) {
+    val motionTx = rememberMotionTransitions()
     SettingsGroup(
         header = stringResource(R.string.settings_playback_section_title),
         footer = stringResource(R.string.settings_playback_section_subtitle)
@@ -1169,8 +1182,12 @@ private fun PlaybackSection(
             icon = Icons.Default.GraphicEq,
             tile = SettingsTile.Orange
         )
-        if (crossfadeSeconds > 0) {
-            CrossfadeDurationRow(seconds = crossfadeSeconds, onSecondsChange = onCrossfadeSecondsChange)
+        // Dependent rows open and close smoothly; the grouped card's height follows.
+        // While closing, the row keeps showing the last duration rather than 0.
+        val lastCrossfade = remember { intArrayOf(DEFAULT_CROSSFADE_SECONDS) }
+        if (crossfadeSeconds > 0) lastCrossfade[0] = crossfadeSeconds
+        AnimatedVisibility(visible = crossfadeSeconds > 0, enter = motionTx.expand(), exit = motionTx.collapse()) {
+            CrossfadeDurationRow(seconds = lastCrossfade[0], onSecondsChange = onCrossfadeSecondsChange)
         }
         SettingsRowDivider(hasLeading = true)
         SettingsToggleRow(
@@ -1181,9 +1198,11 @@ private fun PlaybackSection(
             icon = Icons.Default.AutoAwesome,
             tile = SettingsTile.Purple
         )
-        if (automixEnabled) {
-            SettingsRowDivider(hasLeading = true)
-            AutomixStyleRow(style = automixStyle, onStyleChange = onAutomixStyleChange)
+        AnimatedVisibility(visible = automixEnabled, enter = motionTx.expand(), exit = motionTx.collapse()) {
+            Column {
+                SettingsRowDivider(hasLeading = true)
+                AutomixStyleRow(style = automixStyle, onStyleChange = onAutomixStyleChange)
+            }
         }
         SettingsRowDivider(hasLeading = true)
         DjVoiceRow(djVoice)
@@ -1262,6 +1281,7 @@ private fun DjVoiceDialog(
     onSelect: (String?) -> Unit
 ) {
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
         containerColor = SonoraOpaqueSurfaceCard,
         title = {
@@ -1459,6 +1479,7 @@ private fun AutomixStyleDialog(
     onSelect: (MixStyle) -> Unit
 ) {
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
         containerColor = SonoraOpaqueSurfaceCard,
         title = {
@@ -1689,7 +1710,11 @@ private fun CacheSection(
                 onClick = onClearCache
             )
         }
-        AnimatedVisibility(visible = cacheCleared) {
+        AnimatedVisibility(
+            visible = cacheCleared,
+            enter = androidx.compose.animation.fadeIn(tween(240)) + androidx.compose.animation.expandVertically(tween(240)),
+            exit = androidx.compose.animation.fadeOut(tween(160)) + androidx.compose.animation.shrinkVertically(tween(240))
+        ) {
             SettingsFootnote(
                 text = stringResource(R.string.settings_cache_cleared_message),
                 color = SonoraTheme.colors.primaryAccent,
@@ -1710,17 +1735,6 @@ private fun ApiHealthSection(
     val onlineCount = healthList.count { it.status == HealthStatus.ONLINE }
     val degradedCount = healthList.count { it.status == HealthStatus.DEGRADED }
     val offlineCount = healthList.count { it.status == HealthStatus.OFFLINE }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "rotation")
-    val rotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "spin"
-    )
 
     SettingsGroups {
         SettingsGroup(
@@ -1747,11 +1761,25 @@ private fun ApiHealthSection(
                 onClick = onRefresh,
                 trailing = if (isRefreshing) {
                     {
+                        // Spins only while checking, in the draw phase, and stays still under Reduce Motion.
+                        val spin = if (LocalMotionPreferences.current.allowContinuousMotion) {
+                            rememberInfiniteTransition(label = "rotation").animateFloat(
+                                initialValue = 0f,
+                                targetValue = 360f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(1000, easing = LinearEasing),
+                                    repeatMode = RepeatMode.Restart
+                                ),
+                                label = "spin"
+                            )
+                        } else null
                         Icon(
                             imageVector = Icons.Default.Speed,
                             contentDescription = null,
                             tint = SonoraTextSecondary,
-                            modifier = Modifier.size(20.dp).rotate(rotation)
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer { rotationZ = spin?.value ?: 0f }
                         )
                     }
                 } else {
@@ -1857,7 +1885,7 @@ private fun AboutSonoraSection() {
         Box(
             modifier = Modifier
                 .size(64.dp)
-                .background(SonoraTheme.colors.primaryAccent, RoundedCornerShape(15.dp)),
+                .background(SonoraTheme.colors.primaryAccent, RoundedCornerShape(16.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -1875,9 +1903,10 @@ private fun AboutSonoraSection() {
             style = MaterialTheme.typography.titleLarge.copy(color = SonoraTextPrimary)
         )
 
-        Text(
-            text = stringResource(R.string.settings_about_version),
-            style = MaterialTheme.typography.bodyMedium.copy(color = SonoraTextSecondary)
+        Spacer(modifier = Modifier.height(6.dp))
+        // The real installed version, and the in-app update check.
+        org.sonora.android.ui.components.UpdateSettingsRow(
+            modifier = Modifier.padding(horizontal = 24.dp)
         )
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -2020,6 +2049,57 @@ private fun AppearanceSection(
                 icon = Icons.Default.Bedtime,
                 tile = SettingsTile.Purple
             )
+        }
+    }
+}
+
+
+/** Settings › Appearance: the alternative layouts for pages, the player and the tab switch. */
+@Composable
+private fun InterfaceChoicesSection() {
+    val choices = org.sonora.android.ui.theme.LocalInterfaceChoices.current
+    SettingsGroups {
+        SettingsGroup(
+            header = stringResource(R.string.ui_section_pages),
+            footer = stringResource(R.string.ui_section_pages_footer)
+        ) {
+            org.sonora.android.ui.theme.PageStyle.entries.forEachIndexed { index, style ->
+                if (index > 0) SettingsRowDivider(hasLeading = false)
+                SettingsChoiceRow(
+                    title = stringResource(style.titleRes),
+                    subtitle = stringResource(style.subtitleRes),
+                    selected = choices.pageStyle == style,
+                    onClick = { choices.updatePageStyle(style) }
+                )
+            }
+        }
+        SettingsGroup(
+            header = stringResource(R.string.ui_section_player),
+            footer = stringResource(R.string.ui_section_player_footer)
+        ) {
+            org.sonora.android.ui.theme.PlayerStyle.entries.forEachIndexed { index, style ->
+                if (index > 0) SettingsRowDivider(hasLeading = false)
+                SettingsChoiceRow(
+                    title = stringResource(style.titleRes),
+                    subtitle = stringResource(style.subtitleRes),
+                    selected = choices.playerStyle == style,
+                    onClick = { choices.updatePlayerStyle(style) }
+                )
+            }
+        }
+        SettingsGroup(
+            header = stringResource(R.string.ui_section_tabs),
+            footer = stringResource(R.string.ui_section_tabs_footer)
+        ) {
+            org.sonora.android.ui.theme.TabMotion.entries.forEachIndexed { index, motion ->
+                if (index > 0) SettingsRowDivider(hasLeading = false)
+                SettingsChoiceRow(
+                    title = stringResource(motion.titleRes),
+                    subtitle = stringResource(motion.subtitleRes),
+                    selected = choices.tabMotion == motion,
+                    onClick = { choices.updateTabMotion(motion) }
+                )
+            }
         }
     }
 }

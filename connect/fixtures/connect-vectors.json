@@ -4,44 +4,191 @@
     "accountSecret": "12345678901234567890",
     "accountKeyHex": "716a9f96ee250945c30789ed1b74202997c8908d0140d6a9aab9aa71ef0e7e3c",
     "ownerTag": "3b2047eb1526",
-    "nonce": "00112233445566778899aabbccddeeff",
-    "proof": "90f758e6afa897ee2c8de65579ab26980de4ccfab6170453f287f33a47272ca4",
-    "pairingHostId": "host-1",
-    "pairingClientId": "client-2",
-    "pairingCode": "5450"
+    "hostId": "host-1",
+    "clientId": "client-2",
+    "hostSecretByte": "11",
+    "clientSecretByte": "22",
+    "frame": "{\"type\":\"command\",\"action\":\"next\",\"value\":0}",
+    "hostEpk": "7b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13",
+    "clientEpk": "0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20",
+    "base": "923d29a26641dfda7840e24b93cd3610859e69ae1c69b7d882ce17610422d2fb",
+    "hostAcct": "57a105fa2491447df2c82a4019b9ff49d83e9f3aacc1552764f29ce15cfb9d71",
+    "clientAcct": "28e27d7963e9e3ad292c3ac964cdf13155da47289f82cc4e95e344b672d227fb",
+    "pairSecret": "dd0590fad22e77ffd97150e762d09579a245b36d06ac7c0377c6c22b5895ea34",
+    "pairingCode": "0203",
+    "clientFirstSealed": "{\"type\":\"sealed\",\"c\":\"Gz64XXbe1YuTmhoNKLjXWq8PGLJu5E9hf0ZukN08AJUakQYcqR2xilX0U3/ZoI8nUL/tWu9ZUTXRqWmj\"}",
+    "hostFirstSealed": "{\"type\":\"sealed\",\"c\":\"j+OMqB4O2g1Zf9kLbIT0WHe5hmCyf7UtIBkoNBeIxK/jCVJdxYB3uzZ/IEZhmQfYtE9Zv1C7UyGXesr4\"}"
   },
   "messages": [
-    {"type": "hello", "device": {"id": "phone-1", "name": "Galaxy S23 Ultra", "kind": "phone", "owner": "3b2047eb1526"}, "protocol": 1},
-    {"type": "challenge", "device": {"id": "desktop-1", "name": "CachyOS", "kind": "desktop"}, "nonce": "00112233445566778899aabbccddeeff"},
-    {"type": "proof", "hmac": "90f758e6afa897ee2c8de65579ab26980de4ccfab6170453f287f33a47272ca4"},
-    {"type": "proof"},
-    {"type": "pair_pending", "code": "5450"},
-    {"type": "welcome", "accepted": true},
-    {"type": "welcome", "accepted": false},
     {
-      "type": "state", "deviceId": "phone-1", "active": true, "playing": true, "positionMs": 61234, "at": 1762430000000,
-      "durationMs": 215000, "index": 1,
+      "type": "hello",
+      "device": {
+        "id": "phone-1",
+        "name": "Galaxy S23 Ultra",
+        "kind": "phone"
+      },
+      "protocol": 2,
+      "epk": "0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20"
+    },
+    {
+      "type": "challenge",
+      "device": {
+        "id": "desktop-1",
+        "name": "CachyOS",
+        "kind": "desktop"
+      },
+      "nonce": "00112233445566778899aabbccddeeff",
+      "epk": "7b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13",
+      "acct": "57a105fa2491447df2c82a4019b9ff49d83e9f3aacc1552764f29ce15cfb9d71",
+      "pair": "57a105fa2491447df2c82a4019b9ff49d83e9f3aacc1552764f29ce15cfb9d71"
+    },
+    {
+      "type": "proof",
+      "hmac": "28e27d7963e9e3ad292c3ac964cdf13155da47289f82cc4e95e344b672d227fb",
+      "pair": "28e27d7963e9e3ad292c3ac964cdf13155da47289f82cc4e95e344b672d227fb"
+    },
+    {
+      "type": "sealed",
+      "c": "Gz64XXbe1YuTmhoNKLjXWq8PGLJu5E9hf0ZukN08AJUakQYcqR2xilX0U3/ZoI8nUL/tWu9ZUTXRqWmj"
+    },
+    {
+      "type": "hello",
+      "device": {
+        "id": "phone-1",
+        "name": "Galaxy S23 Ultra",
+        "kind": "phone",
+        "owner": "3b2047eb1526"
+      },
+      "protocol": 1
+    },
+    {
+      "type": "challenge",
+      "device": {
+        "id": "desktop-1",
+        "name": "CachyOS",
+        "kind": "desktop"
+      },
+      "nonce": "00112233445566778899aabbccddeeff"
+    },
+    {
+      "type": "proof",
+      "hmac": "90f758e6afa897ee2c8de65579ab26980de4ccfab6170453f287f33a47272ca4"
+    },
+    {
+      "type": "proof"
+    },
+    {
+      "type": "pair_pending",
+      "code": "5450"
+    },
+    {
+      "type": "welcome",
+      "accepted": true
+    },
+    {
+      "type": "welcome",
+      "accepted": false
+    },
+    {
+      "type": "state",
+      "deviceId": "phone-1",
+      "active": true,
+      "playing": true,
+      "positionMs": 61234,
+      "at": 1762430000000,
+      "durationMs": 215000,
+      "index": 1,
       "queue": [
-        {"id": "yt_dQw4w9WgXcQ", "title": "Song", "artist": "Artist", "album": "Album", "durationMs": 215000,
-         "coverUrl": "https://lh3.googleusercontent.com/cover=w544-h544", "provider": "YouTube Music",
-         "artistId": "UCuAXFkgsw1L7xaCfnd5JJOw", "albumId": "MPREb_abc", "isVideo": false},
-        {"id": "yt_x", "title": "T", "artist": "A", "durationMs": 0, "provider": "Unknown", "isVideo": true}
+        {
+          "id": "yt_dQw4w9WgXcQ",
+          "title": "Song",
+          "artist": "Artist",
+          "album": "Album",
+          "durationMs": 215000,
+          "coverUrl": "https://lh3.googleusercontent.com/cover=w544-h544",
+          "provider": "YouTube Music",
+          "artistId": "UCuAXFkgsw1L7xaCfnd5JJOw",
+          "albumId": "MPREb_abc",
+          "isVideo": false
+        },
+        {
+          "id": "yt_x",
+          "title": "T",
+          "artist": "A",
+          "durationMs": 0,
+          "provider": "Unknown",
+          "isVideo": true
+        }
       ],
-      "shuffle": false, "repeat": "all", "volume": 40
+      "shuffle": false,
+      "repeat": "all",
+      "volume": 40
     },
     {
-      "type": "state", "deviceId": "phone-1", "active": false, "playing": false, "positionMs": 0, "at": 1762430000000,
-      "durationMs": 0, "index": -1, "queue": [], "shuffle": true, "repeat": "off", "volume": -1, "handedTo": "desktop-1"
+      "type": "state",
+      "deviceId": "phone-1",
+      "active": false,
+      "playing": false,
+      "positionMs": 0,
+      "at": 1762430000000,
+      "durationMs": 0,
+      "index": -1,
+      "queue": [],
+      "shuffle": true,
+      "repeat": "off",
+      "volume": -1,
+      "handedTo": "desktop-1"
     },
-    {"type": "command", "action": "seek", "value": 30000},
-    {"type": "command", "action": "toggle", "value": 0},
-    {"type": "queue_edit", "op": "move", "tracks": [], "index": 2, "to": 5},
-    {"type": "queue_edit", "op": "add", "tracks": [{"id": "yt_x", "title": "T", "artist": "A", "durationMs": 0, "provider": "Unknown", "isVideo": false}], "index": -1, "to": -1},
+    {
+      "type": "command",
+      "action": "seek",
+      "value": 30000
+    },
+    {
+      "type": "command",
+      "action": "toggle",
+      "value": 0
+    },
+    {
+      "type": "queue_edit",
+      "op": "move",
+      "tracks": [],
+      "index": 2,
+      "to": 5
+    },
+    {
+      "type": "queue_edit",
+      "op": "add",
+      "tracks": [
+        {
+          "id": "yt_x",
+          "title": "T",
+          "artist": "A",
+          "durationMs": 0,
+          "provider": "Unknown",
+          "isVideo": false
+        }
+      ],
+      "index": -1,
+      "to": -1
+    },
     {
       "type": "transfer",
-      "queue": [{"id": "yt_x", "title": "T", "artist": "A", "durationMs": 1000, "provider": "YouTube Music", "isVideo": false,
-                 "streamUrl": "https://rr1---sn-x.googlevideo.com/videoplayback?id=1"}],
-      "index": 0, "positionMs": 1000, "playing": true, "fromDeviceId": "phone-1"
+      "queue": [
+        {
+          "id": "yt_x",
+          "title": "T",
+          "artist": "A",
+          "durationMs": 1000,
+          "provider": "YouTube Music",
+          "isVideo": false,
+          "streamUrl": "https://rr1---sn-x.googlevideo.com/videoplayback?id=1"
+        }
+      ],
+      "index": 0,
+      "positionMs": 1000,
+      "playing": true,
+      "fromDeviceId": "phone-1"
     }
   ]
 }

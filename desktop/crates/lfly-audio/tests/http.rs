@@ -161,3 +161,84 @@ fn a_key_cached_from_another_file_is_not_mixed_up() {
     assert_tone_440(&d, "m4a after webm");
     assert_eq!(cache.total_len("song"), Some(m4a_data.len() as u64));
 }
+
+#[test]
+fn far_reads_into_a_missing_chunk_are_byte_exact() {
+    // Chunks larger than the side-request gap, so a seek deep into one opens its own Range.
+    let unit = std::fs::read(fixture("noise.flac")).unwrap();
+    let data: Vec<u8> = unit.iter().cycle().take(1_200_000).copied().collect();
+    let server = TestServer::serve(data.clone());
+    let cache = Arc::new(DiskCache::with_chunk_size(temp_dir("http-side"), 64 << 20, 512 * 1024).unwrap());
+    let mut src = HttpSource::open(&server.url, "side", &[], cache.clone(), ReaderCtl::detached()).unwrap();
+    for &pos in &[1_000_000u64, 400_000, 520_000, 300_000] {
+        src.seek(SeekFrom::Start(pos)).unwrap();
+        let mut buf = vec![0u8; 300_000];
+        let mut n = 0;
+        while n < buf.len() {
+            let k = src.read(&mut buf[n..]).unwrap();
+            if k == 0 {
+                break;
+            }
+            n += k;
+        }
+        let want = &data[pos as usize..(pos as usize + buf.len()).min(data.len())];
+        assert_eq!(&buf[..n], want, "at {pos}");
+    }
+    // Reading everything still fills the cache with whole chunks.
+    src.seek(SeekFrom::Start(0)).unwrap();
+    let mut all = Vec::new();
+    src.read_to_end(&mut all).unwrap();
+    assert_eq!(all, data);
+    assert!(cache.is_complete("side"));
+}
+
+#[test]
+fn flac_without_seektable_seeks_sample_exact_over_http() {
+    let path = fixture("long_noseek.flac");
+    let data = std::fs::read(&path).unwrap();
+    let reference = decode_all(&Source::File { path: path.clone() }, &cache("flac-ref")).unwrap();
+    let left = reference.left();
+    let server = TestServer::serve(data);
+    let cache = cache("flac-noseek");
+    let mut dec = TrackDecoder::open(&Source::http(server.url.clone(), "noseek"), &cache, ReaderCtl::detached()).unwrap();
+    let rate = dec.sample_rate() as u64;
+    for &ms in &[17_000u64, 3_000, 22_500, 9_250] {
+        let before = server.requests.load(Ordering::SeqCst);
+        dec.seek(ms).unwrap();
+        let mut out = Vec::new();
+        while out.len() < 4_000 {
+            assert!(dec.decode_next(&mut out).unwrap(), "ended after a seek to {ms}");
+        }
+        // The decoder rounds the target to the nearest sample (22.5 s is 248062.5 here).
+        let at = ((ms * rate) as f64 / 1000.0).round() as usize;
+        for i in 0..1_000 {
+            assert!((out[2 * i] - left[at + i]).abs() < 1e-6, "seek to {ms} ms: sample {i} differs");
+        }
+        let requests = server.requests.load(Ordering::SeqCst) - before;
+        assert!(requests <= 16, "seek to {ms} ms took {requests} requests");
+    }
+}
+
+/// YouTube may serve a stream's start and refuse the rest: the start plays. Opening must not look
+/// for tags at the end of the file, which YouTube's MP4 and WebM never have there.
+#[test]
+fn a_stream_refused_past_its_start_opens_and_plays_it() {
+    for (name, mime) in [("long_cues_front.webm", "audio%2Fwebm"), ("sine_dash.m4a", "audio%2Fmp4")] {
+        let data = std::fs::read(fixture(name)).unwrap();
+        let server = TestServer::serve(data.clone());
+        server.forbid_from.store(data.len() / 2, Ordering::SeqCst);
+        let src = Source::http(format!("{}&mime={mime}", server.url), name);
+        let mut dec = TrackDecoder::open(&src, &cache(&format!("http-partial-{name}")), ReaderCtl::detached())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut out = Vec::new();
+        let end = loop {
+            match dec.decode_next(&mut out) {
+                Ok(true) => {}
+                other => break other,
+            }
+        };
+        assert!(matches!(&end, Err(DecodeError::Failed(m)) if m.contains("403")), "{name}: {end:?}");
+        let seconds = out.len() as f64 / 2.0 / dec.sample_rate() as f64;
+        assert!(seconds > 0.5, "{name}: only {seconds} s played");
+    }
+}

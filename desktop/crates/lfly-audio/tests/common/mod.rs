@@ -90,6 +90,8 @@ pub struct TestServer {
     pub cut_next: Arc<AtomicUsize>,
     /// Answer every request with 403.
     pub forbid: Arc<AtomicBool>,
+    /// Answer 403 to a request reaching this byte (YouTube's streams served only at the start).
+    pub forbid_from: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
 }
 
@@ -100,24 +102,25 @@ impl TestServer {
         let requests = Arc::new(AtomicUsize::new(0));
         let cut_next = Arc::new(AtomicUsize::new(0));
         let forbid = Arc::new(AtomicBool::new(false));
+        let forbid_from = Arc::new(AtomicUsize::new(usize::MAX));
         let stop = Arc::new(AtomicBool::new(false));
         let data = Arc::new(data);
-        let (r, c, f, s) = (requests.clone(), cut_next.clone(), forbid.clone(), stop.clone());
+        let (r, c, f, ff, s) = (requests.clone(), cut_next.clone(), forbid.clone(), forbid_from.clone(), stop.clone());
         listener.set_nonblocking(true).unwrap();
         std::thread::spawn(move || {
             while !s.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        let (data, r, c, f) = (data.clone(), r.clone(), c.clone(), f.clone());
+                        let (data, r, c, f, ff) = (data.clone(), r.clone(), c.clone(), f.clone(), ff.clone());
                         std::thread::spawn(move || {
-                            let _ = handle(stream, &data, &r, &c, &f);
+                            let _ = handle(stream, &data, &r, &c, &f, &ff);
                         });
                     }
                     Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
                 }
             }
         });
-        TestServer { url, requests, cut_next, forbid, stop }
+        TestServer { url, requests, cut_next, forbid, forbid_from, stop }
     }
 }
 
@@ -133,6 +136,7 @@ fn handle(
     requests: &AtomicUsize,
     cut: &AtomicUsize,
     forbid: &AtomicBool,
+    forbid_from: &AtomicUsize,
 ) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -174,6 +178,10 @@ fn handle(
             .unwrap_or((0, len - 1));
         if start >= len {
             out.write_all(format!("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{len}\r\nContent-Length: 0\r\n\r\n").as_bytes())?;
+            continue;
+        }
+        if end as usize >= forbid_from.load(Ordering::SeqCst) {
+            out.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")?;
             continue;
         }
         let body = &data[start as usize..=end as usize];

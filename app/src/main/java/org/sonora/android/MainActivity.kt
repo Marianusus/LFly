@@ -62,6 +62,17 @@ class MainActivity : ComponentActivity() {
         // Request notification permission for Android 13+ media notifications
         checkAndRequestNotificationPermission()
 
+        if (savedInstanceState == null) {
+            handleShare(intent)
+            handleOpenChat(intent)
+        }
+        // The LFly account (Firebase): chat with friends, Google Drive backup.
+        org.sonora.android.account.LFlyAccount.start()
+        org.sonora.android.chat.DemoChat.register(this)
+        // Cast from the start, not only once the Audio menu opens: the system output switcher
+        // (media notification, Now Bar) can then offer the Cast devices.
+        org.sonora.android.cast.CastDiscovery.ensureStarted(this)
+
         // Once per launch of the app: not when it comes back from the background or the screen is
         // reopened while the app still runs (from the music notification, say).
         val freshStart = savedInstanceState == null && !splashShown
@@ -70,7 +81,10 @@ class MainActivity : ComponentActivity() {
             val themeStyle by viewModel.themeStyle.collectAsState()
             val appearanceMode by viewModel.appearanceMode.collectAsState()
             val accentArgb by viewModel.accentColor.collectAsState()
-            val reduceMotion by viewModel.reduceMotion.collectAsState()
+            val reduceMotionSetting by viewModel.reduceMotion.collectAsState()
+            // The app's own "Riduci animazioni" or the system's "Remove animations".
+            val systemAnimationsOff = org.sonora.android.ui.theme.rememberSystemAnimationsOff()
+            val reduceMotion = reduceMotionSetting || systemAnimationsOff
             SonoraTheme(
                 themeStyle = themeStyle,
                 appearanceMode = appearanceMode,
@@ -81,7 +95,12 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = SonoraTheme.colors.background
                 ) {
-                    MainScreen(viewModel = viewModel)
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        org.sonora.android.ui.theme.LocalInterfaceChoices provides
+                            org.sonora.android.ui.theme.rememberInterfaceChoices()
+                    ) {
+                        MainScreen(viewModel = viewModel)
+                    }
                 }
                 // Another LFly asking to control this phone (LFly Connect).
                 org.sonora.android.ui.components.ConnectRequestDialog()
@@ -92,6 +111,44 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Friends see "Online" while LFly is on screen.
+        org.sonora.android.chat.ProfileStore.setForeground(true)
+        // A newer LFly on GitHub? Looked for every time the app is opened or brought back.
+        org.sonora.android.update.AppUpdates.checkOnLaunch(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        org.sonora.android.chat.ProfileStore.setForeground(false)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        handleShare(intent)
+        handleOpenChat(intent)
+    }
+
+    /** A chat notification was tapped: that conversation, in the Chat tab. */
+    private fun handleOpenChat(intent: android.content.Intent?) {
+        val friendId = intent?.getStringExtra(org.sonora.android.chat.ChatNotifier.EXTRA_OPEN_CHAT) ?: return
+        intent.removeExtra(org.sonora.android.chat.ChatNotifier.EXTRA_OPEN_CHAT)
+        viewModel.setPlayerExpanded(false)
+        viewModel.selectTab(org.sonora.android.ui.NavigationTab.CHAT)
+        // A note that tagged this listener opens the inbox, where the notes are.
+        if (friendId.isBlank()) org.sonora.android.ui.chat.ChatChrome.inbox()
+        else org.sonora.android.ui.chat.ChatChrome.open(friendId)
+    }
+
+    /** A TikTok link shared to LFly opens the audio import. */
+    private fun handleShare(intent: android.content.Intent?) {
+        if (intent?.action != android.content.Intent.ACTION_SEND) return
+        val text = intent.getStringExtra(android.content.Intent.EXTRA_TEXT) ?: return
+        val link = org.sonora.android.api.TikTokAudioImporter.extractTikTokUrl(text) ?: return
+        viewModel.offerTikTokImport(link)
     }
 
     /** While the music plays on another LFly, the volume keys turn that device up or down (Connect). */

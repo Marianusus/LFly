@@ -29,12 +29,25 @@ pub fn devices() -> Vec<OutputDevice> {
     let host = cpal::default_host();
     let default_id = host.default_output_device().and_then(|d| d.id().ok()).map(|id| id.to_string());
     let Ok(list) = host.output_devices() else { return Vec::new() };
+    let mut seen = std::collections::HashSet::new();
     list.filter_map(|d| {
         let id = d.id().ok()?.to_string();
+        if !listed(&id) {
+            return None;
+        }
         let name = d.description().map(|desc| desc.name().to_string()).unwrap_or_else(|_| id.clone());
-        Some(OutputDevice { is_default: Some(&id) == default_id.as_ref(), id, name })
+        let name = name.trim_end_matches(" *").to_string();
+        // The same card under two ids (sysdefault, hdmi): once.
+        seen.insert(name.clone()).then(|| OutputDevice { is_default: Some(&id) == default_id.as_ref(), id, name })
     })
     .collect()
+}
+
+/// ALSA lists every plugin and every way into each card (front, surround51, hw, plughw...):
+/// only the system's default and one entry per output a person would pick are shown.
+fn listed(id: &str) -> bool {
+    let Some(alsa) = id.strip_prefix("alsa:") else { return true };
+    alsa == "default" || alsa.starts_with("sysdefault:") || alsa.starts_with("hdmi:")
 }
 
 /// State shared between the engine, the player handle and the audio callback.
@@ -101,6 +114,24 @@ const RAMP_SECONDS: f32 = 0.010;
 /// Frames processed per pass inside the callback (the scratch buffer is this big).
 const BLOCK: usize = 1024;
 
+/// Puts the calling thread (an audio callback's) ahead of the rest: cpal leaves it at the normal
+/// priority on Windows, where a game or a song being split then makes the sound skip.
+pub(crate) fn raise_this_thread() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> *mut std::ffi::c_void;
+            fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+        }
+        const THREAD_PRIORITY_TIME_CRITICAL: i32 = 15;
+        // SAFETY: the pseudo handle of this very thread, no memory involved.
+        unsafe {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        }
+    }
+}
+
 /// Opens the device with `id`, or the default one when `id` is `None` or no longer exists.
 pub(crate) fn open(id: Option<&str>, shared: Arc<OutShared>) -> Result<Output, String> {
     let host = cpal::default_host();
@@ -110,28 +141,49 @@ pub(crate) fn open(id: Option<&str>, shared: Arc<OutShared>) -> Result<Output, S
             host.output_devices().ok()?.find(|d| d.id().map(|d| d.to_string() == id).unwrap_or(false))
         })
     });
-    if id.is_some() && wanted.is_none() {
-        log::warn!("output device {id:?} not found, using the default one");
-    }
     let device = match wanted {
         Some(d) => d,
-        None => host.default_output_device().ok_or_else(|| "no audio output device".to_string())?,
+        None => {
+            let default = host.default_output_device().ok_or_else(|| "no audio output device".to_string())?;
+            // Only once there is one: with none at all this is tried again every second.
+            if id.is_some() {
+                log::warn!("output device {id:?} not found, using the default one");
+            }
+            default
+        }
     };
     let device_id = device.id().ok().map(|d| d.to_string());
     let device_name = device.description().map(|d| d.name().to_string()).unwrap_or_default();
     let supported = device.default_output_config().map_err(|e| format!("output config: {e}"))?;
-    let config = supported.config();
+    let mut config = supported.config();
     let rate = config.sample_rate;
-    let capacity = (rate as f32 * RING_SECONDS) as usize * 2;
-    let (producer, consumer) = rtrb::RingBuffer::<f32>::new(capacity);
-    let stream = match supported.sample_format() {
-        cpal::SampleFormat::F32 => build::<f32>(&device, &config, consumer, shared.clone()),
-        cpal::SampleFormat::I16 => build::<i16>(&device, &config, consumer, shared.clone()),
-        cpal::SampleFormat::I32 => build::<i32>(&device, &config, consumer, shared.clone()),
-        cpal::SampleFormat::U16 => build::<u16>(&device, &config, consumer, shared.clone()),
-        cpal::SampleFormat::F64 => build::<f64>(&device, &config, consumer, shared.clone()),
-        other => return Err(format!("unsupported sample format {other}")),
-    }?;
+    // WASAPI's default is its smallest buffer, and a busy CPU empties it: 50 ms instead (more
+    // would make the lyrics run ahead of the sound).
+    if cfg!(windows) {
+        config.buffer_size = cpal::BufferSize::Fixed(rate / 20);
+    }
+    let start = |config: &cpal::StreamConfig| {
+        let capacity = (rate as f32 * RING_SECONDS) as usize * 2;
+        let (producer, consumer) = rtrb::RingBuffer::<f32>::new(capacity);
+        let stream = match supported.sample_format() {
+            cpal::SampleFormat::F32 => build::<f32>(&device, config, consumer, shared.clone()),
+            cpal::SampleFormat::I16 => build::<i16>(&device, config, consumer, shared.clone()),
+            cpal::SampleFormat::I32 => build::<i32>(&device, config, consumer, shared.clone()),
+            cpal::SampleFormat::U16 => build::<u16>(&device, config, consumer, shared.clone()),
+            cpal::SampleFormat::F64 => build::<f64>(&device, config, consumer, shared.clone()),
+            other => Err(format!("unsupported sample format {other}")),
+        }?;
+        Ok::<_, String>((stream, producer))
+    };
+    let (stream, producer) = match start(&config) {
+        // A fixed buffer size the backend refuses: the device's own instead.
+        Err(e) if config.buffer_size != cpal::BufferSize::Default => {
+            log::info!("{e}; trying the device's own buffer size");
+            config.buffer_size = cpal::BufferSize::Default;
+            start(&config)?
+        }
+        r => r?,
+    };
     stream.play().map_err(|e| format!("output start: {e}"))?;
     shared.failed.store(false, Ordering::SeqCst);
     log::info!("audio output: {device_name} ({device_id:?}) {rate} Hz, {} ch", config.channels);
@@ -156,7 +208,11 @@ where
             move |err: cpal::Error| {
                 use cpal::ErrorKind::*;
                 match err.kind() {
-                    Xrun | DeviceChanged | RealtimeDenied => log::debug!("output: {err}"),
+                    Xrun | RealtimeDenied => log::debug!("output: {err}"),
+                    DeviceNotAvailable | DeviceChanged | StreamInvalidated => {
+                        log::info!("output device changed/unavailable ({err}), reopening");
+                        err_shared.failed.store(true, Ordering::SeqCst);
+                    }
                     _ => {
                         log::warn!("output stream error: {err}");
                         err_shared.failed.store(true, Ordering::SeqCst);
@@ -179,6 +235,8 @@ pub(crate) struct Render {
     step: f32,
     channels: usize,
     block: Vec<f32>,
+    /// The callback's thread was put ahead of the others (at its first run).
+    raised: bool,
 }
 
 impl Render {
@@ -196,10 +254,15 @@ impl Render {
             step: 1.0 / (RAMP_SECONDS * rate as f32).max(1.0),
             channels: channels.max(1),
             block: vec![0.0; BLOCK * 2],
+            raised: false,
         }
     }
 
     pub(crate) fn fill<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T]) {
+        if !self.raised {
+            self.raised = true;
+            raise_this_thread();
+        }
         let total = data.len() / self.channels;
         let mut done = 0;
         while done < total {
@@ -304,6 +367,17 @@ fn ramp(from: f32, to: f32, step: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alsa_lists_only_what_a_person_picks() {
+        assert!(listed("alsa:default"));
+        assert!(listed("alsa:sysdefault:CARD=Headset"));
+        assert!(listed("alsa:hdmi:CARD=HDMI,DEV=0"));
+        for id in ["alsa:null", "alsa:speex", "alsa:pulse", "alsa:front:CARD=Headset,DEV=0", "alsa:plughw:CARD=3,DEV=0", "alsa:usbstream:CARD=HDMI"] {
+            assert!(!listed(id), "{id}");
+        }
+        assert!(listed("wasapi:{0.0.0.00000000}.{abc}"));
+    }
 
     #[test]
     fn render_ramps_and_flushes_without_blocking() {

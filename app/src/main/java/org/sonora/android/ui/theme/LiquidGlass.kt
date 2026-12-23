@@ -1,5 +1,14 @@
 package org.sonora.android.ui.theme
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -225,8 +234,12 @@ fun GlassChip(
 }
 
 /**
- * Applies a subtle physical press-scale to any clickable surface.
- * Under Reduce Motion the scale is a no-op (1.0).
+ * The app's one press response: the surface sinks at once under the finger and, on release,
+ * springs back with a slight overshoot, as iOS buttons and cards do.
+ *
+ * With an [interactionSource] it follows that source (pass the clickable's own). Without one it
+ * watches the pointer itself, on the initial pass, so it still sees the press when a child or a
+ * later modifier consumes it. Under Reduce Motion the scale stays at 1.
  */
 @Composable
 fun Modifier.pressScale(
@@ -234,15 +247,46 @@ fun Modifier.pressScale(
     pressedScale: Float? = null
 ): Modifier {
     val motion = LocalMotionPreferences.current
-    val source = interactionSource ?: remember { MutableInteractionSource() }
-    val isPressed by source.collectIsPressedAsState()
+    var pointerPressed by remember { mutableStateOf(false) }
+    val sourcePressed = interactionSource?.collectIsPressedAsState()?.value ?: false
+    val isPressed = sourcePressed || pointerPressed
     val target = pressedScale ?: motion.pressScale
     val scale by animateFloatAsState(
         targetValue = if (isPressed) target else 1f,
-        animationSpec = motion.springSnap(),
+        animationSpec = when {
+            motion.reduceMotion -> snap()
+            isPressed -> spring(dampingRatio = 1f, stiffness = 1500f)
+            else -> spring(dampingRatio = 0.55f, stiffness = 420f)
+        },
         label = "pressScale"
     )
-    return this.scale(scale)
+    val watch = if (interactionSource == null && !motion.reduceMotion) {
+        Modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                pointerPressed = true
+                try {
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        // A drag (a scroll starting) is not a press.
+                        val moved = event.changes.any { change ->
+                            (change.position - change.previousPosition).getDistance() > viewConfiguration.touchSlop / 2 &&
+                                change.isConsumed
+                        }
+                        if (moved) break
+                    } while (event.changes.any { it.pressed })
+                } finally {
+                    pointerPressed = false
+                }
+            }
+        }
+    } else Modifier
+    return this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .then(watch)
 }
 
 /** Provides the glass content color so nested text/icons inherit scheme contrast. */

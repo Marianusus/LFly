@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_settings_page">Interfaccia</string>
+    <string name="ui_section_pages">Pagine playlist e album</string>
+    <string name="ui_section_pages_footer">Come si presentano le pagine di playlist e album.</string>
+    <string name="ui_section_player">Player</string>
+    <string name="ui_section_player_footer">L’aspetto del player grande, dei testi e della coda.</string>
+    <string name="ui_section_tabs">Cambio scheda</string>
+    <string name="ui_section_tabs_footer">Il movimento quando passi da una scheda all’altra.</string>
+    <string name="ui_page_classic">Classica</string>
+    <string name="ui_page_classic_sub">Copertina al centro, titolo e pulsanti sotto</string>
+    <string name="ui_page_full_cover">Copertina piena</string>
+    <string name="ui_page_full_cover_sub">La copertina occupa tutta la larghezza e sfuma nella pagina</string>
+    <string name="ui_player_classic">Classico</string>
+    <string name="ui_player_classic_sub">Copertina grande su sfondo a colori</string>
+    <string name="ui_player_immersive">Immersivo</string>
+    <string name="ui_player_immersive_sub">Copertina sospesa sopra la sua versione sfocata, si fa piccola in pausa; testi più grandi</string>
+    <string name="ui_tabs_fade">Dissolvenza</string>
+    <string name="ui_tabs_fade_sub">La scheda nuova appare sopra la vecchia</string>
+    <string name="ui_tabs_slide">Scorrimento</string>
+    <string name="ui_tabs_slide_sub">Le schede scorrono di lato, nell’ordine della barra</string>
+    <string name="ui_tabs_spring">Rimbalzo</string>
+    <string name="ui_tabs_spring_sub">La scheda nuova sale dal basso con una molla</string>
+    <string name="ui_light">Luce sonora</string>
+    <string name="ui_page_light_sub">Copertina al centro che tinge la pagina dei suoi colori, lista brani piatta</string>
+    <string name="ui_player_light_sub">Sfondo animato con i colori della copertina, testi giganti, comandi in basso</string>
+</resources>
