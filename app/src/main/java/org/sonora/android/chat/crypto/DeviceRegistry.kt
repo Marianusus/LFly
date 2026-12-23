@@ -8,6 +8,8 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.sonora.android.auth.SecurePrefs
@@ -29,6 +31,7 @@ class DeviceRegistry(context: Context, private val uid: String) {
     private var keys: E2eCodec.DeviceKeys? = null
     private var published = false
     private var stopped = false
+    private val loading = Mutex()
 
     /** uid -> (deviceId -> public keys), as last read from Firestore; absent until first read. */
     private val devices = mutableMapOf<String, Map<String, E2eCodec.DevicePublic>>()
@@ -42,9 +45,11 @@ class DeviceRegistry(context: Context, private val uid: String) {
     /**
      * Loads (or creates) this device's keys. A stored set that cannot be read right now is left
      * alone and end-to-end stays off this session: new keys would lose the conversation history.
+     * One at a time: the start and a message sent meanwhile would each make a set of their own.
      */
-    suspend fun load() {
-        if (keys != null) return
+    suspend fun load() = loading.withLock { if (keys == null) readOrCreate() }
+
+    private suspend fun readOrCreate() {
         val loaded = withContext(Dispatchers.IO) {
             runCatching {
                 val prefs = SecurePrefs(appContext, "lfly_e2e", dropUnreadable = false)

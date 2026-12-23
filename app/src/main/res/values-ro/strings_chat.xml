@@ -21,6 +21,8 @@
     <string name="chat_friend_code">Cod de prieten</string>
     <string name="chat_add">Adaugă</string>
     <string name="chat_unknown_code">Niciun cont LFly nu are acest cod.</string>
+    <string name="chat_not_sent">Mesajul nu a fost trimis. Verifică conexiunea și încearcă din nou.</string>
+    <string name="chat_unreadable">🔒 Mesaj criptat, nu poate fi citit pe acest dispozitiv</string>
     <string name="chat_sign_in_title">Conectează-te ca să vorbești cu adevărat</string>
     <string name="chat_sign_in_body">Cu contul Google, mesajele ajung la prieteni în timp real. Prietenii și mesajele deja scrise trec pe server.</string>
     <string name="account_sign_in_google">Conectează-te cu Google</string>

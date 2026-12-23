@@ -1,6 +1,8 @@
 package org.sonora.android.chat
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -53,6 +55,51 @@ class LocalChatStoreTest {
         val reloaded = LocalChatStore.at(file)
         assertEquals(store.myCode.value, reloaded.myCode.value)
         assertEquals("ciao", reloaded.threads.value.single().messages.single().text)
+    }
+
+    @Test
+    fun oneWrongCodeDoesNotSendTheOthersMessagesAgainAtEveryStart() = runBlocking {
+        val file = folder.newFile("chat.json")
+        val store = LocalChatStore.at(file)
+        store.send(store.addLocal("Ana", "k7m2qx9p").id, "ciao Ana")
+        val typo = store.addLocal("Leo", "AAAA-BBBB")
+        store.send(typo.id, "ciao Leo")
+        val sent = mutableListOf<String>()
+        // The server knows Ana's code only.
+        val signedIn: suspend (LocalChatStore) -> Unit = { s ->
+            s.handOver(
+                add = { friend -> friend.takeIf { it.code == "K7M2-QX9P" }?.copy(id = "ana_me") },
+                send = { chat, waiting -> waiting.forEach { sent += chat + ": " + it.text } },
+            )
+        }
+        signedIn(store)
+        // LFly is closed and opened again, twice.
+        repeat(2) { signedIn(LocalChatStore.at(file)) }
+        assertEquals(listOf("ana_me: ciao Ana"), sent)
+        // What Leo should have got is still here, to be sent once the code is right.
+        val left = LocalChatStore.at(file).threads.value.single()
+        assertEquals("Leo", left.friend.name)
+        assertEquals("ciao Leo", left.messages.single().text)
+    }
+
+    @Test
+    fun theFriendIsKnownFromTheConversationAlone() {
+        // Before the conversations have loaded: without it the message would leave in clear.
+        val chat = FirestoreChatBackend.chatIdWith("uidB", "uidA")
+        assertEquals("uidB", FirestoreChatBackend.otherIn(chat, "uidA"))
+        assertEquals("uidA", FirestoreChatBackend.otherIn(chat, "uidB"))
+        assertNull(FirestoreChatBackend.otherIn(chat, "uidC"))
+        // A conversation of this phone, or of the demo, is not one of the server's.
+        assertNull(FirestoreChatBackend.otherIn("5f0c1a2b-local", "uidA"))
+    }
+
+    @Test
+    fun aGuestLeavesAJamWhoseHostIsGone() {
+        assertFalse(ChatJamManager.hostGone(playing = true, silentMs = 60_000L))
+        assertTrue(ChatJamManager.hostGone(playing = true, silentMs = 100_000L))
+        // A paused host may only be asleep.
+        assertFalse(ChatJamManager.hostGone(playing = false, silentMs = 100_000L))
+        assertTrue(ChatJamManager.hostGone(playing = false, silentMs = 11 * 60_000L))
     }
 
     @Test

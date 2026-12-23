@@ -154,6 +154,15 @@ object ChatCallManager {
                         minimized = false,
                     )
                     ChatNotifier.notifyIncomingCall(app, chatId, callerName)
+                    // A caller whose phone went away never says it hung up.
+                    ringTimeoutJob?.cancel()
+                    ringTimeoutJob = scope.launch {
+                        delay(RING_FRESH_MS)
+                        if (_state.value.callId == callId && _state.value.status == ChatCallStatus.INCOMING) {
+                            lastHandledCallId = callId
+                            tearDownLocal()
+                        }
+                    }
                 }
             incomingWatchers[chatId] = reg
         }
@@ -205,15 +214,15 @@ object ChatCallManager {
         }
 
         val callRef = db.collection("chats").document(chatId).collection("live").document("call")
-        clearCandidatesCollection(callRef.collection("callerCandidates"))
-        clearCandidatesCollection(callRef.collection("calleeCandidates"))
+        clearOldCandidates(callRef.collection("callerCandidates"), callId)
+        clearOldCandidates(callRef.collection("calleeCandidates"), callId)
 
         val constraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
         }
         pc.createOffer(object : SimpleSdpObserver() {
-            override fun onCreateSuccess(sdp: SessionDescription) {
+            override fun onCreateSuccess(sdp: SessionDescription) = onMain(pc) {
                 pc.setLocalDescription(SimpleSdpObserver(), sdp)
                 callRef.set(
                     mapOf(
@@ -227,14 +236,14 @@ object ChatCallManager {
                     )
                 ).addOnFailureListener { err ->
                     Log.w(TAG, "write offer failed: ${err.message}")
-                    scope.launch { tearDownLocal(error = err.message) }
+                    if (peerConnection === pc) tearDownLocal(error = err.message)
                 }
                 listenToCallDocAsCaller(chatId, callId)
             }
 
-            override fun onCreateFailure(err: String?) {
+            override fun onCreateFailure(err: String?) = onMain(pc) {
                 Log.w(TAG, "createOffer failed: $err")
-                scope.launch { tearDownLocal(error = err) }
+                tearDownLocal(error = err)
             }
         }, constraints)
 
@@ -275,7 +284,7 @@ object ChatCallManager {
 
         val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
         pc.setRemoteDescription(object : SimpleSdpObserver() {
-            override fun onSetSuccess() {
+            override fun onSetSuccess() = onMain(pc) {
                 remoteDescriptionSet = true
                 flushPendingRemoteCandidates()
                 val constraints = MediaConstraints().apply {
@@ -283,7 +292,7 @@ object ChatCallManager {
                     mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
                 }
                 pc.createAnswer(object : SimpleSdpObserver() {
-                    override fun onCreateSuccess(answer: SessionDescription) {
+                    override fun onCreateSuccess(answer: SessionDescription) = onMain(pc) {
                         pc.setLocalDescription(SimpleSdpObserver(), answer)
                         db.collection("chats").document(chatId)
                             .collection("live").document("call")
@@ -299,16 +308,16 @@ object ChatCallManager {
                         listenToCallEnd(chatId, callId)
                     }
 
-                    override fun onCreateFailure(err: String?) {
+                    override fun onCreateFailure(err: String?) = onMain(pc) {
                         Log.w(TAG, "createAnswer failed: $err")
-                        scope.launch { tearDownLocal(error = err) }
+                        tearDownLocal(error = err)
                     }
                 }, constraints)
             }
 
-            override fun onSetFailure(err: String?) {
+            override fun onSetFailure(err: String?) = onMain(pc) {
                 Log.w(TAG, "setRemoteOffer failed: $err")
-                scope.launch { tearDownLocal(error = err) }
+                tearDownLocal(error = err)
             }
         }, remoteDesc)
     }
@@ -372,6 +381,15 @@ object ChatCallManager {
     }
 
     // ── WebRTC & Signaling internals ─────────────────────────────────────────
+
+    /**
+     * WebRTC answers on a thread of its own, maybe after a hang-up: what follows runs with everything
+     * else on the main one, and only while [pc] is still the call's. Without this, a call ended as it
+     * was starting could still ring at the friend's.
+     */
+    private fun onMain(pc: PeerConnection, block: () -> Unit) {
+        scope.launch { if (peerConnection === pc) block() }
+    }
 
     private fun ensureFactory(app: Context): PeerConnectionFactory? = runCatching {
         if (!factoryInitialized) {
@@ -483,8 +501,9 @@ object ChatCallManager {
                         if (!remoteDescriptionSet && !answerSdp.isNullOrBlank()) {
                             _state.update { it.copy(status = ChatCallStatus.CONNECTING) }
                             val desc = SessionDescription(SessionDescription.Type.ANSWER, answerSdp)
-                            peerConnection?.setRemoteDescription(object : SimpleSdpObserver() {
-                                override fun onSetSuccess() {
+                            val pc = peerConnection ?: return@addSnapshotListener
+                            pc.setRemoteDescription(object : SimpleSdpObserver() {
+                                override fun onSetSuccess() = onMain(pc) {
                                     remoteDescriptionSet = true
                                     flushPendingRemoteCandidates()
                                 }
@@ -534,9 +553,13 @@ object ChatCallManager {
         pendingRemoteCandidates.clear()
     }
 
-    private fun clearCandidatesCollection(ref: com.google.firebase.firestore.CollectionReference) {
+    /**
+     * Deletes what earlier calls left. The answer comes a round trip later and holds the addresses
+     * this phone has added meanwhile for [callId]: those are what the friend needs to connect.
+     */
+    private fun clearOldCandidates(ref: com.google.firebase.firestore.CollectionReference, callId: String) {
         ref.get().addOnSuccessListener { snap ->
-            snap.documents.forEach { it.reference.delete() }
+            snap.documents.filter { it.getString("callId") != callId }.forEach { it.reference.delete() }
         }
     }
 

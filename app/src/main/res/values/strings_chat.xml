@@ -21,6 +21,8 @@
     <string name="chat_friend_code">Codice amico</string>
     <string name="chat_add">Aggiungi</string>
     <string name="chat_unknown_code">Nessun account LFly con questo codice.</string>
+    <string name="chat_not_sent">Messaggio non inviato. Controlla la connessione e riprova.</string>
+    <string name="chat_unreadable">🔒 Messaggio cifrato non leggibile su questo dispositivo</string>
     <string name="chat_sign_in_title">Accedi per chattare davvero</string>
     <string name="chat_sign_in_body">Con il tuo account Google i messaggi arrivano agli amici in tempo reale. Gli amici e i messaggi già scritti passano al server.</string>
     <string name="account_sign_in_google">Accedi con Google</string>

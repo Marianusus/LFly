@@ -203,6 +203,7 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     var addError by remember { mutableStateOf<String?>(null) }
     val unknownCode = stringResource(R.string.chat_unknown_code)
+    val searchFailed = stringResource(R.string.profile_search_failed)
     val reduceMotion = LocalMotionPreferences.current.reduceMotion
 
     // A small back stack: a profile opened from a conversation goes back to it. Kept outside
@@ -219,7 +220,8 @@ fun ChatScreen(
         scope.launch {
             backend.addFriend(name, code)
                 .onSuccess { reset(ChatPlace.Conversation(it.id)) }
-                .onFailure { addError = unknownCode }
+                // "Nobody has this code" only when the server said so.
+                .onFailure { addError = if (it is IllegalArgumentException) unknownCode else searchFailed }
         }
     }
     val signIn: () -> Unit = {

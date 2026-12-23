@@ -1,6 +1,7 @@
 package org.sonora.android.chat
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
@@ -73,6 +74,10 @@ object ChatJamManager {
     private const val PREFS = "lfly_jam"
     private const val KEY_NUDGE = "jam_nudge_ms"
     internal const val STALE_MS = 90_000L
+
+    /** A paused host may be asleep: its silence means it is gone only after much longer. */
+    private const val PAUSED_STALE_MS = 10 * 60_000L
+    private const val HOST_CHECK_MS = 5_000L
     private const val HEARTBEAT_PLAYING_MS = 2_500L
     private const val HEARTBEAT_PAUSED_MS = 14_000L
     private const val MAX_QUEUE_WINDOW = 30
@@ -108,6 +113,10 @@ object ChatJamManager {
     private var cmdListener: ListenerRegistration? = null
     private var hostSyncJob: Job? = null
     private var alignBurstJob: Job? = null
+    private var guestWatchJob: Job? = null
+
+    /** When a guest last heard from the host (elapsed time of this phone). */
+    private var heardHostAt = 0L
 
     private var lastSeq = 0L
     private var lastHandledCmdId: String? = null
@@ -279,6 +288,13 @@ object ChatJamManager {
 
         if (myUid.isBlank()) return
 
+        heardHostAt = SystemClock.elapsedRealtime()
+        guestWatchJob = scope.launch {
+            while (isActive) {
+                delay(HOST_CHECK_MS)
+                if (hostGone(_session.value.isPlaying, SystemClock.elapsedRealtime() - heardHostAt)) leaveJam()
+            }
+        }
         sessionListener?.remove()
         sessionListener = db.collection("chats").document(chatId)
             .collection("live").document("jam")
@@ -295,6 +311,7 @@ object ChatJamManager {
                 }
                 val hostUid = doc.getString("hostUid").orEmpty()
                 if (hostUid == myUid) return@addSnapshotListener
+                heardHostAt = SystemClock.elapsedRealtime()
                 val hostName = doc.getString("hostName") ?: friendName
                 val allowControl = doc.getBoolean("allowGuestControl") ?: true
                 val isPlaying = doc.getBoolean("isPlaying") ?: false
@@ -342,6 +359,8 @@ object ChatJamManager {
         hostSyncJob = null
         alignBurstJob?.cancel()
         alignBurstJob = null
+        guestWatchJob?.cancel()
+        guestWatchJob = null
         sessionListener?.remove()
         sessionListener = null
         cmdListener?.remove()
@@ -443,6 +462,13 @@ object ChatJamManager {
     }
 
     // ── Internals ────────────────────────────────────────────────────────────
+
+    /**
+     * The host's phone closed or lost the network without ending the jam. A guest's player obeys only
+     * the host: left waiting, the music would stop at the end of the song and no button would work.
+     */
+    internal fun hostGone(playing: Boolean, silentMs: Long): Boolean =
+        silentMs > if (playing) STALE_MS else PAUSED_STALE_MS
 
     private fun pushHostState(chatId: String, force: Boolean) {
         val app = appContext ?: return

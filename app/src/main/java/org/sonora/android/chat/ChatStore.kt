@@ -239,6 +239,9 @@ interface ChatBackend {
 
     /** The name this listener calls the friend by, in the list and the conversation. */
     fun setNickname(friendId: String, name: String) {}
+
+    /** Waits until everything sent so far has arrived, however long that takes. */
+    suspend fun settle() {}
 }
 
 /** Friends and messages kept in the app's private files (chat.json), until a server is chosen. */
@@ -275,13 +278,23 @@ class LocalChatStore private constructor(private val file: File) : ChatBackend {
 
     /** Friends and their waiting messages, handed over once an account is signed in. */
     @Synchronized
-    fun pending(): List<Pair<ChatFriend, List<ChatMessage>>> =
+    internal fun pending(): List<Pair<ChatFriend, List<ChatMessage>>> =
         saved.friends.map { f -> f to saved.messages.filter { it.friendId == f.id && it.fromMe } }
 
-    /** Forgets everything handed over to the server. */
-    @Synchronized
-    fun clearHandedOver() {
-        commit(saved.copy(friends = emptyList(), messages = emptyList()))
+    /**
+     * Hands friends and messages over to the server, each friend leaving this phone as soon as they
+     * are there: one whose code nobody has stays, and must not send the others' messages again at
+     * every start. [add] gives the friend on the server, or null when that failed.
+     */
+    internal suspend fun handOver(
+        add: suspend (ChatFriend) -> ChatFriend?,
+        send: suspend (chatId: String, waiting: List<ChatMessage>) -> Unit,
+    ) {
+        for ((friend, waiting) in pending()) {
+            val there = add(friend) ?: continue
+            send(there.id, waiting)
+            removeFriend(friend.id)
+        }
     }
 
     @Synchronized

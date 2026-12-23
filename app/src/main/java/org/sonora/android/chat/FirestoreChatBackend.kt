@@ -2,6 +2,7 @@ package org.sonora.android.chat
 
 import android.content.Context
 import android.util.Log
+import android.widget.Toast
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior
@@ -15,6 +16,7 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -96,6 +98,9 @@ class FirestoreChatBackend(
     /** Sends one at a time, in order (each may first wait for device keys). */
     private val sendLock = kotlinx.coroutines.sync.Mutex()
 
+    /** The newest message on its way: it ends after all those before it. */
+    private var lastSend: Job? = null
+
     /** When this listener last said they are typing, per conversation (for throttling). */
     private val typingSent = mutableMapOf<String, Long>()
 
@@ -126,7 +131,10 @@ class FirestoreChatBackend(
                     Log.w(TAG, "chats: ${error.message}")
                     return@addSnapshotListener
                 }
-                snapshot?.documents?.forEach { onChat(it) }
+                if (snapshot == null) return@addSnapshotListener
+                // One this phone had just made, and the server refused.
+                (chats.keys - snapshot.documents.mapTo(HashSet()) { it.id }).forEach { forgetChat(it) }
+                snapshot.documents.forEach { onChat(it) }
                 publish()
             }
     }
@@ -214,21 +222,14 @@ class FirestoreChatBackend(
     }
 
     /** Friends added and messages written before signing in go to the server, then leave the phone. */
-    private suspend fun handOverLocal() {
-        val local = LocalChatStore.getInstance(context)
-        val pending = local.pending()
-        if (pending.isEmpty()) return
-        var all = true
-        for ((friend, waiting) in pending) {
-            val added = addFriend(friend.name, friend.code).getOrNull()
-            if (added == null) {
-                all = false
-                continue
-            }
-            waiting.forEach { send(added.id, it.text, it.track, it.replyTo, it.image, it.playlist, it.audio, it.audioDurationMs) }
+    private suspend fun handOverLocal() = LocalChatStore.getInstance(context).handOver(
+        add = { addFriend(it.name, it.code).getOrNull() },
+        send = { chatId, waiting ->
+            waiting.forEach { send(chatId, it.text, it.track, it.replyTo, it.image, it.playlist, it.audio, it.audioDurationMs) }
+            // In Firestore's own queue before they leave this phone's.
+            lastSend?.join()
         }
-        if (all) local.clearHandedOver()
-    }
+    )
 
     override suspend fun addFriend(name: String, code: String): Result<ChatFriend> = runCatching {
         check(!stopped) { "signed out" }
@@ -290,14 +291,14 @@ class FirestoreChatBackend(
             val other = chats[friendId]?.other.orEmpty()
             message["replyTo"] = mapOf("id" to r.id, "text" to r.text.take(200), "from" to if (r.fromMe) me.uid else other)
         }
-        scope.launch {
+        lastSend = scope.launch {
             sendLock.withLock { deliver(friendId, chat, message, words, track, image, playlist, audio) }
         }
     }
 
     /**
      * Encrypts end-to-end when the friend has device keys and writes the message. Once a friend
-     * has been seen with keys, a failure never sends in clear: the message is dropped and logged.
+     * has been seen with keys, a failure never sends in clear: the message is not sent, and said so.
      */
     private suspend fun deliver(
         friendId: String,
@@ -309,13 +310,16 @@ class FirestoreChatBackend(
         playlist: SharedPlaylist?,
         audio: String?,
     ) {
-        val other = chats[friendId]?.other
+        // From the id when the conversations are not here yet (a reply from a notification that
+        // started LFly): not knowing who the friend is would send the message in clear.
+        val other = chats[friendId]?.other ?: otherIn(friendId, me.uid)
         // The id is chosen here so the encryption can be bound to it.
         val ref = chat.collection("messages").document()
         var envelope: E2eCodec.Envelope? = null
         if (other != null) {
             val knownE2e = other in e2eFriends()
             try {
+                e2e.load()
                 e2e.ensureLoaded(other)
                 e2e.ensureLoaded(me.uid)
                 val secret = message.filterKeys { it in SECRET_FIELDS && message[it] != null }
@@ -324,7 +328,7 @@ class FirestoreChatBackend(
                 if (envelope != null && !e2e.ensurePublished()) error("own device keys not published")
             } catch (e: Exception) {
                 if (knownE2e || envelope != null || e2e.devicesOf(other).isNotEmpty()) {
-                    Log.w(TAG, "e2e: message not sent: ${e.message}")
+                    notSent("e2e: ${e.message}")
                     return
                 }
                 // Friend without keys and unreachable device list: send as older LFly does.
@@ -339,7 +343,7 @@ class FirestoreChatBackend(
             message["text"] = LOCKED_TEXT
             message["e2e"] = envelope.toMap()
         }
-        ref.set(message)
+        ref.set(message).addOnFailureListener { notSent(it.message) }
         val updates = mutableMapOf<FieldPath, Any>(
             FieldPath.of("last") to mapOf("text" to (if (envelope != null) LOCKED_PREVIEW else words.ifBlank {
                 when {
@@ -354,6 +358,17 @@ class FirestoreChatBackend(
         updates[FieldPath.of("read", me.uid)] = FieldValue.serverTimestamp()
         if (typingSent.remove(friendId) != null) updates[FieldPath.of("typing", me.uid)] = FieldValue.delete()
         updateChat(friendId, updates)
+    }
+
+    /** A message that will never arrive is said, not only logged: it is no longer in the text field. */
+    private fun notSent(why: String?) {
+        Log.w(TAG, "message not sent: $why")
+        if (!stopped) Toast.makeText(context, R.string.chat_not_sent, Toast.LENGTH_LONG).show()
+    }
+
+    override suspend fun settle() {
+        lastSend?.join()
+        if (!stopped) db.waitForPendingWrites().await()
     }
 
     private fun e2eFriends(): Set<String> = hiddenPrefs.getStringSet(KEY_E2E_FRIENDS, emptySet()).orEmpty()
@@ -447,7 +462,7 @@ class FirestoreChatBackend(
             friendReadAt = doc.millis(FieldPath.of("read", other)),
             friendTypingAt = doc.millis(FieldPath.of("typing", other)),
         )
-        if (id in chatListeners) return
+        if (id in chatListeners || onItsWay(doc)) return
         val listeners = mutableListOf<ListenerRegistration>()
         chatListeners[id] = listeners
         // The friend's own name, photo and @username, as they change them.
@@ -489,6 +504,13 @@ class FirestoreChatBackend(
             }
     }
 
+    private fun forgetChat(id: String) {
+        chatListeners.remove(id)?.forEach { it.remove() }
+        chats.remove(id)
+        messages.remove(id)
+        rawMessages.remove(id)
+    }
+
     private fun toMessage(chatId: String, other: String, doc: DocumentSnapshot): ChatMessage? {
         val from = doc.getString("from") ?: return null
         val pending = doc.metadata.hasPendingWrites()
@@ -513,7 +535,7 @@ class FirestoreChatBackend(
             id = doc.id,
             friendId = chatId,
             fromMe = from == me.uid,
-            text = if (sealed != null) (secret?.get("text") as? String) ?: if (secret == null) UNREADABLE_TEXT else ""
+            text = if (sealed != null) (secret?.get("text") as? String) ?: if (secret == null) context.getString(R.string.chat_unreadable) else ""
                 else doc.getString("text").orEmpty(),
             encrypted = sealed != null,
             track = track,
@@ -593,8 +615,10 @@ class FirestoreChatBackend(
         ChatHub.unread.value = _threads.value.count { it.unread }
         val displayName = ProfileStore.me.value?.name?.takeIf { it.isNotBlank() } ?: me.name
         val myPhoto = ProfileStore.me.value?.photoUrl ?: me.photoUrl
-        ChatJamManager.watchChats(context, me.uid, displayName, _threads.value)
-        ChatCallManager.watchChats(context, me.uid, displayName, myPhoto, _threads.value)
+        // Not the ones still on their way to the server: their jams and calls would be refused too.
+        val open = _threads.value.filter { it.friend.id in chatListeners }
+        ChatJamManager.watchChats(context, me.uid, displayName, open)
+        ChatCallManager.watchChats(context, me.uid, displayName, myPhoto, open)
     }
 
     private fun hidden(): Set<String> = hiddenPrefs.getStringSet(KEY_HIDDEN, emptySet()).orEmpty()
@@ -619,7 +643,6 @@ class FirestoreChatBackend(
         /** What older LFly versions (and the server) see in place of an encrypted message. */
         private const val LOCKED_TEXT = "🔒 Messaggio cifrato end-to-end: aggiorna LFly per leggerlo"
         private const val LOCKED_PREVIEW = "🔒"
-        private const val UNREADABLE_TEXT = "🔒 Messaggio cifrato non leggibile su questo dispositivo"
 
         /** "Typing" goes out at most this often while the listener keeps typing. */
         private const val TYPING_EVERY_MS = 4_000L
@@ -630,8 +653,23 @@ class FirestoreChatBackend(
          */
         internal fun missing(doc: DocumentSnapshot): Boolean = !doc.exists() && !doc.metadata.isFromCache
 
+        /**
+         * A conversation made on this phone that the server has not saved yet. The rules look the
+         * conversation up before letting a member read anything of it: asked too early they refuse,
+         * and a refused listener never starts again (the messages stayed hidden until a restart).
+         */
+        internal fun onItsWay(doc: DocumentSnapshot): Boolean =
+            doc.metadata.hasPendingWrites() && doc.contains("createdAt") && doc.get("createdAt") == null
+
         /** The conversation of two listeners: both uids, sorted, so either finds the same one. */
         fun chatIdWith(a: String, b: String): String = listOf(a, b).sorted().joinToString("_")
+
+        /** The other member of a conversation, read from its id. */
+        internal fun otherIn(chatId: String, me: String): String? = when {
+            chatId.startsWith(me + "_") -> chatId.substring(me.length + 1)
+            chatId.endsWith("_$me") -> chatId.dropLast(me.length + 1)
+            else -> ""
+        }.ifEmpty { null }
 
         /** A time field in ms, estimated by this phone while the server has not set it yet. */
         private fun DocumentSnapshot.millis(path: FieldPath): Long {
