@@ -3,6 +3,7 @@
 //! so it is read again when asked.
 
 use gpui_kit::*;
+use lfly_core::library;
 use serde_json::Value;
 
 #[derive(Clone, Debug)]
@@ -60,10 +61,7 @@ impl LibraryModel {
             let saved = cx
                 .background_executor()
                 .spawn(async move {
-                    let dir = lfly_core::library::dir()?;
-                    let mut list = lfly_core::library::load(&dir).favorites.as_array().cloned().unwrap_or_default();
-                    apply(&mut list);
-                    lfly_core::library::save(&dir, "favorites.json", &Value::Array(list.clone()))?;
+                    let ((), list) = library::edit(&library::dir()?, library::FAVORITES, apply)?;
                     crate::sync::changed();
                     Ok::<_, String>(list)
                 })
@@ -111,12 +109,9 @@ impl LibraryModel {
             let saved = cx
                 .background_executor()
                 .spawn(async move {
-                    let dir = lfly_core::library::dir()?;
-                    let mut list = lfly_core::library::load(&dir).playlists.as_array().cloned().unwrap_or_default();
-                    let r = apply(&mut list);
-                    lfly_core::library::save(&dir, "playlists.json", &Value::Array(list.clone()))?;
+                    let saved = library::edit(&library::dir()?, library::PLAYLISTS, apply)?;
                     crate::sync::changed();
-                    Ok::<_, String>((r, list))
+                    Ok::<_, String>(saved)
                 })
                 .await;
             match saved {
@@ -179,7 +174,7 @@ impl LibraryModel {
     /// `deletePlaylist`. Only ever from a confirmed click.
     pub fn delete_playlist(&mut self, id: String, cx: &mut Context<Self>) {
         // Its Mix goes with it (the phone's deletePlaylist).
-        if let Err(e) = lfly_core::library::dir().and_then(|d| lfly_core::playlist_mix::remove(&d, &id)) {
+        if let Err(e) = library::dir().and_then(|d| lfly_core::playlist_mix::remove(&d, &id)) {
             log::warn!("Playlist Mix of {id}: {e}");
         }
         self.edit_playlists(move |list| list.retain(|p| p.get("id").and_then(Value::as_str) != Some(id.as_str())), |_, _| {}, cx);
@@ -187,12 +182,12 @@ impl LibraryModel {
 
     /// library.svelte.ts `importBackup`: a phone backup (.lfly) chosen by the person replaces the
     /// library, then the window reads it again. [done] gets the summary or the error.
-    pub fn import_backup(&mut self, path: std::path::PathBuf, done: impl FnOnce(Result<lfly_core::library::ImportSummary, String>, &mut App) + 'static, cx: &mut Context<Self>) {
+    pub fn import_backup(&mut self, path: std::path::PathBuf, done: impl FnOnce(Result<library::ImportSummary, String>, &mut App) + 'static, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let r = cx
                 .background_executor()
                 .spawn(async move {
-                    let r = lfly_core::library::dir().and_then(|d| lfly_core::library::import_backup(&path, &d));
+                    let r = library::dir().and_then(|d| library::import_backup(&path, &d));
                     if r.is_ok() {
                         crate::sync::changed();
                     }
@@ -206,11 +201,11 @@ impl LibraryModel {
     }
 
     /// Exports favorites, playlists, history and playlist mixes to an `.lfly` archive.
-    pub fn export_backup(&mut self, path: std::path::PathBuf, done: impl FnOnce(Result<lfly_core::library::ExportSummary, String>, &mut App) + 'static, cx: &mut Context<Self>) {
+    pub fn export_backup(&mut self, path: std::path::PathBuf, done: impl FnOnce(Result<library::ExportSummary, String>, &mut App) + 'static, cx: &mut Context<Self>) {
         cx.spawn(async move |_, cx| {
             let r = cx
                 .background_executor()
-                .spawn(async move { lfly_core::library::dir().and_then(|d| lfly_core::library::export_backup(&path, &d, env!("CARGO_PKG_VERSION"))) })
+                .spawn(async move { library::dir().and_then(|d| library::export_backup(&path, &d, env!("CARGO_PKG_VERSION"))) })
                 .await;
             let _ = cx.update(|cx| done(r, cx));
         })
@@ -264,12 +259,11 @@ impl LibraryModel {
             let saved = cx
                 .background_executor()
                 .spawn(async move {
-                    let dir = lfly_core::library::dir()?;
-                    let mut list = lfly_core::library::load(&dir).history.as_array().cloned().unwrap_or_default();
-                    list.retain(|t| str_field(t, "id").as_deref() != Some(id.as_str()));
-                    list.insert(0, track);
-                    list.truncate(500);
-                    lfly_core::library::save(&dir, "history.json", &Value::Array(list.clone()))?;
+                    let ((), list) = library::edit(&library::dir()?, library::HISTORY, |list| {
+                        list.retain(|t| str_field(t, "id").as_deref() != Some(id.as_str()));
+                        list.insert(0, track);
+                        list.truncate(500);
+                    })?;
                     crate::sync::changed();
                     Ok::<_, String>(list)
                 })
@@ -293,7 +287,7 @@ impl LibraryModel {
         cx.notify();
         cx.background_executor()
             .spawn(async move {
-                let saved = lfly_core::library::dir().and_then(|d| lfly_core::library::save(&d, "history.json", &Value::Array(Vec::new())));
+                let saved = library::dir().and_then(|d| library::save(&d, library::HISTORY, &Value::Array(Vec::new())));
                 if saved.is_ok() {
                     crate::sync::changed();
                 }
@@ -314,7 +308,7 @@ impl LibraryModel {
         cx.spawn(async move |this, cx| {
             let lib = cx
                 .background_executor()
-                .spawn(async move { lfly_core::library::dir().ok().map(|d| lfly_core::library::load(&d)) })
+                .spawn(async move { library::dir().ok().map(|d| library::load(&d)) })
                 .await;
             let Some(lib) = lib else { return };
             let list = |v: Value| v.as_array().cloned().unwrap_or_default();

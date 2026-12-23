@@ -561,45 +561,45 @@ async fn sync_inner(http: &reqwest::Client, dir: &std::path::Path, progress: imp
     }
     progress(total, total);
 
-    // The library files are read again just before writing: the app may have changed them.
-    let lib = crate::library::load(dir);
     let now = now_ms();
-    let mut lists = lib.playlists.as_array().cloned().unwrap_or_default();
-    for (r, t) in fetched {
-        let id = format!("{PLAYLIST_PREFIX}{}", r.id);
-        let mut seen = std::collections::HashSet::new();
-        let t: Vec<Value> = t.into_iter().filter(|x| id_of(x).is_some_and(|i| seen.insert(i.to_string()))).collect();
-        summary.songs += t.len();
-        summary.playlists += 1;
-        match lists.iter_mut().find(|p| id_of(p) == Some(id.as_str())) {
-            // Kept: the name, description and cover the listener may have changed in LFly.
-            Some(p) => {
-                p["tracks"] = Value::Array(t);
-                p["updatedAt"] = Value::from(now);
-            }
-            None => {
-                let mut p = json!({ "id": id, "name": r.name, "tracks": t, "schemaVersion": 2, "createdAt": now, "updatedAt": now });
-                if let Some(o) = r.owner {
-                    p["description"] = Value::from(o);
+    crate::library::edit(dir, crate::library::PLAYLISTS, |lists| {
+        for (r, t) in fetched {
+            let id = format!("{PLAYLIST_PREFIX}{}", r.id);
+            let mut seen = std::collections::HashSet::new();
+            let t: Vec<Value> = t.into_iter().filter(|x| id_of(x).is_some_and(|i| seen.insert(i.to_string()))).collect();
+            summary.songs += t.len();
+            summary.playlists += 1;
+            match lists.iter_mut().find(|p| id_of(p) == Some(id.as_str())) {
+                // Kept: the name, description and cover the listener may have changed in LFly.
+                Some(p) => {
+                    p["tracks"] = Value::Array(t);
+                    p["updatedAt"] = Value::from(now);
                 }
-                if let Some(c) = r.image {
-                    p["coverUrl"] = Value::from(c);
+                None => {
+                    let mut p = json!({ "id": id, "name": r.name, "tracks": t, "schemaVersion": 2, "createdAt": now, "updatedAt": now });
+                    if let Some(o) = r.owner {
+                        p["description"] = Value::from(o);
+                    }
+                    if let Some(c) = r.image {
+                        p["coverUrl"] = Value::from(c);
+                    }
+                    lists.push(p);
                 }
-                lists.push(p);
             }
         }
-    }
-    crate::library::save(dir, crate::library::PLAYLISTS, &Value::Array(lists))?;
+    })?;
 
     // Liked Songs are LFly's favourites. They only grow: a song liked only in LFly stays.
     summary.liked = liked_tracks.len();
-    let mut favorites = lib.favorites.as_array().cloned().unwrap_or_default();
-    let have: std::collections::HashSet<String> = favorites.iter().filter_map(id_of).map(str::to_string).collect();
-    let new: Vec<Value> = liked_tracks.into_iter().filter(|t| id_of(t).is_some_and(|i| !have.contains(i))).collect();
-    summary.new_favorites = new.len();
-    if !new.is_empty() {
-        favorites.splice(0..0, new);
-        crate::library::save(dir, crate::library::FAVORITES, &Value::Array(favorites))?;
+    if !liked_tracks.is_empty() {
+        let (added, _) = crate::library::edit(dir, crate::library::FAVORITES, |favorites| {
+            let have: std::collections::HashSet<String> = favorites.iter().filter_map(id_of).map(str::to_string).collect();
+            let new: Vec<Value> = liked_tracks.into_iter().filter(|t| id_of(t).is_some_and(|i| !have.contains(i))).collect();
+            let added = new.len();
+            favorites.splice(0..0, new);
+            added
+        })?;
+        summary.new_favorites = added;
     }
     if let Some(mut s) = load() {
         s.last_sync_ms = Some(now);

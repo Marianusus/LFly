@@ -6,7 +6,9 @@
 //! phone and the computer meet there without being on at the same time.
 //!
 //! The merge is the three-way one of `library_merge.rs`, against what the file held when this
-//! device last synced (the base). The phone's `DriveSync.kt` merges the same way.
+//! device last synced (the base). The phone's `DriveSync.kt` merges the same way. Two devices that
+//! upload at the same moment write over each other: the file says which merges are in it, so the
+//! one written over notices and brings its songs again.
 //!
 //! Sign-in is Google's flow for desktop apps (a browser tab, a code back on a loopback port, PKCE).
 //! The OAuth client comes from the listener's own Google Cloud project, in
@@ -18,7 +20,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,13 +34,15 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
-use crate::library;
-use crate::library_merge::{base_of, merge, Base, Snapshot};
+use crate::library::{self, Stamp};
+use crate::library_merge::{join, lacks, Agreed, Revs, Sent, Snapshot};
 
 const SCOPE: &str = "https://www.googleapis.com/auth/drive.appdata";
 const FILE_NAME: &str = "lfly-library.json";
 /// How often the computer looks for the phone's changes while it is open.
 const EVERY: Duration = Duration::from_secs(180);
+/// The whole library up or down, on a slow line.
+const TRANSFER: Duration = Duration::from_secs(180);
 
 // --- files on this computer --------------------------------------------------------------------
 
@@ -110,8 +114,16 @@ struct Saved {
     refresh_token: String,
     email: Option<String>,
     enabled: bool,
-    base: Base,
+    base: Agreed,
     last_sync: Option<u64>,
+}
+
+/// The file on Drive: which one, and when it was last written.
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct File {
+    id: String,
+    modified_time: String,
 }
 
 fn now_s() -> u64 {
@@ -140,6 +152,8 @@ pub struct Drive {
     api: String,
     /// The latest [Drive::changed], so that only the last of a burst of edits syncs.
     pending: AtomicU64,
+    /// How the last sync left the file there and the library here.
+    settled: std::sync::Mutex<Option<(String, Stamp)>>,
 }
 
 #[derive(Serialize, Clone)]
@@ -175,6 +189,7 @@ impl Drive {
             running: Mutex::new(()),
             api: "https://www.googleapis.com".into(),
             pending: AtomicU64::new(0),
+            settled: std::sync::Mutex::new(None),
         }
     }
 
@@ -224,7 +239,7 @@ impl Drive {
         Ok(token.to_string())
     }
 
-    async fn find(&self, token: &str) -> Result<Option<String>, String> {
+    async fn find(&self, token: &str) -> Result<Option<File>, String> {
         let r: Value = self
             .http
             .get(format!("{}/drive/v3/files", self.api))
@@ -238,15 +253,16 @@ impl Drive {
             .json()
             .await
             .map_err(|e| e.to_string())?;
-        Ok(r.pointer("/files/0/id").and_then(Value::as_str).map(str::to_string))
+        Ok(r.pointer("/files/0").and_then(|f| File::deserialize(f).ok()))
     }
 
-    async fn download(&self, token: &str, id: &str) -> Result<Snapshot, String> {
+    async fn download(&self, token: &str, id: &str) -> Result<Sent, String> {
         let text = self
             .http
-            .get(format!("https://www.googleapis.com/drive/v3/files/{id}"))
+            .get(format!("{}/drive/v3/files/{id}", self.api))
             .bearer_auth(token)
             .query(&[("alt", "media")])
+            .timeout(TRANSFER)
             .send()
             .await
             .map_err(|e| e.to_string())?
@@ -258,8 +274,8 @@ impl Drive {
         serde_json::from_str(&text).map_err(|e| format!("Il file su Drive non si legge: {e}"))
     }
 
-    async fn upload(&self, token: &str, id: Option<&str>, snapshot: &Snapshot) -> Result<(), String> {
-        let mut body = serde_json::to_value(snapshot).map_err(|e| e.to_string())?;
+    async fn upload(&self, token: &str, id: Option<&str>, library: &Sent) -> Result<File, String> {
+        let mut body = serde_json::to_value(library).map_err(|e| e.to_string())?;
         body["format"] = json!(1);
         body["updatedAt"] = json!(now_s() * 1000);
         body["device"] = json!("desktop");
@@ -267,8 +283,8 @@ impl Drive {
         let req = match id {
             Some(id) => self
                 .http
-                .patch(format!("https://www.googleapis.com/upload/drive/v3/files/{id}"))
-                .query(&[("uploadType", "media")])
+                .patch(format!("{}/upload/drive/v3/files/{id}", self.api))
+                .query(&[("uploadType", "media"), ("fields", "id,modifiedTime")])
                 .header("Content-Type", "application/json")
                 .body(bytes),
             None => {
@@ -278,42 +294,48 @@ impl Drive {
                 multipart.extend_from_slice(&bytes);
                 multipart.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
                 self.http
-                    .post("https://www.googleapis.com/upload/drive/v3/files")
-                    .query(&[("uploadType", "multipart")])
+                    .post(format!("{}/upload/drive/v3/files", self.api))
+                    .query(&[("uploadType", "multipart"), ("fields", "id,modifiedTime")])
                     .header("Content-Type", format!("multipart/related; boundary={boundary}"))
                     .body(multipart)
             }
         };
-        req.bearer_auth(token).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?;
-        Ok(())
+        req.bearer_auth(token).timeout(TRANSFER).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())
     }
 
-    /// Downloads, merges, writes here what changed and uploads what the phone lacks.
+    /// Downloads, merges, writes here what changed and uploads what the file lacks.
     pub async fn sync(&self) -> Result<bool, String> {
         let _one = self.running.lock().await;
         let token = self.access_token().await?;
         let dir = self.places.library()?;
-        let local = Snapshot::load(&dir);
-        let id = self.find(&token).await?;
-        let remote = match &id {
-            Some(id) => Some(self.download(&token, id).await?),
-            None => None,
-        };
-        let base = self.state.lock().await.base.clone();
-        let merged = match &remote {
-            Some(r) => merge(&base, &local, r),
-            None => local.clone(),
-        };
-        let changed_here = merged != local;
-        if changed_here {
-            merged.save(&dir)?;
-            (self.listener)(Event::LibraryChanged);
-        }
-        if remote.as_ref() != Some(&merged) {
-            self.upload(&token, id.as_deref(), &merged).await?;
+        let file = self.find(&token).await?;
+        let mut changed_here = false;
+        // Nothing new there or here since the last sync: no need to fetch the whole library.
+        let same = file.as_ref().is_some_and(|f| *self.settled.lock().unwrap() == Some((f.modified_time.clone(), library::stamp(&dir))));
+        if !same {
+            // No file: nothing agreed with anyone, this library starts it.
+            let Sent { library: theirs, revs: known } = match &file {
+                Some(f) => self.download(&token, &f.id).await?,
+                None => Sent { library: Snapshot::default(), revs: Some(Revs::new()) },
+            };
+            let agreed = self.state.lock().await.base.clone();
+            let joined = join(&dir, &theirs, |library| Some(agreed.ancestor(library, known.as_ref(), &theirs)))?.ok_or("Libreria non disponibile")?;
+            changed_here = joined.changed;
+            if changed_here {
+                (self.listener)(Event::LibraryChanged);
+            }
+            let (left, agreed) = match file {
+                Some(f) if !lacks(&theirs, &joined.merged) => (f, agreed.both(&joined.library, &theirs, known)),
+                f => {
+                    let agreed = agreed.sending(&joined.library, known.as_ref(), &theirs, &joined.merged);
+                    let sent = Sent { library: joined.merged, revs: Some(agreed.last.revs.clone()) };
+                    (self.upload(&token, f.as_ref().map(|f| f.id.as_str()), &sent).await?, agreed)
+                }
+            };
+            self.state.lock().await.base = agreed;
+            *self.settled.lock().unwrap() = Some((left.modified_time, joined.stamp));
         }
         let mut s = self.state.lock().await;
-        s.base = base_of(&merged);
         s.last_sync = Some(now_s());
         self.places.store_saved(&s)?;
         (self.listener)(Event::Status(Status { configured: true, signed_in: true, enabled: s.enabled, email: s.email.clone(), last_sync: s.last_sync }));
@@ -353,13 +375,24 @@ impl Drive {
         open_browser(url.as_str());
 
         let code = tokio::task::spawn_blocking(move || -> Result<String, String> {
-            listener.set_nonblocking(false).ok();
+            // Waking up now and then: the browser tab may be closed, and nothing ever comes.
+            listener.set_nonblocking(true).map_err(|e| e.to_string())?;
             let started = std::time::Instant::now();
             loop {
                 if started.elapsed() > Duration::from_secs(300) {
                     return Err("Accesso non completato in tempo".into());
                 }
-                let (mut stream, _) = listener.accept().map_err(|e| e.to_string())?;
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    Err(e) => return Err(e.to_string()),
+                };
+                // Browsers also open links they send nothing on: those do not keep the real one waiting.
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let mut buf = [0u8; 4096];
                 let n = stream.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]);
@@ -414,7 +447,14 @@ impl Drive {
             let secs = r.get("expires_in").and_then(Value::as_u64).unwrap_or(3600).saturating_sub(120);
             *self.token.lock().await = Some((t.to_string(), SystemTime::now() + Duration::from_secs(secs)));
         }
+        // After the sync under way, or it would write down what it agreed with the account before.
+        let _one = self.running.lock().await;
         let mut s = self.state.lock().await;
+        // Another account has a file of its own, which this library never met.
+        if s.email != email {
+            s.base = Agreed::default();
+            *self.settled.lock().unwrap() = None;
+        }
         s.refresh_token = refresh.to_string();
         s.email = email;
         s.enabled = true;
@@ -430,6 +470,12 @@ impl Drive {
 
     /// Takes the access back from Google and forgets the account here.
     pub async fn sign_out(&self) -> Result<(), String> {
+        // After the sync under way, or it would write down what it agreed with that account.
+        let _one = self.running.lock().await;
+        self.forget().await
+    }
+
+    async fn forget(&self) -> Result<(), String> {
         {
             let mut s = self.state.lock().await;
             if !s.refresh_token.is_empty() {
@@ -439,6 +485,7 @@ impl Drive {
             self.places.store_saved(&s)?;
         }
         *self.token.lock().await = None;
+        *self.settled.lock().unwrap() = None;
         Ok(())
     }
 
@@ -450,13 +497,13 @@ impl Drive {
             let _one = self.running.lock().await;
             let token = self.access_token().await?;
             // More than one, when two devices made theirs at the same moment.
-            while let Some(id) = self.find(&token).await? {
+            while let Some(File { id, .. }) = self.find(&token).await? {
                 let r = self.http.delete(format!("{}/drive/v3/files/{id}", self.api)).bearer_auth(&token).send().await.map_err(|e| e.to_string())?;
                 if r.status().as_u16() != 404 {
                     r.error_for_status().map_err(|e| e.to_string())?;
                 }
             }
-            self.sign_out().await?;
+            self.forget().await?;
         }
         (self.listener)(Event::Status(self.status().await));
         Ok(())
@@ -529,55 +576,344 @@ mod tests {
         std::fs::remove_dir_all(&tmp).ok();
     }
 
-    /// Drive with [files] of ours, on 127.0.0.1; `works` false: it answers 503.
-    fn fake(files: usize, works: bool) -> (String, Arc<std::sync::Mutex<usize>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let api = format!("http://{}", listener.local_addr().unwrap());
-        let left = Arc::new(std::sync::Mutex::new(files));
-        let shared = left.clone();
-        std::thread::spawn(move || {
-            for mut s in listener.incoming().flatten() {
-                let mut buf = [0u8; 4096];
-                let n = s.read(&mut buf).unwrap_or(0);
-                let mut left = shared.lock().unwrap();
-                let (status, body) = match String::from_utf8_lossy(&buf[..n]).split_whitespace().next() {
-                    _ if !works => ("503 X", String::new()),
-                    Some("DELETE") => {
-                        *left -= 1;
-                        ("204 X", String::new())
-                    }
-                    _ if *left > 0 => ("200 OK", r#"{"files":[{"id":"a"}]}"#.into()),
-                    _ => ("200 OK", r#"{"files":[]}"#.into()),
-                };
-                let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    type Then = std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
+    /// Google Drive on 127.0.0.1: the files, and what to do while a request waits.
+    #[derive(Default)]
+    struct Cloud {
+        /// Id, content and when it was written (a counter), in the order they were made.
+        files: std::sync::Mutex<Vec<(String, String, u64)>>,
+        clock: AtomicU64,
+        asked: std::sync::Mutex<Vec<&'static str>>,
+        while_downloading: Then,
+        before_upload: Then,
+        down: bool,
+    }
+
+    impl Cloud {
+        fn start(self) -> (String, Arc<Cloud>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let api = format!("http://{}", listener.local_addr().unwrap());
+            let cloud = Arc::new(self);
+            let shared = cloud.clone();
+            std::thread::spawn(move || {
+                for mut s in listener.incoming().flatten() {
+                    let cloud = shared.clone();
+                    std::thread::spawn(move || {
+                        let mut request = Vec::new();
+                        let mut buf = [0u8; 65536];
+                        let (head, size) = loop {
+                            let n = s.read(&mut buf).unwrap_or(0);
+                            if n == 0 {
+                                return;
+                            }
+                            request.extend_from_slice(&buf[..n]);
+                            if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let head = String::from_utf8_lossy(&request[..end]).to_string();
+                                let size = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()));
+                                break (head, end + 4 + size.unwrap_or(0));
+                            }
+                        };
+                        while request.len() < size {
+                            let n = s.read(&mut buf).unwrap_or(0);
+                            if n == 0 {
+                                return;
+                            }
+                            request.extend_from_slice(&buf[..n]);
+                        }
+                        let body = String::from_utf8_lossy(&request[head.len() + 4..]).to_string();
+                        let (status, body) = cloud.answer(head.lines().next().unwrap(), &body);
+                        let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    });
+                }
+            });
+            (api, cloud)
+        }
+
+        fn answer(&self, request: &str, body: &str) -> (&'static str, String) {
+            if self.down {
+                return ("503 X", String::new());
             }
-        });
-        (api, left)
+            let mut words = request.split(' ');
+            let (method, url) = (words.next().unwrap(), words.next().unwrap());
+            let path = url.split('?').next().unwrap();
+            let id = path.strip_prefix("/upload").unwrap_or(path).strip_prefix("/drive/v3/files/").map(str::to_string);
+            let then = |t: &Then| {
+                let t = t.lock().unwrap().take();
+                if let Some(t) = t {
+                    t()
+                }
+            };
+            let said = |f: &(String, String, u64)| json!({ "id": f.0, "modifiedTime": format!("t{}", f.2) });
+            self.asked.lock().unwrap().push(match (method, &id) {
+                ("GET", None) => "find",
+                ("GET", Some(_)) => "download",
+                ("DELETE", _) => "delete",
+                _ => "upload",
+            });
+            match (method, id) {
+                ("GET", None) => {
+                    let mut files = self.files.lock().unwrap().clone();
+                    files.sort_by_key(|f| std::cmp::Reverse(f.2));
+                    ("200 OK", json!({ "files": files.iter().map(said).collect::<Vec<_>>() }).to_string())
+                }
+                ("GET", Some(id)) => {
+                    let content = self.files.lock().unwrap().iter().find(|f| f.0 == id).unwrap().1.clone();
+                    then(&self.while_downloading);
+                    ("200 OK", content)
+                }
+                ("DELETE", id) => {
+                    self.files.lock().unwrap().retain(|f| Some(&f.0) != id.as_ref());
+                    ("204 X", String::new())
+                }
+                (_, id) => {
+                    then(&self.before_upload);
+                    let now = self.clock.fetch_add(1, Ordering::SeqCst) + 1;
+                    let mut files = self.files.lock().unwrap();
+                    let content = body[body.find("{\"").unwrap()..].to_string();
+                    let at = match id {
+                        Some(id) => files.iter().position(|f| f.0 == id).unwrap(),
+                        None => {
+                            // The library is the second part.
+                            let part = body.split("\r\n\r\n").nth(2).unwrap();
+                            files.push((format!("f{now}"), part[..part.rfind('}').unwrap() + 1].to_string(), now));
+                            return ("200 OK", said(files.last().unwrap()).to_string());
+                        }
+                    };
+                    files[at].1 = content;
+                    files[at].2 = now;
+                    ("200 OK", said(&files[at]).to_string())
+                }
+            }
+        }
+
+        fn put(&self, content: Value) {
+            let now = self.clock.fetch_add(1, Ordering::SeqCst) + 1;
+            *self.files.lock().unwrap() = vec![("f".into(), content.to_string(), now)];
+        }
+
+        fn content(&self) -> Value {
+            serde_json::from_str(&self.files.lock().unwrap().last().unwrap().1).unwrap()
+        }
+
+        /// What was asked since the last time.
+        fn asked(&self) -> Vec<&'static str> {
+            std::mem::take(&mut *self.asked.lock().unwrap())
+        }
+    }
+
+    /// A computer connected to [api], with a library folder of its own.
+    fn computer(name: &str, api: &str, favorites: &str) -> (Arc<Drive>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("lfly-drive-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        library::save(&dir, library::FAVORITES, &songs(favorites)).unwrap();
+        let mut d = Drive::at(dir.clone(), dir.clone(), |_| {});
+        d.api = api.to_string();
+        // Access without a refresh token: nothing here can ask Google.
+        d.token = Mutex::new(Some(("t".into(), SystemTime::now() + Duration::from_secs(60))));
+        d.state = Mutex::new(Saved { enabled: true, ..Default::default() });
+        (Arc::new(d), dir)
+    }
+
+    fn songs(ids: &str) -> Value {
+        ids.split_whitespace().map(|id| json!({ "id": id })).collect()
+    }
+
+    fn said(list: &Value) -> String {
+        list.as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect::<Vec<_>>().join(" ")
+    }
+
+    fn here(dir: &std::path::Path) -> String {
+        said(&library::load(dir).favorites)
     }
 
     #[tokio::test]
     async fn the_backup_is_deleted_or_the_error_said() {
-        let tmp = std::env::temp_dir().join(format!("lfly-drive-delete-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-        let connected = |api: String| {
-            let mut d = Drive::at(tmp.clone(), tmp.clone(), |_| {});
-            d.api = api;
-            // Access without a refresh token: nothing here can ask Google.
-            d.token = Mutex::new(Some(("t".into(), SystemTime::now() + Duration::from_secs(60))));
-            d.state = Mutex::new(Saved { enabled: true, ..Default::default() });
-            d
-        };
-        let (api, _) = fake(1, false);
-        let d = connected(api);
+        let (api, _) = Cloud { down: true, ..Default::default() }.start();
+        let (d, _) = computer("delete-down", &api, "a");
         assert!(d.delete_backup().await.is_err());
         assert!(d.state.lock().await.enabled, "still connected");
-        let (api, left) = fake(2, true);
-        let d = connected(api);
+
+        let (api, cloud) = Cloud::default().start();
+        *cloud.files.lock().unwrap() = vec![("a".into(), "{}".into(), 1), ("b".into(), "{}".into(), 2)];
+        let (d, dir) = computer("delete", &api, "a");
         d.delete_backup().await.unwrap();
-        assert_eq!(*left.lock().unwrap(), 0);
+        assert!(cloud.files.lock().unwrap().is_empty());
         assert!(!d.state.lock().await.enabled);
         assert!(d.sync().await.is_err(), "disconnected");
-        std::fs::remove_dir_all(&tmp).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn two_devices_meet_in_the_file() {
+        let (api, cloud) = Cloud::default().start();
+        let ((a, a_dir), (b, b_dir)) = (computer("meet-a", &api, "a1 both"), computer("meet-b", &api, "b1 both"));
+        assert!(!a.sync().await.unwrap());
+        assert!(b.sync().await.unwrap());
+        assert!(a.sync().await.unwrap());
+        assert_eq!((here(&a_dir), here(&b_dir)), ("b1 a1 both".into(), "b1 a1 both".into()));
+        // A deletion travels, and so does what the next start reads of it.
+        library::save(&a_dir, library::FAVORITES, &songs("b1 both")).unwrap();
+        a.sync().await.unwrap();
+        let mut again = Drive::at(b_dir.clone(), b_dir.clone(), |_| {});
+        again.api = api;
+        again.token = Mutex::new(Some(("t".into(), SystemTime::now() + Duration::from_secs(60))));
+        again.sync().await.unwrap();
+        assert_eq!(here(&b_dir), "b1 both");
+        assert_eq!(cloud.content()["device"], "desktop");
+        for d in [a_dir, b_dir] {
+            std::fs::remove_dir_all(&d).ok();
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_new_is_neither_fetched_nor_sent() {
+        let (api, cloud) = Cloud::default().start();
+        let ((a, a_dir), (b, b_dir)) = (computer("idle-a", &api, "a1 both"), computer("idle-b", &api, "b1 both"));
+        for d in [&a, &b, &a, &b] {
+            d.sync().await.unwrap();
+        }
+        cloud.asked();
+        for d in [&a, &b, &a, &b] {
+            assert!(!d.sync().await.unwrap());
+        }
+        assert_eq!(cloud.asked(), ["find"; 4]);
+        // Another order is each device's own: read here, not sent.
+        library::save(&a_dir, library::FAVORITES, &songs("both a1 b1")).unwrap();
+        a.sync().await.unwrap();
+        assert_eq!(cloud.asked(), ["find", "download"]);
+        // The first sync after a start reads the file once.
+        library::edit(&b_dir, library::FAVORITES, |l| l.insert(0, json!({ "id": "n" }))).unwrap();
+        b.sync().await.unwrap();
+        assert_eq!(cloud.asked(), ["find", "download", "upload"]);
+        a.sync().await.unwrap();
+        assert_eq!(cloud.asked(), ["find", "download"]);
+        assert_eq!(here(&a_dir), "both a1 n b1");
+        for d in [a_dir, b_dir] {
+            std::fs::remove_dir_all(&d).ok();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_song_hearted_during_the_download_stays() {
+        let (api, cloud) = Cloud::default().start();
+        cloud.put(json!({ "favorites": songs("phone") }));
+        let (d, dir) = computer("meanwhile", &api, "a");
+        let there = dir.clone();
+        *cloud.while_downloading.lock().unwrap() = Some(Box::new(move || {
+            library::edit(&there, library::FAVORITES, |l| l.insert(0, json!({ "id": "new" }))).unwrap();
+        }));
+        d.sync().await.unwrap();
+        assert_eq!(here(&dir), "new a phone");
+        assert_eq!(said(&cloud.content()["favorites"]), "new a phone");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn devices_that_write_over_each_other_lose_nothing() {
+        let (api, cloud) = Cloud::default().start();
+        let ((a, a_dir), (b, b_dir)) = (computer("race-a", &api, "x y"), computer("race-b", &api, "x y"));
+        for d in [&a, &b] {
+            d.sync().await.unwrap();
+        }
+        // Both add a song, and A deletes y. A reads the file and, before it writes its own, B does.
+        library::save(&a_dir, library::FAVORITES, &songs("a1 x")).unwrap();
+        library::save(&b_dir, library::FAVORITES, &songs("b1 x y")).unwrap();
+        let other = b.clone();
+        *cloud.before_upload.lock().unwrap() = Some(Box::new(move || {
+            tokio::runtime::Runtime::new().unwrap().block_on(other.sync()).unwrap();
+        }));
+        a.sync().await.unwrap();
+        assert_eq!(said(&cloud.content()["favorites"]), "a1 x", "B's song is not in the file");
+        b.sync().await.unwrap();
+        assert_eq!(here(&b_dir), "b1 a1 x", "but it is still on B, and y is not");
+        a.sync().await.unwrap();
+        assert_eq!(here(&a_dir), "b1 a1 x");
+        for d in [a_dir, b_dir] {
+            std::fs::remove_dir_all(&d).ok();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_older_version_that_wrote_over_the_file_deletes_nothing() {
+        let (api, cloud) = Cloud::default().start();
+        cloud.put(json!({ "favorites": songs("x y") }));
+        let (d, dir) = computer("older", &api, "x y");
+        d.sync().await.unwrap();
+        library::save(&dir, library::FAVORITES, &songs("a1 x y")).unwrap();
+        d.sync().await.unwrap();
+        assert_eq!(said(&cloud.content()["favorites"]), "a1 x y");
+        // An older LFly had read the file before a1 was in it.
+        cloud.put(json!({ "favorites": songs("old x") }));
+        d.sync().await.unwrap();
+        assert_eq!(here(&dir), "a1 old x", "a1 stays; y was deleted there");
+        // One that had read it: what it lacks now, it deleted.
+        cloud.put(json!({ "favorites": songs("old x") }));
+        library::save(&dir, library::FAVORITES, &songs("a2 a1 old x")).unwrap();
+        d.sync().await.unwrap();
+        cloud.put(json!({ "favorites": songs("a2 x") }));
+        d.sync().await.unwrap();
+        assert_eq!(here(&dir), "a2 x");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Three devices that edit at random and often write over each other: no song disappears that
+    /// nobody deleted, none comes back that somebody did, and in the end they are all the same.
+    #[tokio::test]
+    async fn whatever_overlaps_no_song_disappears() {
+        use rand::{rngs::StdRng, SeedableRng};
+        use std::collections::BTreeSet;
+        for seed in 0..6 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let (api, cloud) = Cloud::default().start();
+            let all: Vec<_> = (0..3).map(|i| computer(&format!("random{seed}-{i}"), &api, &format!("k{i} l{i}"))).collect();
+            let mut alive: BTreeSet<String> = (0..3).flat_map(|i| [format!("k{i}"), format!("l{i}")]).collect();
+            for n in 0..40 {
+                let (_, dir) = &all[rng.gen_range(0..3)];
+                let (id, removes, at) = (format!("s{n}"), rng.gen_bool(0.3), rng.gen_range(0..1000usize));
+                library::edit(dir, library::FAVORITES, |l| {
+                    if removes {
+                        let some: Vec<usize> = (0..l.len()).filter(|i| l[*i]["id"].as_str().unwrap().starts_with('s')).collect();
+                        if !some.is_empty() {
+                            alive.remove(l.remove(some[at % some.len()])["id"].as_str().unwrap());
+                        }
+                    } else {
+                        l.insert(at % (l.len() + 1), json!({ "id": id }));
+                        alive.insert(id);
+                    }
+                })
+                .unwrap();
+                let one = rng.gen_range(0..3);
+                if rng.gen_bool(0.5) {
+                    let other = all[(one + rng.gen_range(1..3)) % 3].0.clone();
+                    *cloud.before_upload.lock().unwrap() = Some(Box::new(move || {
+                        tokio::runtime::Runtime::new().unwrap().block_on(other.sync()).unwrap();
+                    }));
+                }
+                all[one].0.sync().await.unwrap();
+                *cloud.before_upload.lock().unwrap() = None;
+            }
+            for _ in 0..3 {
+                for (d, _) in &all {
+                    d.sync().await.unwrap();
+                }
+            }
+            let set = |s: String| s.split(' ').map(String::from).collect::<BTreeSet<_>>();
+            let file = set(said(&cloud.content()["favorites"]));
+            assert_eq!(file, alive, "seed {seed}");
+            for (_, dir) in &all {
+                assert_eq!(set(here(dir)), file, "seed {seed}");
+                std::fs::remove_dir_all(dir).ok();
+            }
+        }
+    }
+
+    #[test]
+    fn another_accounts_file_was_never_met() {
+        // What an older version kept: still read, and nothing said about which merge it was.
+        let old: Saved = serde_json::from_value(json!({ "refreshToken": "r", "email": "x", "enabled": true, "base": { "favorites": ["a"], "playlists": ["p"] }, "lastSync": 5 })).unwrap();
+        assert_eq!((old.base.last.favorites.len(), old.base.last.playlists.len()), (1, 1));
+        assert!(old.base.last.revs.is_empty());
     }
 }
