@@ -1,5 +1,22 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.Durations
+import org.sonora.android.ui.theme.MotionSpecs
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.animateColorAsState
+import org.sonora.android.ui.theme.rememberInstantImage
+import androidx.compose.ui.unit.Constraints
+import org.sonora.android.ui.theme.rememberHeartPulse
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import org.sonora.android.ui.theme.Springs
+import org.sonora.android.ui.components.playerHeroMorph
 import androidx.compose.runtime.collectAsState
 import androidx.compose.material.icons.filled.Speaker
 import androidx.activity.compose.BackHandler
@@ -141,6 +158,7 @@ import org.sonora.android.api.lyrics.sources.LyricsProviderState
 import org.sonora.android.api.lyrics.sources.LyricsSource
 import org.sonora.android.api.Track
 import org.sonora.android.api.TrackMetadata
+import org.sonora.android.api.TranslationStatus
 import org.sonora.android.api.activeLineIndex
 import org.sonora.android.playback.DownloadProgress
 import org.sonora.android.playback.DownloadStatus
@@ -211,6 +229,7 @@ fun PlayerScreenV2(
     metadataLoading: Boolean = false,
     translateLyrics: Boolean = false,
     targetLang: String = "it",
+    lyricsTranslationStatus: TranslationStatus = TranslationStatus.IDLE,
     highlightMode: HighlightMode = HighlightMode.AUTO,
     onToggleTranslate: (Boolean) -> Unit = {},
     onTargetLangChange: (String) -> Unit = {},
@@ -220,8 +239,12 @@ fun PlayerScreenV2(
     lrclibEnabled: Boolean = true,
     onToggleLrclib: (Boolean) -> Unit = {},
     activeLyricsSource: LyricsSource? = null,
+    lyricsSourceOrder: List<LyricsSource> = LyricsSource.offered,
     lyricsProviderStates: Map<LyricsSource, LyricsProviderState> = emptyMap(),
     onSelectLyricsSource: (LyricsSource?) -> Unit = {},
+    lyricsOffsetMs: Long = 0L,
+    onAdjustLyricsOffset: (Long) -> Unit = {},
+    onResetLyricsOffset: () -> Unit = {},
     onQueueTrackClick: (Int) -> Unit = {},
     onQueueRemove: (Int) -> Unit = {},
     onQueueClear: () -> Unit = {},
@@ -232,7 +255,88 @@ fun PlayerScreenV2(
     animatedVisibilityScope: androidx.compose.animation.AnimatedVisibilityScope? = null,
     modifier: Modifier = Modifier
 ) {
+    if (org.sonora.android.ui.theme.LocalInterfaceChoices.current.playerStyle == org.sonora.android.ui.theme.PlayerStyle.GEMINI) {
+        org.sonora.android.ui.variants.gemini.PlayerScreenV2Gemini(
+            playbackState = playbackState,
+            mixPoint = mixPoint,
+            isFavorite = isFavorite,
+            isDisliked = isDisliked,
+            lyrics = lyrics,
+            isLoadingLyrics = isLoadingLyrics,
+            isLyricsOpen = isLyricsOpen,
+            onPlayPause = onPlayPause,
+            onPlayNext = onPlayNext,
+            onPlayPrevious = onPlayPrevious,
+            onSeekTo = onSeekTo,
+            onToggleShuffle = onToggleShuffle,
+            onToggleRepeat = onToggleRepeat,
+            onToggleFavorite = onToggleFavorite,
+            onToggleDislike = onToggleDislike,
+            downloadProgress = downloadProgress,
+            onToggleDownload = onToggleDownload,
+            onAddToPlaylist = onAddToPlaylist,
+            onAddToQueue = onAddToQueue,
+            onPlayNextTrack = onPlayNextTrack,
+            onShareTrack = onShareTrack,
+            sourceActions = sourceActions,
+            onToggleLyrics = onToggleLyrics,
+            onOpenEqualizer = onOpenEqualizer,
+            onOpenAmbient = onOpenAmbient,
+            onOpenParty = onOpenParty,
+            onOpenAlbum = onOpenAlbum,
+            onRequestTrackMetadata = onRequestTrackMetadata,
+            isPartyActive = isPartyActive,
+            playbackOptions = playbackOptions,
+            onArtistClick = onArtistClick,
+            trackMetadata = trackMetadata,
+            metadataLoading = metadataLoading,
+            translateLyrics = translateLyrics,
+            targetLang = targetLang,
+            lyricsTranslationStatus = lyricsTranslationStatus,
+            highlightMode = highlightMode,
+            onToggleTranslate = onToggleTranslate,
+            onTargetLangChange = onTargetLangChange,
+            onHighlightModeChange = onHighlightModeChange,
+            musixmatchEnabled = musixmatchEnabled,
+            onToggleMusixmatch = onToggleMusixmatch,
+            lrclibEnabled = lrclibEnabled,
+            onToggleLrclib = onToggleLrclib,
+            activeLyricsSource = activeLyricsSource,
+            lyricsSourceOrder = lyricsSourceOrder,
+            lyricsProviderStates = lyricsProviderStates,
+            onSelectLyricsSource = onSelectLyricsSource,
+            lyricsOffsetMs = lyricsOffsetMs,
+            onAdjustLyricsOffset = onAdjustLyricsOffset,
+            onResetLyricsOffset = onResetLyricsOffset,
+            onQueueTrackClick = onQueueTrackClick,
+            onQueueRemove = onQueueRemove,
+            onQueueClear = onQueueClear,
+            onQueueMove = onQueueMove,
+            autoplayEnabled = autoplayEnabled,
+            onToggleAutoplay = onToggleAutoplay,
+            sharedTransitionScope = sharedTransitionScope,
+            animatedVisibilityScope = animatedVisibilityScope,
+            modifier = modifier
+        )
+        return
+    }
     val currentTrack = playbackState.currentTrack ?: return
+    // Every transport and toggle in the player answers with its own haptic.
+    val feel = rememberLFlyHaptics()
+    @Suppress("NAME_SHADOWING")
+    val onPlayPause = { feel.play(if (playbackState.isPlaying) Haptic.Pause else Haptic.Play); onPlayPause() }
+    @Suppress("NAME_SHADOWING")
+    val onPlayNext = { feel.play(Haptic.SkipNext); onPlayNext() }
+    @Suppress("NAME_SHADOWING")
+    val onPlayPrevious = { feel.play(Haptic.SkipPrevious); onPlayPrevious() }
+    @Suppress("NAME_SHADOWING")
+    val onToggleShuffle = { feel.play(Haptic.Select); onToggleShuffle() }
+    @Suppress("NAME_SHADOWING")
+    val onToggleRepeat = { feel.play(Haptic.Select); onToggleRepeat() }
+    @Suppress("NAME_SHADOWING")
+    val onToggleFavorite = { t: Track -> feel.play(if (isFavorite) Haptic.ToggleOff else Haptic.ToggleOn); onToggleFavorite(t) }
+    @Suppress("NAME_SHADOWING")
+    val onToggleDislike = { t: Track -> feel.play(Haptic.Tap); onToggleDislike(t) }
     val scheme = LocalBackgroundScheme.current
     val gradient = rememberArtworkGradient(currentTrack.artworkUrl, scheme.accent)
 
@@ -258,7 +362,7 @@ fun PlayerScreenV2(
         } else {
             queueProgress.animateTo(
                 targetValue = target,
-                animationSpec = tween(420, easing = FastOutSlowInEasing)
+                animationSpec = tween(400, easing = FastOutSlowInEasing)
             )
         }
     }
@@ -290,6 +394,22 @@ fun PlayerScreenV2(
     }
 
     val coverFraction = 0.56f
+    val immersive = org.sonora.android.ui.theme.LocalInterfaceChoices.current.playerStyle ==
+        org.sonora.android.ui.theme.PlayerStyle.IMMERSIVE
+    // Immersive: the sleeve is a card that settles back a little while the song is paused.
+    val pausedScale by animateFloatAsState(
+        targetValue = if (!immersive || playbackState.isPlaying) 1f else 0.84f,
+        animationSpec = if (motion.reduceMotion) tween(0) else spring(dampingRatio = 0.72f, stiffness = 300f),
+        label = "immersiveCoverPause"
+    )
+    val breathing = if (immersive && !motion.reduceMotion) {
+        rememberInfiniteTransition(label = "immersiveBackdrop").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(14_000, easing = LinearEasing), androidx.compose.animation.core.RepeatMode.Reverse),
+            label = "immersiveBackdropDrift"
+        )
+    } else null
 
     BoxWithConstraints(
         modifier = modifier
@@ -342,12 +462,25 @@ fun PlayerScreenV2(
                 ) { artworkUrl ->
                     if (!artworkUrl.isNullOrBlank()) {
                         AsyncImage(
-                            model = artworkUrl,
+                            model = rememberInstantImage(artworkUrl),
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .blur(64.dp)
+                                .then(
+                                    if (immersive) {
+                                        Modifier.graphicsLayer {
+                                            // A slow drift: the blurred cover breathes behind the card.
+                                            val t = breathing?.value ?: 0.5f
+                                            val scale = 1.12f + 0.10f * t
+                                            scaleX = scale
+                                            scaleY = scale
+                                            translationX = (t - 0.5f) * 36.dp.toPx()
+                                            rotationZ = (t - 0.5f) * 4f
+                                        }
+                                    } else Modifier
+                                )
+                                .blur(if (immersive) 40.dp else 64.dp)
                         )
                     }
                 }
@@ -360,9 +493,11 @@ fun PlayerScreenV2(
                 canGoPrevious = playbackState.hasPrevious,
                 canGoNext = playbackState.hasNext,
                 gradient = gradient,
+                bottomFade = !immersive,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(coverHeight)
+                    .playerHeroMorph()
                     .graphicsLayer {
                         val p = queueSlide
                         val scale = 1f + (heroScale - 1f) * p
@@ -372,6 +507,27 @@ fun PlayerScreenV2(
                         translationX = thumbStartPx * p
                         translationY = thumbTopPx * p
                     }
+                    .then(
+                        if (immersive) {
+                            Modifier
+                                .immersiveCardInset(
+                                    top = statusBarTop + 60.dp,
+                                    side = 28.dp,
+                                    bottom = 10.dp,
+                                    collapse = { queueSlide }
+                                )
+                                .graphicsLayer {
+                                    // The thumbnail in the queue header stays full size while paused.
+                                    val scale = 1f - (1f - pausedScale) * (1f - queueSlide)
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                                .shadow(28.dp, RoundedCornerShape(14.dp), ambientColor = Color.Black, spotColor = Color.Black)
+                                .clip(RoundedCornerShape(14.dp))
+                        } else Modifier
+                    )
+                    // Immersive: the card sits above the scrim that darkens the backdrop.
+                    .zIndex(if (immersive) 1f else 0f)
                     .align(Alignment.TopCenter),
                 onPrevious = onPlayPrevious,
                 onNext = onPlayNext
@@ -383,14 +539,23 @@ fun PlayerScreenV2(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            (coverFraction - 0.18f).coerceAtLeast(0f) to Color.Transparent,
-                            coverFraction to Color.Black.copy(alpha = 0.36f),
-                            0.66f to Color.Black.copy(alpha = 0.64f),
-                            0.86f to Color.Black.copy(alpha = 0.84f),
-                            1f to Color.Black.copy(alpha = 0.94f)
-                        )
+                        if (immersive) {
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.30f),
+                                coverFraction to Color.Black.copy(alpha = 0.46f),
+                                0.80f to Color.Black.copy(alpha = 0.72f),
+                                1f to Color.Black.copy(alpha = 0.88f)
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                (coverFraction - 0.18f).coerceAtLeast(0f) to Color.Transparent,
+                                coverFraction to Color.Black.copy(alpha = 0.36f),
+                                0.66f to Color.Black.copy(alpha = 0.64f),
+                                0.86f to Color.Black.copy(alpha = 0.84f),
+                                1f to Color.Black.copy(alpha = 0.94f)
+                            )
+                        }
                     )
             )
 
@@ -502,7 +667,21 @@ fun PlayerScreenV2(
                         onOpenParty = onOpenParty,
                         isPartyActive = isPartyActive
                     )
-                    Spacer(modifier = Modifier.height(44.dp))
+                    // Playing on another device: Spotify's green "Playing on …" under the controls.
+                    val elsewhere = org.sonora.android.ui.components.rememberPlayingElsewhere()
+                    if (elsewhere != null) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            org.sonora.android.ui.components.PlayingOnBar(
+                                elsewhere = elsewhere,
+                                playing = playbackState.isPlaying,
+                                onClick = openAudioOutput,
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    } else {
+                        Spacer(modifier = Modifier.height(44.dp))
+                    }
                 }
             }
 
@@ -591,8 +770,11 @@ fun PlayerScreenV2(
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(6f),
-            enter = fadeIn(tween(260)) + slideInVertically(tween(320)) { it / 4 },
-            exit = fadeOut(tween(220)) + slideOutVertically(tween(220)) { it / 4 }
+            // Reduce Motion: the lyrics only fade.
+            enter = if (motion.reduceMotion) fadeIn(MotionSpecs.enter(Durations.MICRO))
+            else fadeIn(tween(240)) + slideInVertically(tween(400)) { it / 4 },
+            exit = if (motion.reduceMotion) fadeOut(MotionSpecs.exit(Durations.MICRO))
+            else fadeOut(tween(240)) + slideOutVertically(tween(240)) { it / 4 }
         ) {
             LyricsView(
                 track = currentTrack,
@@ -601,6 +783,7 @@ fun PlayerScreenV2(
                 playbackState = playbackState,
                 translateLyrics = translateLyrics,
                 targetLang = targetLang,
+                translationStatus = lyricsTranslationStatus,
                 highlightMode = highlightMode,
                 onToggleTranslate = onToggleTranslate,
                 onTargetLangChange = onTargetLangChange,
@@ -610,8 +793,12 @@ fun PlayerScreenV2(
                 lrclibEnabled = lrclibEnabled,
                 onToggleLrclib = onToggleLrclib,
                 activeSource = activeLyricsSource,
+                sourceOrder = lyricsSourceOrder,
                 providerStates = lyricsProviderStates,
                 onSelectLyricsSource = onSelectLyricsSource,
+                lyricsOffsetMs = lyricsOffsetMs,
+                onAdjustLyricsOffset = onAdjustLyricsOffset,
+                onResetLyricsOffset = onResetLyricsOffset,
                 onSeekTo = onSeekTo,
                 onPlayPause = onPlayPause,
                 onPlayPrevious = onPlayPrevious,
@@ -632,13 +819,14 @@ private fun HeroCover(
     canGoNext: Boolean,
     gradient: ArtworkGradient,
     modifier: Modifier = Modifier,
+    bottomFade: Boolean = true,
     onPrevious: () -> Unit,
     onNext: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val offset = remember { Animatable(0f) }
     var widthPx by remember { mutableFloatStateOf(1f) }
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberLFlyHaptics()
     val peek = when {
         offset.value > 0f -> previousTrack
         offset.value < 0f -> nextTrack
@@ -647,7 +835,7 @@ private fun HeroCover(
 
     Box(
         modifier = modifier
-            .artworkBottomFade()
+            .then(if (bottomFade) Modifier.artworkBottomFade() else Modifier)
             .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(canGoPrevious, canGoNext) {
                 detectHorizontalDragGestures(
@@ -656,11 +844,10 @@ private fun HeroCover(
                         val current = offset.value
                         scope.launch {
                             if (kotlin.math.abs(current) > threshold) {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 val forward = current < 0f
                                 offset.animateTo(
                                     targetValue = if (forward) -widthPx else widthPx,
-                                    animationSpec = tween(180)
+                                    animationSpec = tween(160)
                                 )
                                 if (forward) {
                                     if (canGoNext) onNext()
@@ -669,7 +856,7 @@ private fun HeroCover(
                                 }
                                 offset.snapTo(0f)
                             } else {
-                                offset.animateTo(0f, tween(180))
+                                offset.animateTo(0f, tween(160))
                             }
                         }
                     },
@@ -691,7 +878,7 @@ private fun HeroCover(
         val progress = (kotlin.math.abs(offset.value) / widthPx).coerceIn(0f, 1f)
         if (peek != null && progress > 0f) {
             AsyncImage(
-                model = peek.artworkUrl,
+                model = rememberInstantImage(peek.artworkUrl),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -726,7 +913,7 @@ private fun HeroCover(
                         )
                     } else {
                         AsyncImage(
-                            model = artworkUrl,
+                            model = rememberInstantImage(artworkUrl),
                             contentDescription = title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -824,7 +1011,7 @@ private fun TrackMetaRow(
                 track = track,
                 style = MaterialTheme.typography.bodyLarge.copy(
                     fontWeight = FontWeight.Normal,
-                    fontSize = 19.sp,
+                    fontSize = 20.sp,
                     lineHeight = 24.sp,
                     letterSpacing = (-0.38).sp
                 ),
@@ -836,14 +1023,7 @@ private fun TrackMetaRow(
         }
         }
 
-        val heartScale by animateFloatAsState(
-            targetValue = if (isFavorite) 1.10f else 1f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMedium
-            ),
-            label = "playerHeartScale"
-        )
+        val heartPulse = rememberHeartPulse(isFavorite)
         BareIconButton(
             onClick = onToggleFavorite,
             enabled = controlsAlpha > 0.2f,
@@ -858,8 +1038,9 @@ private fun TrackMetaRow(
                 modifier = Modifier
                     .size(26.dp)
                     .graphicsLayer {
-                        scaleX = heartScale
-                        scaleY = heartScale
+                        val beat = heartPulse()
+                        scaleX = beat
+                        scaleY = beat
                     }
             )
         }
@@ -920,13 +1101,40 @@ private fun SeekSection(
 ) {
     var isUserSeeking by remember { mutableStateOf(false) }
     var seekProgress by remember { mutableFloatStateOf(0f) }
+    // After a release the bar holds where the finger left it until playback gets there (or a
+    // short timeout), instead of snapping back to the old position for a moment.
+    // Tied to the track: a seek near the end must not hold the bar on the next song.
+    var pendingSeekMs by remember(playbackState.currentTrack?.id) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(pendingSeekMs) {
+        if (pendingSeekMs != null) {
+            kotlinx.coroutines.delay(SEEK_HOLD_TIMEOUT_MS)
+            pendingSeekMs = null
+        }
+    }
+    val holdingSeek = pendingSeekMs?.let { kotlin.math.abs(playbackState.positionMs - it) >= SEEK_SETTLE_MS } == true
+    // Once playback got there the hold is over: at 2x it would move past the margin before the
+    // timeout and pull the bar back.
+    LaunchedEffect(holdingSeek, pendingSeekMs) {
+        if (!holdingSeek) pendingSeekMs = null
+    }
+    val showSeek = isUserSeeking || holdingSeek
     val durationMs = playbackState.durationMs.coerceAtLeast(1L)
-    val progress = if (isUserSeeking) {
+    val progress = if (showSeek) {
         seekProgress
     } else {
         (playbackState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     }
-    val shownPositionMs = if (isUserSeeking) (seekProgress * durationMs).toLong() else playbackState.positionMs
+    val shownPositionMs = if (showSeek) (seekProgress * durationMs).toLong() else playbackState.positionMs
+    // The scrubber answers the finger: the track thickens and the time brightens while seeking.
+    val seekSpec = if (LocalMotionPreferences.current.reduceMotion) snap<Float>() else Springs.snappy()
+    val trackScale by animateFloatAsState(if (isUserSeeking) SEEK_ACTIVE_TRACK_SCALE else 1f, seekSpec, label = "seekTrack")
+    val timeScale by animateFloatAsState(if (isUserSeeking) SEEK_ACTIVE_TIME_SCALE else 1f, seekSpec, label = "seekTime")
+    val timeColor by animateColorAsState(
+        if (isUserSeeking) ink else inkSecondary,
+        MotionSpecs.enter(Durations.MICRO),
+        label = "seekTimeColor"
+    )
+    val seekHaptics = rememberLFlyHaptics()
     // The planned transition, as fractions of the song: a bubble where it starts, a tint while it lasts.
     val mix = mixPoint
         ?.takeIf { it.trackId == playbackState.currentTrack?.id && playbackState.durationMs > 0 }
@@ -938,12 +1146,19 @@ private fun SeekSection(
         Slider(
             value = progress,
             onValueChange = {
+                // A tick as the finger crosses the start of the planned mix.
+                val bubble = mix?.first
+                if (isUserSeeking && bubble != null && (seekProgress - bubble) * (it - bubble) < 0f) {
+                    seekHaptics.play(Haptic.Tick)
+                }
                 isUserSeeking = true
                 seekProgress = it
             },
             onValueChangeFinished = {
                 isUserSeeking = false
-                onSeekTo((seekProgress * durationMs).toLong())
+                val target = (seekProgress * durationMs).toLong()
+                pendingSeekMs = target
+                onSeekTo(target)
             },
             colors = SliderDefaults.colors(
                 thumbColor = Color.Transparent,
@@ -968,6 +1183,9 @@ private fun SeekSection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp)
+                            .graphicsLayer {
+                                scaleY = trackScale
+                            }
                             .clip(RoundedCornerShape(50))
                             .background(ink.copy(alpha = 0.18f)),
                         contentAlignment = Alignment.CenterStart
@@ -1013,7 +1231,12 @@ private fun SeekSection(
             Text(
                 text = formatPlayerTime(shownPositionMs),
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                color = inkSecondary
+                color = timeColor,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = timeScale
+                    scaleY = timeScale
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
             )
             playbackState.streamProvider?.takeIf { it.isNotBlank() }?.let { provider ->
                 Text(
@@ -1028,11 +1251,24 @@ private fun SeekSection(
             Text(
                 text = formatPlayerTime(playbackState.durationMs),
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                color = inkSecondary
+                color = timeColor,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = timeScale
+                    scaleY = timeScale
+                    transformOrigin = TransformOrigin(1f, 0.5f)
+                }
             )
         }
     }
 }
+
+/** The seek track thickens to this while the finger is on it (6 dp -> 10 dp). */
+private const val SEEK_ACTIVE_TRACK_SCALE = 1.67f
+private const val SEEK_ACTIVE_TIME_SCALE = 1.08f
+/** After a seek, the bar holds the target until playback is this close to it... */
+private const val SEEK_SETTLE_MS = 1500L
+/** ...or this long has passed. */
+private const val SEEK_HOLD_TIMEOUT_MS = 1500L
 
 @Composable
 private fun TransportRow(
@@ -1043,24 +1279,20 @@ private fun TransportRow(
     onPrevious: () -> Unit,
     onNext: () -> Unit
 ) {
+    val playLabel = stringResource(R.string.player_play)
+    val pauseLabel = stringResource(R.string.player_pause)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(
-            onClick = onPrevious,
-            modifier = Modifier
-                .size(62.dp)
-                .pressScale()
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.flamingo_rewind),
-                contentDescription = stringResource(R.string.player_previous),
-                tint = ink,
-                modifier = Modifier.size(38.dp)
-            )
-        }
+        TransportSkipButton(
+            painter = painterResource(R.drawable.flamingo_rewind),
+            contentDescription = stringResource(R.string.player_previous),
+            ink = ink,
+            direction = -1,
+            onClick = onPrevious
+        )
 
         Box(modifier = Modifier.size(76.dp), contentAlignment = Alignment.Center) {
             if (playbackState.isLoading) {
@@ -1070,39 +1302,124 @@ private fun TransportRow(
                     modifier = Modifier.size(44.dp)
                 )
             } else {
-                IconButton(
-                    onClick = onPlayPause,
+                val playSource = remember { MutableInteractionSource() }
+                TransportBubble(source = playSource, ink = ink, size = 76.dp)
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(72.dp)
-                        .pressScale()
+                        .size(76.dp)
+                        .pressScale(playSource, pressedScale = 0.86f)
+                        .clickable(
+                            interactionSource = playSource,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = onPlayPause
+                        )
+                        .semantics {
+                            contentDescription = if (playbackState.isPlaying) pauseLabel else playLabel
+                        }
                 ) {
-                    Icon(
-                        painter = painterResource(
-                            if (playbackState.isPlaying) R.drawable.flamingo_pause else R.drawable.flamingo_play
-                        ),
-                        contentDescription = if (playbackState.isPlaying) {
-                            stringResource(R.string.player_pause)
-                        } else {
-                            stringResource(R.string.player_play)
+                    // Pause and play trade places: the old glyph shrinks away as the new one
+                    // grows in, so the button reads as one control changing state.
+                    AnimatedContent(
+                        targetState = playbackState.isPlaying,
+                        transitionSpec = {
+                            (fadeIn(tween(160)) + scaleIn(spring(dampingRatio = 0.6f, stiffness = 520f), initialScale = 0.5f)) togetherWith
+                                (fadeOut(tween(110)) + scaleOut(tween(140), targetScale = 0.5f))
                         },
-                        tint = ink,
-                        modifier = Modifier.size(46.dp)
-                    )
+                        label = "transportPlayPause"
+                    ) { playing ->
+                        Icon(
+                            painter = painterResource(if (playing) R.drawable.flamingo_pause else R.drawable.flamingo_play),
+                            contentDescription = null,
+                            tint = ink,
+                            modifier = Modifier.size(46.dp)
+                        )
+                    }
                 }
             }
         }
 
-        IconButton(
-            onClick = onNext,
+        TransportSkipButton(
+            painter = painterResource(R.drawable.flamingo_fforward),
+            contentDescription = stringResource(R.string.player_next),
+            ink = ink,
+            direction = 1,
+            onClick = onNext
+        )
+    }
+}
+
+/** The soft disc that lights up behind a transport button while it is held, as on iOS. */
+@Composable
+private fun TransportBubble(source: MutableInteractionSource, ink: Color, size: Dp) {
+    val pressed by source.collectIsPressedAsState()
+    val alpha by animateFloatAsState(
+        targetValue = if (pressed) 0.14f else 0f,
+        animationSpec = if (pressed) tween(60) else tween(260),
+        label = "transportBubble"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 1f else 0.8f,
+        animationSpec = if (pressed) spring(dampingRatio = 1f, stiffness = 1200f) else tween(260),
+        label = "transportBubbleScale"
+    )
+    Box(
+        Modifier
+            .size(size)
+            .graphicsLayer {
+                this.alpha = alpha
+                scaleX = scale
+                scaleY = scale
+            }
+            .background(ink, CircleShape)
+    )
+}
+
+/**
+ * Previous / next: the glyph sinks under the finger and, on a tap, darts a few dp the way the
+ * song is going before springing home.
+ */
+@Composable
+private fun TransportSkipButton(
+    painter: androidx.compose.ui.graphics.painter.Painter,
+    contentDescription: String,
+    ink: Color,
+    direction: Int,
+    onClick: () -> Unit
+) {
+    val source = remember { MutableInteractionSource() }
+    val nudge = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val reduceMotion = LocalMotionPreferences.current.reduceMotion
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(66.dp)) {
+        TransportBubble(source = source, ink = ink, size = 62.dp)
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(62.dp)
-                .pressScale()
+                .pressScale(source, pressedScale = 0.84f)
+                .clickable(
+                    interactionSource = source,
+                    indication = null,
+                    role = Role.Button,
+                    onClickLabel = contentDescription
+                ) {
+                    onClick()
+                    if (!reduceMotion) scope.launch {
+                        nudge.snapTo(0f)
+                        nudge.animateTo(1f, tween(90, easing = FastOutLinearInEasing))
+                        nudge.animateTo(0f, spring(dampingRatio = 0.5f, stiffness = 380f))
+                    }
+                }
         ) {
             Icon(
-                painter = painterResource(R.drawable.flamingo_fforward),
-                contentDescription = stringResource(R.string.player_next),
+                painter = painter,
+                contentDescription = contentDescription,
                 tint = ink,
-                modifier = Modifier.size(38.dp)
+                modifier = Modifier
+                    .size(38.dp)
+                    .graphicsLayer { translationX = nudge.value * direction * 7.dp.toPx() }
             )
         }
     }
@@ -1160,6 +1477,8 @@ private fun CurrentLyricStrip(
     val shown = when {
         isLoading -> stringResource(R.string.lyrics_loading)
         activeText != null -> activeText
+        // Lyrics are there, the voice just hasn't started (or is in a break): a note, not "not found".
+        lines.isNotEmpty() -> "♪"
         else -> stringResource(R.string.lyrics_not_found)
     }
     val timed = activeLine != null && activeLine.text.isNotBlank()
@@ -1196,7 +1515,7 @@ private fun CurrentLyricStrip(
         modifier = Modifier
             .fillMaxWidth()
             .height(30.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 2.dp),
         contentAlignment = Alignment.CenterStart
@@ -1367,7 +1686,7 @@ private fun PlayerActionRow(
                         PillSegment(
                             icon = listeningIcon,
                             description = stringResource(R.string.audio_output_title),
-                            tint = if (elsewhere) accent else inkSecondary,
+                            tint = if (elsewhere) org.sonora.android.ui.components.ConnectGreen else inkSecondary,
                             highlighted = elsewhere,
                             onClick = onOpenOutput,
                         )
@@ -1581,4 +1900,31 @@ private fun formatPlayerTime(millis: Long): String {
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60
     return String.format("%d:%02d", minutes, seconds)
+}
+
+/**
+ * Immersive player: shrinks the full-width cover slot to a centred square card, [top] below the
+ * slot's top edge and [side] in from its sides. [collapse] (0..1, the queue opening) eases the
+ * inset back to nothing so the card lands exactly on the queue's thumbnail.
+ */
+private fun Modifier.immersiveCardInset(
+    top: Dp,
+    side: Dp,
+    bottom: Dp,
+    collapse: () -> Float
+): Modifier = layout { measurable, constraints ->
+    val width = constraints.maxWidth
+    val height = constraints.maxHeight
+    val keep = 1f - collapse().coerceIn(0f, 1f)
+    val topPx = top.toPx() * keep
+    val squareSide = minOf(width - side.toPx() * 2f, height - top.toPx() - bottom.toPx()).coerceAtLeast(1f)
+    val cardW = (width - (width - squareSide) * keep).toInt().coerceAtLeast(1)
+    val cardH = (height - (height - squareSide) * keep).toInt().coerceAtLeast(1)
+    val placeable = measurable.measure(Constraints.fixed(cardW, cardH))
+    layout(width, height) {
+        // Centred in the room left between the header and the title.
+        val room = (height - top.toPx() - bottom.toPx() - squareSide).coerceAtLeast(0f)
+        val y = (topPx + room / 2f * keep).toInt().coerceAtMost(height - cardH)
+        placeable.place(((width - cardW) / 2f * keep).toInt(), y)
+    }
 }

@@ -1,5 +1,8 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import org.sonora.android.ui.theme.Springs
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -383,6 +386,16 @@ fun BitchordPlayerScreen(
                     onOpenParty = onOpenParty,
                     isPartyActive = isPartyActive
                 )
+                org.sonora.android.ui.components.rememberPlayingElsewhere()?.let { elsewhere ->
+                    Spacer(Modifier.height(12.dp))
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        org.sonora.android.ui.components.PlayingOnBar(
+                            elsewhere = elsewhere,
+                            playing = playbackState.isPlaying,
+                            onClick = openAudioOutput,
+                        )
+                    }
+                }
             }
         }
 
@@ -474,8 +487,8 @@ fun BitchordPlayerScreen(
         AnimatedVisibility(
             visible = isLyricsOpen,
             modifier = Modifier.fillMaxSize(),
-            enter = fadeIn(tween(240)) + slideInVertically(tween(360, easing = FastOutSlowInEasing)) { it / 5 },
-            exit = fadeOut(tween(200)) + slideOutVertically(tween(240)) { it / 5 }
+            enter = fadeIn(tween(240)) + slideInVertically(tween(400, easing = FastOutSlowInEasing)) { it / 5 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(240)) { it / 5 }
         ) {
             LyricsView(
                 track = track,
@@ -540,7 +553,7 @@ private fun BitHeroArtwork(
     val scope = rememberCoroutineScope()
     val offset = remember { Animatable(0f) }
     var widthPx by remember { mutableFloatStateOf(1f) }
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberLFlyHaptics()
     val peek = when {
         offset.value > 0f -> previous
         offset.value < 0f -> next
@@ -561,17 +574,17 @@ private fun BitHeroArtwork(
                         val current = offset.value
                         scope.launch {
                             if (kotlin.math.abs(current) > threshold) {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                haptics.play(Haptic.LongPress)
                                 val forward = current < 0f
                                 offset.animateTo(
                                     targetValue = if (forward) -widthPx else widthPx,
-                                    animationSpec = tween(180)
+                                    animationSpec = tween(160)
                                 )
                                 if (forward && canNext) onNext()
                                 if (!forward && canPrevious) onPrevious()
                                 offset.snapTo(0f)
                             } else {
-                                offset.animateTo(0f, tween(180))
+                                offset.animateTo(0f, tween(160))
                             }
                         }
                     },
@@ -679,7 +692,7 @@ private fun BitCredits(
     ) {
         Crossfade(
             targetState = track.id,
-            animationSpec = tween(300),
+            animationSpec = tween(240),
             modifier = Modifier.weight(1f),
             label = "bitCredits"
         ) {
@@ -717,7 +730,7 @@ private fun BitCredits(
         Spacer(Modifier.width(10.dp))
         val scale by animateFloatAsState(
             targetValue = if (isFavorite) 1.10f else 1f,
-            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+            animationSpec = Springs.bouncy(),
             label = "bitHeart"
         )
         BitCircleGlyph(
@@ -783,6 +796,7 @@ private fun BitCurrentLyric(
     val text = when {
         isLoading -> stringResource(R.string.lyrics_loading)
         active != null -> active
+        lines.isNotEmpty() -> "♪"
         else -> stringResource(R.string.lyrics_not_found)
     }
     Box(
@@ -794,7 +808,7 @@ private fun BitCurrentLyric(
     ) {
         Crossfade(
             targetState = text,
-            animationSpec = tween(220),
+            animationSpec = tween(240),
             label = "bitLyric"
         ) { shown ->
             Text(
@@ -827,7 +841,7 @@ private fun BitScrubber(
     val shownMs = if (dragging) (dragValue * duration).toLong() else playbackState.positionMs
     val height by animateDpAsState(
         targetValue = if (dragging) ScrubActive else ScrubIdle,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = Springs.bouncy(),
         label = "bitScrubHeight"
     )
     val sheen = rememberInfiniteTransition(label = "bitSheen")
@@ -997,7 +1011,7 @@ private fun BitTransportGlyph(
     enabled: Boolean,
     onClick: () -> Unit
 ) {
-    val alpha by animateFloatAsState(if (enabled) 1f else 0.3f, label = "bitTransportAlpha")
+    val alpha by animateFloatAsState(if (enabled) 1f else 0.3f, tween(160), label = "bitTransportAlpha")
     Box(
         modifier = Modifier
             .size(touch)
@@ -1055,7 +1069,7 @@ private fun BitActionRow(
             )
             Crossfade(
                 targetState = queueOpen,
-                animationSpec = tween(220),
+                animationSpec = tween(240),
                 modifier = Modifier.align(Alignment.Center),
                 label = "bitPill"
             ) { showQueue ->
@@ -1083,10 +1097,11 @@ private fun BitActionRow(
                             onClick = onToggleAutoplay
                         )
                     } else {
+                        val (listeningIcon, elsewhere) = org.sonora.android.ui.components.rememberListeningIcon()
                         BitPillSegment(
-                            icon = Icons.Default.Headphones,
+                            icon = listeningIcon,
                             description = stringResource(R.string.audio_output_title),
-                            highlighted = false,
+                            highlighted = elsewhere,
                             onClick = onOpenOutput
                         )
                         BitPillDivider()
@@ -1184,7 +1199,7 @@ private fun BitPillSegment(
         contentAlignment = Alignment.Center
     ) {
         if (icon != null) {
-            Crossfade(targetState = icon, animationSpec = tween(200), label = "bitPillIcon") { shown ->
+            Crossfade(targetState = icon, animationSpec = tween(160), label = "bitPillIcon") { shown ->
                 Icon(
                     imageVector = shown,
                     contentDescription = description,

@@ -1,0 +1,218 @@
+rules_version = '2';
+// LFly chat. A profile, its friend code and its @username are written only by their owner; what a
+// listener shares they are playing is read only by their friends; a conversation and its messages
+// are read and written only by its two members, and a message only as its sender.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null; }
+
+    // A photo from a listener: only a real JPEG ("/9j/" is FF D8 FF in base64), never another format.
+    function jpegUri(s, maxLen) {
+      return s is string && s.size() > 27 && s.size() <= maxLen
+        && s[0:27] == 'data:image/jpeg;base64,/9j/';
+    }
+
+    // A friend: someone this listener has a conversation with (chat ids are the two uids, sorted).
+    function isFriendOf(uid) {
+      let me = request.auth.uid;
+      let id = me < uid ? me + '_' + uid : uid + '_' + me;
+      return exists(/databases/$(db)/documents/chats/$(id));
+    }
+
+    // Read one at a time by id (a friend's name and photo), never listed: nobody can download
+    // the list of LFly's users.
+    match /users/{uid} {
+      function profileOk() {
+        let d = request.resource.data;
+        let name = d.get('username', '');
+        return d.get('name', '') is string && d.get('name', '').size() <= 60
+          && d.get('bio', '') is string && d.get('bio', '').size() <= 150
+          && d.get('artists', []) is list && d.get('artists', []).size() <= 10
+          // Friend code belongs in users/{uid}/private/meta, never newly written to the public doc.
+          && (!('code' in d) || (resource != null && d.code == resource.data.get('code', null)))
+          // A chosen photo: a small JPEG kept in the profile itself.
+          && (!('photoCustom' in d) || jpegUri(d.photoCustom, 120000))
+          // The Google photo: only an address on Google's own image host.
+          && (!('photo' in d) || d.photo == null
+            || (d.photo is string && d.photo.size() <= 512 && d.photo.matches('^https://([a-z0-9-]+[.])*googleusercontent[.]com/.*$')))
+          && name is string
+          && (name == '' || getAfter(/databases/$(db)/documents/usernames/$(name)).data.uid == request.auth.uid);
+      }
+      allow get: if signedIn();
+      allow create, update: if signedIn() && request.auth.uid == uid && profileOk();
+      allow delete: if signedIn() && request.auth.uid == uid;
+
+      // Private account metadata (friend code): only the owner can read or write it.
+      match /private/{doc} {
+        allow read, write: if signedIn() && request.auth.uid == uid;
+      }
+
+      // What the listener is playing, their most played songs, their friends list, their note and
+      // whether they are online, only when they choose to show them, and only to their friends.
+      match /shared/{doc} {
+        allow get: if signedIn() && (request.auth.uid == uid || isFriendOf(uid));
+        allow delete: if signedIn() && request.auth.uid == uid && doc in ['now', 'card', 'friends', 'note', 'presence'];
+        allow create, update: if signedIn() && request.auth.uid == uid
+          && (doc in ['now', 'card', 'friends']
+            || (doc == 'presence' && request.resource.data.state in ['app', 'music', 'away'])
+            || (doc == 'note' && request.resource.data.get('text', '') is string
+              && request.resource.data.get('text', '').size() <= 60));
+      }
+
+      // End-to-end chat keys: one public X25519 + Ed25519 pair per device. Private keys never
+      // leave the device. Friends read them to encrypt messages; only the owner adds or removes.
+      match /devices/{dev} {
+        function keyOk(k) { return k is string && k.matches('^[A-Za-z0-9+/]{43}=$'); }
+        function deviceOk() {
+          let d = request.resource.data;
+          return d.keys().hasOnly(['x25519', 'ed25519', 'name', 'platform', 'addedAt'])
+            && keyOk(d.x25519) && keyOk(d.ed25519)
+            && d.get('name', '') is string && d.get('name', '').size() <= 60
+            && d.get('platform', '') in ['', 'android', 'desktop', 'ios'];
+        }
+        allow read: if signedIn() && (request.auth.uid == uid || isFriendOf(uid));
+        allow create: if signedIn() && request.auth.uid == uid && deviceOk();
+        // Keys of a device never change (old messages are verified with them): only its name.
+        allow update: if signedIn() && request.auth.uid == uid && deviceOk()
+          && request.resource.data.x25519 == resource.data.x25519
+          && request.resource.data.ed25519 == resource.data.ed25519;
+        allow delete: if signedIn() && request.auth.uid == uid;
+      }
+
+      // Moments: a photo taken while listening, with the song. Seen only by friends; posted and
+      // deleted only by the owner, never changed.
+      match /moments/{id} {
+        allow read: if signedIn() && (request.auth.uid == uid || isFriendOf(uid));
+        allow create: if signedIn() && request.auth.uid == uid
+          && jpegUri(request.resource.data.image, 400000)
+          && request.resource.data.get('caption', '') is string
+          && request.resource.data.get('caption', '').size() <= 120;
+        allow delete: if signedIn() && request.auth.uid == uid;
+      }
+    }
+
+    // Friend code -> user, so a friend can be added by the code they read out.
+    // Looked up by the exact code only, never listed: the codes cannot be collected to message
+    // strangers.
+    match /codes/{code} {
+      allow get: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && code.matches('^[A-Z2-9]{4}-[A-Z2-9]{4}$');
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    // @username -> user: one owner per name. Looked up by the exact name only, never listed.
+    match /usernames/{name} {
+      allow get: if signedIn();
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid
+        && name.matches('^[a-z0-9._]{3,24}$');
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    match /chats/{chatId} {
+      function members() { return get(/databases/$(db)/documents/chats/$(chatId)).data.members; }
+      function validNewChat() {
+        let m = request.resource.data.members;
+        let me = request.auth.uid;
+        let other = m[0] == me ? m[1] : m[0];
+        let invite = request.resource.data.get('inviteCode', '');
+        return m is list
+          && m.size() == 2
+          && m[0] is string && m[1] is string
+          && m[0] < m[1]
+          && chatId == m[0] + '_' + m[1]
+          && me in m
+          && invite is string && invite.size() > 0
+          && get(/databases/$(db)/documents/codes/$(invite)).data.uid == other;
+      }
+      allow read: if signedIn() && request.auth.uid in resource.data.members;
+      allow create: if signedIn() && validNewChat();
+      // Members update the last message, when they read it and when they type.
+      allow update: if signedIn() && request.auth.uid in resource.data.members
+        && request.resource.data.members == resource.data.members;
+
+      match /messages/{messageId} {
+        // A heart can be put or taken off only by the member it belongs to.
+        function heartsOnlyMine() {
+          let before = resource.data.get('hearts', []).toSet();
+          let after = request.resource.data.get('hearts', []).toSet();
+          return after.difference(before).union(before.difference(after)).hasOnly([request.auth.uid]);
+        }
+        // An emoji reaction can be set, changed or removed only for this member's own uid.
+        function reactionsOnlyMine() {
+          let before = resource.data.get('reactions', {});
+          let after = request.resource.data.get('reactions', {});
+          let changed = after.diff(before).affectedKeys();
+          return changed.hasOnly([request.auth.uid])
+            && (!(request.auth.uid in after)
+              || (after[request.auth.uid] is string
+                && after[request.auth.uid].size() > 0
+                && after[request.auth.uid].size() <= 16));
+        }
+        function e2eOk(e) {
+          return e is map
+            && e.keys().hasOnly(['v', 'dev', 'epk', 'n', 'ct', 'keys', 'sig'])
+            && e.keys().hasAll(['v', 'dev', 'epk', 'n', 'ct', 'keys', 'sig'])
+            && e.v == 1
+            && e.dev is string && e.dev.size() <= 64
+            && e.epk is string && e.epk.size() == 44
+            && e.n is string && e.n.size() == 16
+            && e.ct is string && e.ct.size() <= 700000
+            && e['keys'] is map && e['keys'].size() >= 1 && e['keys'].size() <= 32
+            && e.sig is string && e.sig.size() == 88;
+        }
+        allow read: if signedIn() && request.auth.uid in members();
+        allow create: if signedIn() && request.auth.uid in members()
+          && request.resource.data.from == request.auth.uid
+          && request.resource.data.text is string && request.resource.data.text.size() <= 4000
+          // A photo: a small JPEG kept in the message itself.
+          && (!('image' in request.resource.data) || jpegUri(request.resource.data.image, 400000))
+          && messageId.size() <= 64 && messageId.matches('^[A-Za-z0-9_-]+$')
+          // A short voice note: compact M4A/AAC kept in the message itself (<= 30s).
+          && (!('audio' in request.resource.data) || (request.resource.data.audio is string && request.resource.data.audio.size() <= 360000))
+          && (!('audioMs' in request.resource.data) || (request.resource.data.audioMs is int && request.resource.data.audioMs >= 0 && request.resource.data.audioMs <= 60000))
+          && !('hearts' in request.resource.data)
+          && !('reactions' in request.resource.data)
+          // End-to-end envelope: fixed shape, bounded size (the content itself is unreadable here).
+          && (!('e2e' in request.resource.data) || e2eOk(request.resource.data.e2e));
+        allow update: if signedIn() && request.auth.uid in members()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hearts', 'reactions'])
+          && heartsOnlyMine()
+          && reactionsOnlyMine();
+        allow delete: if signedIn() && request.auth.uid in members()
+          && resource.data.from == request.auth.uid;
+      }
+
+      // Live Jam (Spotify-style online synchronized listening) & Voice Call (WebRTC signaling).
+      // Strictly restricted to the two members of the conversation.
+      match /live/{doc} {
+        allow read, delete: if signedIn() && request.auth.uid in members()
+          && doc in ['jam', 'jam_cmd', 'call'];
+        // The caller's photo travels in the call document: same checks as a profile photo.
+        allow create, update: if signedIn() && request.auth.uid in members()
+          && doc in ['jam', 'jam_cmd', 'call']
+          && (!('callerPhoto' in request.resource.data) || request.resource.data.callerPhoto == null
+            || jpegUri(request.resource.data.callerPhoto, 120000)
+            || (request.resource.data.callerPhoto is string && request.resource.data.callerPhoto.size() <= 512
+              && request.resource.data.callerPhoto.matches('^https://([a-z0-9-]+[.])*googleusercontent[.]com/.*$')));
+        match /{sub}/{itemId} {
+          allow read, write: if signedIn() && request.auth.uid in members()
+            && doc == 'call'
+            && sub in ['callerCandidates', 'calleeCandidates'];
+        }
+      }
+    }
+
+    // Anonymous active-install counter (write-only from app; readable only from Firebase Console/Admin).
+    match /telemetry/{installId} {
+      allow read: if false;
+      allow create, update: if installId.matches('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+        && request.resource.data.keys().hasOnly(['v', 'p', 'at'])
+        && request.resource.data.v is string && request.resource.data.v.size() <= 24
+        && request.resource.data.p in ['android', 'desktop']
+        && request.resource.data.at == request.time;
+      allow delete: if false;
+    }
+  }
+}

@@ -1,5 +1,7 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import android.content.Context
 import android.content.Intent
 import androidx.annotation.StringRes
@@ -19,11 +21,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -89,15 +93,17 @@ enum class SharePlatform(
 @Composable
 fun ShareTrackDialog(
     track: Track,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onSendToChat: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
             shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = SonoraSurfaceCard),
+            colors = CardDefaults.cardColors(containerColor = org.sonora.android.ui.theme.SonoraOpaqueSurfaceCard),
             modifier = Modifier
+                .dialogEnter()
                 .fillMaxWidth()
                 .padding(16.dp)
         ) {
@@ -225,6 +231,50 @@ fun ShareTrackDialog(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    if (onSendToChat != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Brush.horizontalGradient(listOf(Color(0xFFA66BFF).copy(alpha = 0.25f), Color(0xFFFF6B9A).copy(alpha = 0.25f))))
+                                .clickable {
+                                    onDismiss()
+                                    onSendToChat()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .background(Brush.linearGradient(listOf(Color(0xFFA66BFF), Color(0xFFFF6B9A))), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.chat_send_track_option),
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = SonoraTextPrimary
+                                    )
+                                )
+                                Text(
+                                    text = stringResource(R.string.chat_send_track_option_sub),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = SonoraTextSecondary
+                                    )
+                                )
+                            }
+                        }
+                    }
                     SharePlatform.values().forEach { platform ->
                         SharePlatformRow(
                             platform = platform,
@@ -248,7 +298,7 @@ private fun SharePlatformRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(SonoraSurfaceHighlight.copy(alpha = 0.5f))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),

@@ -40,6 +40,11 @@ pub const VISIONOS_UA: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const VISIONOS_VERSION: &str = "1.02";
 const VISIONOS_CLIENT_ID: &str = "101";
+// Keyless ANDROID client on www.youtube.com (fallback for timedtext captions).
+const ANDROID_PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+const ANDROID_VERSION: &str = "20.10.38";
+const ANDROID_CLIENT_ID: &str = "3";
+const ANDROID_UA: &str = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip";
 const CPN_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /// Time budget of each fallback tier (Invidious, Piped).
@@ -95,11 +100,37 @@ impl Default for YtMusicConfig {
     }
 }
 
+/// How much of a googlevideo url YouTube serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Served {
+    Whole,
+    /// Its start only: the song would stop part way.
+    Start,
+    No,
+}
+
+/// What YouTube's own clients gave for a song.
+enum Innertube {
+    Whole(StreamSource),
+    /// Served only at the start: for when nobody has better.
+    Partial(StreamSource),
+    /// The song is there, its urls are refused from the start.
+    Refused,
+    Nothing,
+}
+
+/// The first Range the player asks for (the audio cache's chunk): a stream refused there plays
+/// nothing, even when its first bytes are served.
+const FIRST_CHUNK: u64 = 1024 * 1024;
+
 #[derive(Debug, Clone, Copy)]
 enum PlayerClient {
     AndroidMusic,
     Ios,
 }
+
+/// Once YouTube has a stream, how long Monochrome may still take and win (LOSSLESS_GRACE_MS).
+const LOSSLESS_GRACE: Duration = Duration::from_millis(1500);
 
 struct Inner {
     http: reqwest::Client,
@@ -115,6 +146,25 @@ struct Inner {
     lyrics: lyrics::State,
     /// Codec tried first; starts as the config's, changeable while running (a setting).
     preference: Mutex<AudioPreference>,
+    /// Where songs are played from first (a setting).
+    source: Mutex<crate::stream::PlaybackSource>,
+    /// Until when (ms) Monochrome is left alone after nothing answered.
+    monochrome_paused_until: std::sync::atomic::AtomicU64,
+    /// InnerTube language (`hl`) and region (`gl`) for WEB_REMIX requests.
+    locale: Mutex<(String, String)>,
+    /// A PO token session (visitor id and its tokens) from a BotGuard host such as the phone's
+    /// hidden WebView. Without one the VISIONOS player is asked anonymously, as before.
+    po_session: Mutex<Option<PoSession>>,
+    /// The PO session's visitor was refused (LOGIN_REQUIRED): the host should mint a new one.
+    po_renewal: std::sync::atomic::AtomicBool,
+}
+
+/// A visitor id and the PO tokens minted against it: one for `/player`, one for the media urls.
+#[derive(Clone)]
+struct PoSession {
+    visitor: String,
+    player_token: String,
+    stream_token: String,
 }
 
 /// YouTube Music client. Cheap to clone: clones share the HTTP pool, the
@@ -128,6 +178,12 @@ impl std::fmt::Debug for YtMusic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("YtMusic").field("config", &self.inner.config).finish_non_exhaustive()
     }
+}
+
+/// The stream url with the visitor-bound `pot` token appended.
+fn with_pot(url: &str, token: &str) -> String {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{separator}pot={token}")
 }
 
 fn random_cpn() -> String {
@@ -156,6 +212,67 @@ fn video_id_of(id: &str) -> Option<String> {
     parse::is_valid_video_id(raw).then(|| raw.to_string())
 }
 
+/// Picks the best caption track `baseUrl` from a `/player` response: prefers the default audio
+/// track's `defaultCaptionTrackIndex` when manual (non-ASR), then the first manual track, then
+/// the default ASR track, then any track.
+pub(crate) fn pick_caption_url(root: &Value) -> Option<String> {
+    let renderer = root.pointer("/captions/playerCaptionsTracklistRenderer")?.as_object()?;
+    let tracks = renderer.get("captionTracks")?.as_array()?;
+    let audio_idx = renderer.get("defaultAudioTrackIndex").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let default_idx = renderer
+        .get("audioTracks")
+        .and_then(Value::as_array)
+        .and_then(|a| a.get(audio_idx))
+        .and_then(|a| a.get("defaultCaptionTrackIndex"))
+        .and_then(Value::as_u64)
+        .map(|i| i as usize);
+    fn is_manual(t: &Value) -> bool {
+        t.get("kind").and_then(Value::as_str) != Some("asr")
+    }
+    fn url_of(t: &Value) -> Option<&str> {
+        t.get("baseUrl").and_then(Value::as_str).filter(|u| !u.is_empty())
+    }
+    let picked = default_idx
+        .and_then(|i| tracks.get(i))
+        .filter(|t| is_manual(t))
+        .and_then(url_of)
+        .or_else(|| tracks.iter().find(|t| is_manual(t) && url_of(t).is_some()).and_then(url_of))
+        .or_else(|| default_idx.and_then(|i| tracks.get(i)).and_then(url_of))
+        .or_else(|| tracks.iter().find_map(url_of))?;
+    if picked.starts_with('/') {
+        Some(format!("https://www.youtube.com{picked}"))
+    } else {
+        Some(picked.to_string())
+    }
+}
+
+/// Sets `fmt=json3` on a YouTube timedtext URL, replacing any existing `fmt=` parameter (e.g.
+/// `fmt=srv3` from ANDROID `/player`) without altering signed query parameters.
+pub(crate) fn timedtext_json3_url(base_url: &str) -> String {
+    let Some((prefix, query)) = base_url.split_once('?') else {
+        return format!("{base_url}?fmt=json3");
+    };
+    let mut replaced = false;
+    let params: Vec<&str> = query
+        .split('&')
+        .map(|p| {
+            if p.starts_with("fmt=") {
+                replaced = true;
+                "fmt=json3"
+            } else {
+                p
+            }
+        })
+        .collect();
+    if replaced {
+        format!("{prefix}?{}", params.join("&"))
+    } else if query.is_empty() {
+        format!("{prefix}?fmt=json3")
+    } else {
+        format!("{base_url}&fmt=json3")
+    }
+}
+
 impl YtMusic {
     /// A client with the default settings.
     pub fn new() -> Result<Self> {
@@ -178,6 +295,7 @@ impl YtMusic {
             health.register(&format!("Piped ({})", host_of(url)), url, SourceKind::Piped);
         }
         lyrics::register(&health, &config.lrclib_url);
+        crate::monochrome::register(&health);
         let preference = Mutex::new(config.preference);
         Ok(Self {
             inner: Arc::new(Inner {
@@ -189,6 +307,11 @@ impl YtMusic {
                 vision_visitor: tokio::sync::Mutex::new(None),
                 account: Mutex::new(None),
                 lyrics: lyrics::State::default(),
+                source: Mutex::new(crate::stream::PlaybackSource::Auto),
+                monochrome_paused_until: std::sync::atomic::AtomicU64::new(0),
+                locale: Mutex::new(("en".into(), "US".into())),
+                po_session: Mutex::new(None),
+                po_renewal: std::sync::atomic::AtomicBool::new(false),
             }),
         })
     }
@@ -231,6 +354,21 @@ impl YtMusic {
         *self.inner.preference.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Sets the InnerTube language (`hl`) and region (`gl`) for WEB_REMIX requests.
+    pub fn set_locale(&self, hl: &str, gl: &str) {
+        let hl = hl.trim();
+        let gl = gl.trim();
+        if hl.is_empty() || gl.is_empty() {
+            return;
+        }
+        *self.inner.locale.lock().unwrap_or_else(|e| e.into_inner()) = (hl.to_string(), gl.to_string());
+    }
+
+    /// Current InnerTube `(hl, gl)` locale for WEB_REMIX requests.
+    pub fn locale(&self) -> (String, String) {
+        self.inner.locale.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// POST to a WEB_REMIX endpoint (`search`, `browse`, `next`, ...), signed when an account is set.
     async fn post_web(&self, endpoint: &str, body: Value) -> Result<Value> {
         let account = self.account();
@@ -240,7 +378,8 @@ impl YtMusic {
     async fn post_web_as(&self, endpoint: &str, mut body: Value, account: Option<&crate::Account>) -> Result<Value> {
         let signed = account.and_then(|a| a.sapisid().map(|s| (a, s)));
         let visitor = signed.as_ref().and_then(|(a, _)| a.visitor_data.clone()).or_else(|| self.web_visitor());
-        let mut client = json!({"clientName": "WEB_REMIX", "clientVersion": WEB_REMIX_VERSION, "hl": "en", "gl": "US"});
+        let (hl, gl) = self.locale();
+        let mut client = json!({"clientName": "WEB_REMIX", "clientVersion": WEB_REMIX_VERSION, "hl": hl, "gl": gl});
         if let Some(v) = &visitor {
             client["visitorData"] = json!(v);
         }
@@ -359,6 +498,79 @@ impl YtMusic {
         let vid = video_id_of(video_id).ok_or_else(|| Error::InvalidInput(format!("bad video id {video_id}")))?;
         self.post_web("next", json!({ "videoId": vid, "playlistId": format!("RDAMVM{vid}"), "isAudioOnly": true }))
             .await
+    }
+
+    /// The video's timed captions (`www.youtube.com/youtubei/v1/get_transcript`, WEB client).
+    pub(crate) async fn transcript_json(&self, video_id: &str) -> Result<Value> {
+        use base64::Engine as _;
+        let vid = video_id_of(video_id).ok_or_else(|| Error::InvalidInput(format!("bad video id {video_id}")))?;
+        let mut bytes = vec![0x0A, vid.len() as u8];
+        bytes.extend_from_slice(vid.as_bytes());
+        let params = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let body = json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": "2.20241120.01.00",
+                    "hl": "en",
+                    "gl": "US"
+                }
+            },
+            "params": params
+        });
+        let resp = self
+            .inner
+            .http
+            .post("https://www.youtube.com/youtubei/v1/get_transcript?prettyPrint=false")
+            .header("User-Agent", DESKTOP_UA)
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", format!("https://www.youtube.com/watch?v={vid}"))
+            .json(&body)
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(Error::Status { status: status.as_u16(), endpoint: "get_transcript".into() });
+        }
+        Ok(resp.json().await?)
+    }
+
+    async fn fetch_timedtext_json3(&self, base_url: &str, user_agent: &str) -> Result<Value> {
+        let url = timedtext_json3_url(base_url);
+        let resp = self.inner.http.get(&url).header("User-Agent", user_agent).send().await?;
+        Self::read_json(resp, "timedtext").await
+    }
+
+    /// Reads `captionTracks` from `/player` (VISIONOS first, keyless ANDROID fallback) and fetches
+    /// the timedtext `fmt=json3` payload. Returns `Ok(None)` when the video simply has no captions.
+    pub(crate) async fn caption_json3(&self, video_id: &str) -> Result<Option<Value>> {
+        let vid = video_id_of(video_id).ok_or_else(|| Error::InvalidInput(format!("bad video id {video_id}")))?;
+        let mut last_err: Option<Error> = None;
+
+        if let Some((root, _)) = self.vision_player(&vid).await {
+            if let Some(base_url) = pick_caption_url(&root) {
+                match self.fetch_timedtext_json3(&base_url, VISIONOS_UA).await {
+                    Ok(json3) => return Ok(Some(json3)),
+                    Err(e) => {
+                        log::debug!("VISIONOS timedtext failed for {vid}: {e}");
+                        last_err = Some(e);
+                    }
+                }
+            } else if stream::playability_status(&root).as_deref() == Some("OK") {
+                return Ok(None);
+            }
+        }
+
+        if let Some(root) = self.android_player(&vid).await {
+            if let Some(base_url) = pick_caption_url(&root) {
+                return self.fetch_timedtext_json3(&base_url, ANDROID_UA).await.map(Some);
+            }
+            if matches!(stream::playability_status(&root).as_deref(), Some("OK") | Some("ERROR")) {
+                return Ok(None);
+            }
+        }
+
+        Err(last_err.unwrap_or(Error::Parse("captionTracks")))
     }
 
     // --- search --------------------------------------------------------------------------------
@@ -630,6 +842,20 @@ impl YtMusic {
         Ok(lyrics::resolve(self, track).await)
     }
 
+    /// Fetches lyrics for `track` strictly from a single provider id (for the live source picker).
+    pub async fn lyrics_from_source(&self, track: &Track, source_id: &str) -> Result<Option<Lyrics>> {
+        Ok(lyrics::resolve_from_source(self, track, source_id).await)
+    }
+
+    /// The listener's lyrics sources, order, priority and PaxSenix key (Settings).
+    pub fn set_lyrics_prefs(&self, prefs: lyrics::LyricsPrefs) {
+        *self.inner.lyrics.prefs.lock().unwrap_or_else(|e| e.into_inner()) = prefs;
+    }
+
+    pub fn lyrics_prefs(&self) -> lyrics::LyricsPrefs {
+        self.inner.lyrics.prefs.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     pub(crate) fn http(&self) -> &reqwest::Client {
         &self.inner.http
     }
@@ -678,28 +904,152 @@ impl YtMusic {
     /// clients (each url range-probed), then Invidious and Piped raced against
     /// each other. Sources with an open circuit are skipped. Tracks without a
     /// `yt_` id are matched by a "title artist" search first.
+    /// Where songs are played from first: Auto (YouTube Music and Monochrome together), or one
+    /// of them first and the other after.
+    pub fn set_playback_source(&self, source: crate::stream::PlaybackSource) {
+        *self.inner.source.lock().unwrap_or_else(|e| e.into_inner()) = source;
+    }
+
+    pub fn playback_source(&self) -> crate::stream::PlaybackSource {
+        *self.inner.source.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Installs a PO token session minted by a BotGuard host (the iPhone's hidden WebView): the
+    /// VISIONOS player is then asked with that visitor and its token, and the media url carries
+    /// the stream token, so a carrier that caps anonymous clients cannot stop the song early.
+    pub fn set_po_session(&self, visitor: String, player_token: String, stream_token: String) {
+        *self.inner.po_session.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(PoSession { visitor, player_token, stream_token });
+        self.inner.po_renewal.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Forgets the PO token session: the player goes back to anonymous requests.
+    pub fn clear_po_session(&self) {
+        *self.inner.po_session.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.inner.po_renewal.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Takes (and clears) the "mint a new visitor" hint, set when YouTube refused the session.
+    pub fn take_po_renewal(&self) -> bool {
+        self.inner.po_renewal.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn po_session(&self) -> Option<PoSession> {
+        self.inner.po_session.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The song on Monochrome, unless it is resting after it stopped answering (then, and when
+    /// a lookup finds no instance answering or runs out of time, it rests ten minutes).
+    async fn monochrome(&self, track: &Track) -> Option<StreamSource> {
+        use std::sync::atomic::Ordering;
+        let paused = &self.inner.monochrome_paused_until;
+        if now_ms() < paused.load(Ordering::Relaxed) {
+            return None;
+        }
+        let artist = crate::monochrome::sanitize_artist(&track.artist);
+        let title = crate::monochrome::sanitize_title(&track.title, &track.artist);
+        match tokio::time::timeout(crate::monochrome::TIER_TIMEOUT, crate::monochrome::resolve(self, &title, &artist, track.duration_ms)).await {
+            Ok(crate::monochrome::Outcome::Found(s)) => Some(s),
+            Ok(crate::monochrome::Outcome::Missing) => None,
+            outcome => {
+                paused.store(now_ms() + crate::monochrome::PAUSE_MS, Ordering::Relaxed);
+                log::warn!("Monochrome is not answering ({}): YouTube only for 10 min", if outcome.is_err() { "timeout" } else { "no instance" });
+                None
+            }
+        }
+    }
+
+    /// A full stream for the track: YouTube Music and Monochrome as the playback source orders
+    /// them (StreamResolver.resolvePrimary). Videos are only on YouTube.
     pub async fn resolve_stream(&self, track: &Track) -> Result<StreamSource> {
+        use crate::stream::PlaybackSource;
+        if track.is_video {
+            return self.resolve_youtube(track).await;
+        }
+        let start = now_ms();
+        let source = self.playback_source();
+        let paused = now_ms() < self.inner.monochrome_paused_until.load(std::sync::atomic::Ordering::Relaxed);
+        let (found, who) = match source {
+            PlaybackSource::YouTubeMusic => match self.resolve_youtube(track).await {
+                Ok(s) => (Some(s), "youtube"),
+                Err(_) => (self.monochrome(track).await, "monochrome"),
+            },
+            PlaybackSource::Monochrome => match self.monochrome(track).await {
+                Some(s) => (Some(s), "monochrome"),
+                None => return self.resolve_youtube(track).await,
+            },
+            // While Monochrome rests there is nothing to race: no grace to wait out.
+            PlaybackSource::Auto if paused => return self.resolve_youtube(track).await,
+            PlaybackSource::Auto => {
+                let youtube = async { self.resolve_youtube(track).await.ok() };
+                crate::monochrome::race(self.monochrome(track), youtube, LOSSLESS_GRACE).await
+            }
+        };
+        log::info!("stream for '{}': {who} in {} ms ({:?})", track.title, now_ms().saturating_sub(start), found.as_ref().map(|s| &s.provider));
+        found.ok_or_else(|| Error::NoStream(format!("'{}'", track.title)))
+    }
+
+    /// YouTube Music's `/player`, then Invidious and Piped: no Monochrome (downloads, as on the
+    /// phone below its lossless quality).
+    pub async fn resolve_youtube(&self, track: &Track) -> Result<StreamSource> {
         let video_id = match track.video_id() {
             Some(v) => v.to_string(),
             None => {
-                let query = format!("{} {}", track.title, track.artist);
-                let found = self.search_songs(&query, 5).await.unwrap_or_default();
-                found
-                    .iter()
-                    .find_map(|t| t.video_id().map(str::to_string))
-                    .ok_or_else(|| Error::NoStream(format!("no YouTube match for '{}'", query.trim())))?
+                // Known only by name (a Spotify import): the same recording among the results,
+                // not the first one (often a remix); then the same each time this session.
+                if let Some(v) = crate::matching::remembered(&track.id) {
+                    v
+                } else {
+                    let artist = track.artist.split([',', '&']).next().unwrap_or("").trim();
+                    let query = format!("{} {}", track.title, artist);
+                    let mut found = self.search_songs(&query, 10).await.unwrap_or_default();
+                    let first = found.iter().find_map(|t| t.video_id().map(str::to_string));
+                    let mut picked = crate::matching::best(&track.title, &track.artist, track.duration_ms, found.clone());
+                    if picked.is_none() {
+                        // The other order of the words finds other results.
+                        let more = self.search_songs(&format!("{artist} {}", track.title), 10).await.unwrap_or_default();
+                        picked = crate::matching::best(&track.title, &track.artist, track.duration_ms, more.clone());
+                        found.extend(more);
+                    }
+                    if picked.is_none() {
+                        let seen: Vec<String> = found.iter().take(12).map(|t| format!("'{}' by {} ({} s)", t.title, t.artist, t.duration_ms / 1000)).collect();
+                        log::info!("'{}' by {} ({} s): nothing surely it among {}", track.title, track.artist, track.duration_ms / 1000, seen.join("; "));
+                        picked = crate::matching::fallback(&track.title, &track.artist, track.duration_ms, &found);
+                    }
+                    let v = match picked {
+                        Some(t) => {
+                            log::info!("'{}' by {} found as '{}' by {} ({} s)", track.title, track.artist, t.title, t.artist, t.duration_ms / 1000);
+                            t.video_id().map(str::to_string)
+                        }
+                        None => {
+                            log::info!("'{}' by {}: no result is surely it, the first one plays", track.title, track.artist);
+                            first
+                        }
+                    }
+                    .ok_or_else(|| Error::NoStream(format!("no YouTube match for '{}'", query.trim())))?;
+                    crate::matching::remember(&track.id, &v);
+                    v
+                }
             }
         };
 
         let health = &self.inner.health;
+        let mut partial = None;
         if health.is_available(BASE_URL) {
             let start = now_ms();
             match self.resolve_innertube(&video_id).await {
-                Some(s) => {
+                Innertube::Whole(s) => {
                     health.record_success(BASE_URL, now_ms().saturating_sub(start));
                     return Ok(s);
                 }
-                None => health.record_failure(BASE_URL, &format!("no playable /player stream for {video_id}")),
+                // YouTube answers, so its circuit stays closed (another song may play): the
+                // proxies are asked for this one.
+                Innertube::Partial(s) => {
+                    health.record_success(BASE_URL, now_ms().saturating_sub(start));
+                    partial = Some(s);
+                }
+                Innertube::Refused => health.record_success(BASE_URL, now_ms().saturating_sub(start)),
+                Innertube::Nothing => health.record_failure(BASE_URL, &format!("no playable /player stream for {video_id}")),
             }
         } else {
             log::warn!("YouTube Music circuit open, going straight to fallbacks");
@@ -722,18 +1072,32 @@ impl YtMusic {
                 else => break,
             }
         }
+        if let Some(s) = partial {
+            log::warn!("no whole stream for {video_id}: playing the part YouTube serves");
+            return Ok(s);
+        }
         Err(Error::NoStream(format!("{video_id} ('{}')", track.title)))
     }
 
-    /// The `/player` chain alone, without fallbacks.
-    async fn resolve_innertube(&self, video_id: &str) -> Option<StreamSource> {
+    /// The `/player` chain alone, without fallbacks. A stream served only at its start comes back
+    /// when no client has better.
+    async fn resolve_innertube(&self, video_id: &str) -> Innertube {
         let pref = self.preference();
-        if let Some(root) = self.vision_player(video_id).await {
+        let (mut partial, mut refused) = (None, false);
+        if let Some((root, po)) = self.vision_player(video_id).await {
             if let Some(mut s) = stream::select_best_audio_format(&root, pref) {
-                if self.probe_googlevideo(&s.url, VISIONOS_UA).await {
-                    s.provider = "YouTube Music (VISIONOS)".into();
-                    s.user_agent = Some(VISIONOS_UA.into());
-                    return Some(s);
+                s.provider = match &po {
+                    Some(_) => "YouTube Music (VISIONOS+PO)".into(),
+                    None => "YouTube Music (VISIONOS)".into(),
+                };
+                s.user_agent = Some(VISIONOS_UA.into());
+                if let Some(session) = &po {
+                    s.url = with_pot(&s.url, &session.stream_token);
+                }
+                match self.probe_googlevideo(&s, VISIONOS_UA).await {
+                    Served::Whole => return Innertube::Whole(s),
+                    Served::Start => partial = Some(s),
+                    Served::No => refused = true,
                 }
                 log::warn!("VISIONOS stream url refused for {video_id}, trying the other clients");
             }
@@ -745,13 +1109,19 @@ impl YtMusic {
                 PlayerClient::AndroidMusic => ("ANDROID_MUSIC", ANDROID_MUSIC_UA),
                 PlayerClient::Ios => ("IOS", IOS_UA),
             };
-            if self.probe_googlevideo(&s.url, ua).await {
-                s.provider = format!("YouTube Music ({name})");
-                s.user_agent = Some(ua.into());
-                return Some(s);
+            s.provider = format!("YouTube Music ({name})");
+            s.user_agent = Some(ua.into());
+            match self.probe_googlevideo(&s, ua).await {
+                Served::Whole => return Innertube::Whole(s),
+                Served::Start => partial = partial.or(Some(s)),
+                Served::No => refused = true,
             }
         }
-        None
+        match partial {
+            Some(s) => Innertube::Partial(s),
+            None if refused => Innertube::Refused,
+            None => Innertube::Nothing,
+        }
     }
 
     async fn vision_visitor(&self, renew: bool) -> Option<String> {
@@ -773,12 +1143,17 @@ impl YtMusic {
         slot.clone()
     }
 
-    async fn vision_player_once(&self, video_id: &str, visitor: Option<&str>) -> Option<Value> {
+    async fn vision_player_once(
+        &self,
+        video_id: &str,
+        visitor: Option<&str>,
+        po: Option<&PoSession>,
+    ) -> Option<Value> {
         let mut client = json!({"clientName": "VISIONOS", "clientVersion": VISIONOS_VERSION, "hl": "en", "gl": "US"});
         if let Some(v) = visitor {
             client["visitorData"] = json!(v);
         }
-        let body = json!({
+        let mut body = json!({
             "context": { "client": client },
             "videoId": video_id,
             "contentCheckOk": true,
@@ -786,6 +1161,9 @@ impl YtMusic {
             "cpn": random_cpn(),
             "playbackContext": { "contentPlaybackContext": { "html5Preference": "HTML5_PREF_WANTS" } }
         });
+        if let Some(session) = po {
+            body["serviceIntegrityDimensions"] = json!({ "poToken": session.player_token });
+        }
         let mut req = self
             .inner
             .http
@@ -809,16 +1187,64 @@ impl YtMusic {
         }
     }
 
-    /// VISIONOS `/player`; on LOGIN_REQUIRED the visitor id is renewed once.
-    async fn vision_player(&self, video_id: &str) -> Option<Value> {
+    /// VISIONOS `/player`, with the PO session when one is installed. Anonymous requests renew
+    /// the visitor id once on LOGIN_REQUIRED; a PO session cannot be renewed here (the visitor
+    /// comes from the host), so the renewal is only flagged and the callers fall through.
+    async fn vision_player(&self, video_id: &str) -> Option<(Value, Option<PoSession>)> {
+        if let Some(session) = self.po_session() {
+            let root = self.vision_player_once(video_id, Some(&session.visitor), Some(&session)).await?;
+            if stream::playability_status(&root).as_deref() == Some("LOGIN_REQUIRED") {
+                log::debug!("VISIONOS+PO LOGIN_REQUIRED for {video_id}: a fresh visitor is needed");
+                self.inner.po_renewal.store(true, std::sync::atomic::Ordering::Relaxed);
+                return None;
+            }
+            return Some((root, Some(session)));
+        }
+
         let visitor = self.vision_visitor(false).await;
-        let root = self.vision_player_once(video_id, visitor.as_deref()).await?;
-        if stream::playability_status(&root).as_deref() == Some("LOGIN_REQUIRED") {
+        let root = self.vision_player_once(video_id, visitor.as_deref(), None).await?;
+        let root = if stream::playability_status(&root).as_deref() == Some("LOGIN_REQUIRED") {
             log::debug!("VISIONOS LOGIN_REQUIRED for {video_id}, renewing the visitor id");
             let visitor = self.vision_visitor(true).await;
-            return self.vision_player_once(video_id, visitor.as_deref()).await;
-        }
-        Some(root)
+            self.vision_player_once(video_id, visitor.as_deref(), None).await?
+        } else {
+            root
+        };
+        Some((root, None))
+    }
+
+    /// Keyless ANDROID `/player` on www.youtube.com (fallback for captions).
+    async fn android_player(&self, video_id: &str) -> Option<Value> {
+        let body = json!({
+            "context": {
+                "client": {
+                    "clientName": "ANDROID",
+                    "clientVersion": ANDROID_VERSION,
+                    "androidSdkVersion": 34,
+                    "osName": "Android",
+                    "osVersion": "14",
+                    "hl": "en",
+                    "gl": "US"
+                }
+            },
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        });
+        let resp = self
+            .inner
+            .http
+            .post(ANDROID_PLAYER_URL)
+            .header("Content-Type", "application/json")
+            .header("User-Agent", ANDROID_UA)
+            .header("X-Youtube-Client-Name", ANDROID_CLIENT_ID)
+            .header("X-Youtube-Client-Version", ANDROID_VERSION)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| log::debug!("ANDROID /player request failed for {video_id}: {e}"))
+            .ok()?;
+        Self::read_json(resp, "ANDROID player").await.map_err(|e| log::debug!("ANDROID /player: {e}")).ok()
     }
 
     /// ANDROID_MUSIC or IOS `/player` on music.youtube.com.
@@ -851,13 +1277,31 @@ impl YtMusic {
         Self::read_json(resp, "player").await.map_err(|e| log::debug!("{client:?} /player: {e}")).ok()
     }
 
-    /// Range-probes a googlevideo url: 200/206 with an audio content type.
-    async fn probe_googlevideo(&self, url: &str, user_agent: &str) -> bool {
+    /// Range-probes a googlevideo url at its end: YouTube may serve a url's first bytes and
+    /// refuse (403) everything past some point, which would stop the song part way.
+    async fn probe_googlevideo(&self, s: &StreamSource, user_agent: &str) -> Served {
+        let len = s.content_length.filter(|n| *n > 2);
+        if let Some(len) = len {
+            if self.probe_range(&s.url, user_agent, len - 2, len - 1).await {
+                return Served::Whole;
+            }
+        }
+        let first = len.map_or(1, |len| FIRST_CHUNK.min(len) - 1);
+        match (self.probe_range(&s.url, user_agent, 0, first).await, len) {
+            (true, Some(_)) => Served::Start,
+            // No length to probe the end with: taken as whole, as before.
+            (true, None) => Served::Whole,
+            (false, _) => Served::No,
+        }
+    }
+
+    /// One Range request: 200/206 with an audio content type.
+    async fn probe_range(&self, url: &str, user_agent: &str, from: u64, to: u64) -> bool {
         let resp = self
             .inner
             .http
             .get(url)
-            .header("Range", "bytes=0-1")
+            .header("Range", format!("bytes={from}-{to}"))
             .header("User-Agent", user_agent)
             .header("Origin", "https://www.youtube.com")
             .header("Referer", "https://www.youtube.com/")
@@ -1040,5 +1484,137 @@ mod tests {
     fn video_ids_are_checked() {
         assert_eq!(video_id_of("yt_5NV6Rdv1a3I").as_deref(), Some("5NV6Rdv1a3I"));
         assert_eq!(video_id_of("spotify_1234"), None);
+    }
+
+    #[test]
+    fn locale_defaults_and_updates() {
+        let yt = YtMusic::new().unwrap();
+        assert_eq!(yt.locale(), ("en".to_string(), "US".to_string()));
+        yt.set_locale("it", "IT");
+        assert_eq!(yt.locale(), ("it".to_string(), "IT".to_string()));
+        yt.set_locale("", "RO");
+        assert_eq!(yt.locale(), ("it".to_string(), "IT".to_string()));
+    }
+
+    #[test]
+    fn picks_default_manual_caption_track() {
+        let root = json!({
+            "captions": {
+                "playerCaptionsTracklistRenderer": {
+                    "defaultAudioTrackIndex": 0,
+                    "audioTracks": [{"defaultCaptionTrackIndex": 1}],
+                    "captionTracks": [
+                        {"languageCode": "ar", "baseUrl": "https://www.youtube.com/api/timedtext?v=x&lang=ar"},
+                        {"languageCode": "en", "baseUrl": "https://www.youtube.com/api/timedtext?v=x&lang=en"},
+                        {"languageCode": "en", "kind": "asr", "baseUrl": "https://www.youtube.com/api/timedtext?v=x&lang=en&kind=asr"}
+                    ]
+                }
+            }
+        });
+        assert_eq!(pick_caption_url(&root).as_deref(), Some("https://www.youtube.com/api/timedtext?v=x&lang=en"));
+
+        // When defaultCaptionTrackIndex points to ASR, a manual track still wins.
+        let asr_default = json!({
+            "captions": {
+                "playerCaptionsTracklistRenderer": {
+                    "audioTracks": [{"defaultCaptionTrackIndex": 0}],
+                    "captionTracks": [
+                        {"languageCode": "en", "kind": "asr", "baseUrl": "https://www.youtube.com/api/timedtext?v=x&kind=asr"},
+                        {"languageCode": "it", "baseUrl": "https://www.youtube.com/api/timedtext?v=x&lang=it"}
+                    ]
+                }
+            }
+        });
+        assert_eq!(pick_caption_url(&asr_default).as_deref(), Some("https://www.youtube.com/api/timedtext?v=x&lang=it"));
+
+        // Falls back to ASR when no manual track exists.
+        let asr_only = json!({
+            "captions": {
+                "playerCaptionsTracklistRenderer": {
+                    "captionTracks": [{"languageCode": "ko", "kind": "asr", "baseUrl": "/api/timedtext?v=x&lang=ko"}]
+                }
+            }
+        });
+        assert_eq!(pick_caption_url(&asr_only).as_deref(), Some("https://www.youtube.com/api/timedtext?v=x&lang=ko"));
+        assert_eq!(pick_caption_url(&json!({})), None);
+    }
+
+    #[test]
+    fn timedtext_url_sets_or_replaces_fmt_json3() {
+        assert_eq!(
+            timedtext_json3_url("https://www.youtube.com/api/timedtext?v=abc&sparams=ip,v&lang=en"),
+            "https://www.youtube.com/api/timedtext?v=abc&sparams=ip,v&lang=en&fmt=json3"
+        );
+        assert_eq!(
+            timedtext_json3_url("https://www.youtube.com/api/timedtext?v=abc&sparams=ip,v&lang=en&fmt=srv3"),
+            "https://www.youtube.com/api/timedtext?v=abc&sparams=ip,v&lang=en&fmt=json3"
+        );
+        assert_eq!(
+            timedtext_json3_url("https://www.youtube.com/api/timedtext?v=abc&xfmt=1"),
+            "https://www.youtube.com/api/timedtext?v=abc&xfmt=1&fmt=json3"
+        );
+        assert_eq!(
+            timedtext_json3_url("https://www.youtube.com/api/timedtext"),
+            "https://www.youtube.com/api/timedtext?fmt=json3"
+        );
+    }
+
+    /// A tiny HTTP server: 206 audio for the ranges `serves` accepts (by last byte), else 403.
+    fn range_server(serves: fn(u64) -> bool) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/videoplayback", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let mut conn = conn;
+                let mut to = 0;
+                for line in BufReader::new(conn.try_clone().unwrap()).lines().map_while(|l| l.ok()).take_while(|l| !l.is_empty()) {
+                    if let Some(r) = line.to_lowercase().strip_prefix("range: bytes=") {
+                        to = r.trim().split('-').nth(1).unwrap().parse().unwrap();
+                    }
+                }
+                let status = if serves(to) { "206 Partial Content" } else { "403 Forbidden" };
+                let _ = write!(conn, "HTTP/1.1 {status}\r\nContent-Type: audio/mp4\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_url_refused_past_its_start_is_not_whole() {
+        let yt = YtMusic::new().unwrap();
+        let stream = |serves: fn(u64) -> bool, content_length| StreamSource { url: range_server(serves), content_length, ..Default::default() };
+        let len = Some(4_000_000);
+        assert_eq!(yt.probe_googlevideo(&stream(|_| true, len), "ua").await, Served::Whole);
+        assert_eq!(yt.probe_googlevideo(&stream(|to| to < 1_048_576, len), "ua").await, Served::Start);
+        // Its first bytes are served, the first chunk the player asks for is not.
+        assert_eq!(yt.probe_googlevideo(&stream(|to| to < 500_000, len), "ua").await, Served::No);
+        assert_eq!(yt.probe_googlevideo(&stream(|_| false, len), "ua").await, Served::No);
+        // Without a length the start is all there is to ask for.
+        assert_eq!(yt.probe_googlevideo(&stream(|to| to <= 1, None), "ua").await, Served::Whole);
+    }
+}
+
+#[cfg(test)]
+mod po_tests {
+    use super::*;
+
+    #[test]
+    fn pot_goes_on_the_query_string() {
+        assert_eq!(with_pot("https://x/y?a=1", "tok"), "https://x/y?a=1&pot=tok");
+        assert_eq!(with_pot("https://x/y", "tok"), "https://x/y?pot=tok");
+    }
+
+    #[test]
+    fn session_is_set_and_cleared() {
+        let yt = YtMusic::new().unwrap();
+        assert!(yt.po_session().is_none());
+        yt.set_po_session("visitor".into(), "player".into(), "stream".into());
+        let session = yt.po_session().unwrap();
+        assert_eq!(session.visitor, "visitor");
+        assert_eq!(session.player_token, "player");
+        assert!(!yt.take_po_renewal());
+        yt.clear_po_session();
+        assert!(yt.po_session().is_none());
     }
 }

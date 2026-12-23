@@ -162,6 +162,8 @@ object HttpClientProvider {
             }
         } catch (e: Exception) {
             try { call.cancel() } catch (_: Throwable) {}
+            // A timeout or a cancelled caller must stop the caller's loop, not read as one more HTTP error.
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -205,3 +207,24 @@ object HttpClientProvider {
         }
     }
 }
+
+/**
+ * Runs this call without blocking a thread the coroutine cannot take back: when the coroutine is
+ * cancelled (a withTimeout that ran out, a newer song) the HTTP call is cancelled with it, so
+ * fallback tiers stop at their time limit instead of running every instance to the end.
+ */
+suspend fun okhttp3.Call.awaitResponse(): okhttp3.Response =
+    kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { runCatching { cancel() } }
+        enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWith(Result.failure(e))
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                // A cancellation racing the answer must still close it, or its connection leaks:
+                // resume's handler runs whenever the value cannot be delivered.
+                continuation.resume(response) { _, value, _ -> value.close() }
+            }
+        })
+    }

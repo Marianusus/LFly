@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Il tuo mese", the mix with a friend, and the home-screen widgets. -->
+<resources>
+    <string name="month_title">Your %1$s</string>
+    <string name="month_button">Your month</string>
+    <string name="month_context">Your month</string>
+    <string name="month_minutes_label">minutes of music</string>
+    <string name="month_counted_from">Counted from %1$s</string>
+    <string name="month_songs">songs</string>
+    <string name="month_artists">artists</string>
+    <string name="month_busiest">day with the most music</string>
+    <string name="month_top_songs">Your songs</string>
+    <string name="month_top_artists">Your artists</string>
+    <string name="month_days">Day by day</string>
+    <string name="month_share">Share</string>
+    <string name="month_post">Add to Moments</string>
+    <string name="month_posted">Added to your Moments</string>
+    <string name="month_failed">That didn\'t work. Try again.</string>
+    <string name="month_close">Close</string>
+    <string name="month_empty">Play some music: the songs and artists of your month will show up here.</string>
+    <string name="friend_mix_button">Mix together</string>
+    <string name="friend_mix_making">Making the mix…</string>
+    <string name="friend_mix_title">Mix with %1$s</string>
+    <string name="friend_mix_daily">Changes every day</string>
+    <string name="friend_mix_send">Send in chat</string>
+    <string name="friend_mix_failed">Couldn\'t make the mix. Try again.</string>
+    <string name="widget_player">Now playing</string>
+    <string name="widget_player_about">The song you\'re playing, with controls and the heart</string>
+    <string name="widget_recent">Recently played</string>
+    <string name="widget_recent_about">Your latest songs, one tap to play</string>
+    <string name="widget_empty">Tap to open LFly</string>
+    <string name="widget_previous">Previous</string>
+    <string name="widget_play">Play</string>
+    <string name="widget_pause">Pause</string>
+    <string name="widget_next">Next</string>
+    <string name="widget_play_song">Play %1$s</string>
+    <plurals name="month_minutes">
+        <item quantity="one">%s minute</item>
+        <item quantity="other">%s minutes</item>
+    </plurals>
+    <plurals name="month_plays">
+        <item quantity="one">%d play</item>
+        <item quantity="other">%d plays</item>
+    </plurals>
+    <plurals name="friend_mix_shared_songs">
+        <item quantity="one">%d song in common</item>
+        <item quantity="other">%d songs in common</item>
+    </plurals>
+    <plurals name="friend_mix_shared_artists">
+        <item quantity="one">%d artist in common</item>
+        <item quantity="other">%d artists in common</item>
+    </plurals>
+    <string name="friend_mix_sent">Mix by %1$s and %2$s</string>
+    <string name="recognize_song">What song is this?</string>
+    <string name="recognize_with">with Google</string>
+    <string name="recognize_missing">You need the Google app or Shazam to recognize a song.</string>
+</resources>

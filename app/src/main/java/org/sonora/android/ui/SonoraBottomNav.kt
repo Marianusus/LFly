@@ -1,5 +1,7 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
@@ -69,7 +72,7 @@ sealed class NavItem(val tab: NavigationTab, @StringRes val titleRes: Int, val i
     object Home : NavItem(NavigationTab.HOME, R.string.nav_home, Icons.Default.Home)
     object Search : NavItem(NavigationTab.SEARCH, R.string.nav_search, Icons.Default.Search)
     object Library : NavItem(NavigationTab.LIBRARY, R.string.nav_library, Icons.Default.LibraryMusic)
-    object Settings : NavItem(NavigationTab.SETTINGS, R.string.nav_settings, Icons.Default.Settings)
+    object Chat : NavItem(NavigationTab.CHAT, R.string.nav_chat, Icons.Default.Forum)
 }
 
 /**
@@ -99,7 +102,7 @@ fun SonoraBottomNav(
     val motion = LocalMotionPreferences.current
     val chrome = chromeSurface(scheme)
     val density = LocalDensity.current
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberLFlyHaptics()
     val selectedIndex = navItems.indexOfFirst { it.tab == currentTab }.coerceAtLeast(0)
 
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
@@ -209,7 +212,7 @@ fun SonoraBottomNav(
                                 val tickIndex = absolute.roundToInt()
                                 if (tickIndex != lastTickIndex) {
                                     lastTickIndex = tickIndex
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.play(Haptic.Tick)
                                 }
                             }
                         )
@@ -224,7 +227,7 @@ fun SonoraBottomNav(
                         isSelected = isSelected,
                         onClick = {
                             if (!isSelected) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.play(Haptic.Select)
                             }
                             currentOnSelect(item.tab)
                         },
@@ -270,17 +273,25 @@ private fun NavItemButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
     ) {
-        Icon(
-            imageVector = item.icon,
-            contentDescription = stringResource(item.titleRes),
-            tint = contentColor,
-            modifier = Modifier
-                .size(25.dp)
-                .graphicsLayer {
-                    scaleX = iconScale
-                    scaleY = iconScale
-                }
-        )
+        androidx.compose.foundation.layout.Box {
+            Icon(
+                imageVector = item.icon,
+                contentDescription = stringResource(item.titleRes),
+                tint = contentColor,
+                modifier = Modifier
+                    .size(25.dp)
+                    .graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    }
+            )
+            org.sonora.android.ui.chat.ChatTabBadge(
+                tab = item.tab,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 8.dp, y = (-4).dp)
+            )
+        }
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = stringResource(item.titleRes),

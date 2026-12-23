@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_title">Aggiornamento disponibile</string>
+    <string name="update_body">È uscito LFly %1$s (tu hai la %2$s).</string>
+    <string name="update_action">Aggiorna</string>
+    <string name="update_later">Più tardi</string>
+    <string name="update_downloading">Scarico l\'aggiornamento… %1$d%%</string>
+    <string name="update_installing">Conferma l\'installazione nella finestra di Android.</string>
+    <string name="update_failed">Aggiornamento non riuscito: %1$s</string>
+    <string name="update_check">Cerca aggiornamenti</string>
+    <string name="update_checking">Cerco aggiornamenti…</string>
+    <string name="update_up_to_date">Hai già l\'ultima versione</string>
+    <string name="update_version">Versione %1$s</string>
+    <string name="update_size">%1$d MB</string>
+    <string name="update_close">Chiudi</string>
+</resources>

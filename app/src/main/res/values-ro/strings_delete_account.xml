@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="delete_account_row">Șterge contul</string>
+    <string name="delete_account_unfinished">Ștergere neterminată: atinge pentru a continua</string>
+    <string name="delete_account_title">Ștergi contul LFly?</string>
+    <string name="delete_account_goes_title">Ce se șterge</string>
+    <string name="delete_account_goes">• Profilul, fotografia, @username și codul de prieten\n• Nota, momentele și ce asculți\n• Mesajele trimise de tine, din toate chaturile\n• Cheile de criptare ale tuturor dispozitivelor tale\n• Conectarea la LFly cu Google (Firebase); contul tău Google rămâne</string>
+    <string name="delete_account_stays_title">Ce nu se șterge</string>
+    <string name="delete_account_stays">• Biblioteca, playlisturile și descărcările de pe acest dispozitiv\n• Mesajele trimise de prietenii tăi, care rămân la ei, cu reacțiile puse de tine\n• Numărătoarea anonimă a instalărilor, care nu este legată de cont</string>
+    <string name="delete_account_final">Nu se poate anula. Mai întâi, Google îți va cere să te conectezi din nou cu acest cont.</string>
+    <string name="delete_account_drive">Șterge și copia de rezervă LFly din Google Drive</string>
+    <string name="delete_account_drive_note">Oprește sincronizarea și pe calculator, altfel calculatorul creează fișierul din nou.</string>
+    <string name="delete_account_drive_refused">Google Drive nu a dat acces: copia de rezervă nu poate fi ștearsă de aici.</string>
+    <string name="delete_account_word">ȘTERGE</string>
+    <string name="delete_account_type">Scrie %1$s pentru a confirma</string>
+    <string name="delete_account_confirm">Șterge</string>
+    <string name="delete_account_running">Se șterge contul</string>
+    <string name="delete_account_step_identity">Confirmă conectarea cu Google…</string>
+    <string name="delete_account_step_silence">Se închide chatul…</string>
+    <string name="delete_account_step_drive">Se șterge copia din Drive…</string>
+    <string name="delete_account_step_messages">Se șterg mesajele tale…</string>
+    <string name="delete_account_step_profile">Se șterg profilul și ce distribui…</string>
+    <string name="delete_account_step_sign_in">Se șterge conectarea la LFly…</string>
+    <string name="delete_account_failed_title">Contul nu a fost șters</string>
+    <string name="delete_account_continue">Continuă</string>
+    <string name="delete_account_retry">Încearcă din nou</string>
+    <string name="delete_account_error_offline">Serverul nu răspunde. Verifică conexiunea.</string>
+    <string name="delete_account_error_wrong_account">Ai ales alt cont Google. Ca să ștergi acest cont, conectează-te cu același.</string>
+    <string name="delete_account_error_drive">Google Drive nu poate fi accesat, deci copia de rezervă nu a fost ștearsă și ștergerea s-a oprit. Încearcă din nou sau debifează Drive.</string>
+    <string name="delete_account_error_old_sign_in">Google cere o conectare mai recentă. Încearcă din nou și conectează-te încă o dată.</string>
+    <string name="delete_account_error_refused">Serverul a refuzat o parte din ștergere.</string>
+    <string name="delete_account_error_other">Ceva nu a mers bine.</string>
+    <string name="delete_account_partly">O parte din date a fost deja ștearsă, dar contul există încă și chatul rămâne închis. Continuă pentru a termina: se reia de unde s-a oprit.</string>
+    <string name="delete_account_untouched">Nu s-a șters nimic din cont.</string>
+    <string name="delete_account_done_title">Cont șters</string>
+    <string name="delete_account_done_body">Contul tău LFly și datele lui au fost șterse. Muzica de pe acest dispozitiv a rămas.</string>
+    <string name="delete_account_gone_elsewhere">Acest cont LFly a fost șters de pe alt dispozitiv.</string>
+    <string name="delete_account_deleted_friend">Cont șters</string>
+    <string name="delete_account_deleted_friend_note">Acest cont a fost șters: nu mai poate primi mesaje.</string>
+    <string name="legal_terms">Termeni și condiții</string>
+    <string name="legal_privacy">Politica de confidențialitate</string>
+</resources>

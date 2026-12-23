@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Il tuo mese", the mix with a friend, and the home-screen widgets. -->
+<resources>
+    <string name="month_title">Il tuo %1$s</string>
+    <string name="month_button">Il tuo mese</string>
+    <string name="month_context">Il tuo mese</string>
+    <string name="month_minutes_label">minuti di musica</string>
+    <string name="month_counted_from">Contati dal %1$s</string>
+    <string name="month_songs">brani</string>
+    <string name="month_artists">artisti</string>
+    <string name="month_busiest">giorno con più musica</string>
+    <string name="month_top_songs">I tuoi brani</string>
+    <string name="month_top_artists">I tuoi artisti</string>
+    <string name="month_days">Giorno per giorno</string>
+    <string name="month_share">Condividi</string>
+    <string name="month_post">Metti nei Momenti</string>
+    <string name="month_posted">Aggiunto ai tuoi Momenti</string>
+    <string name="month_failed">Non riuscito. Riprova.</string>
+    <string name="month_close">Chiudi</string>
+    <string name="month_empty">Ascolta un po\' di musica: qui troverai i brani e gli artisti del tuo mese.</string>
+    <string name="friend_mix_button">Mix insieme</string>
+    <string name="friend_mix_making">Creo il mix…</string>
+    <string name="friend_mix_title">Mix con %1$s</string>
+    <string name="friend_mix_daily">Cambia ogni giorno</string>
+    <string name="friend_mix_send">Invia in chat</string>
+    <string name="friend_mix_failed">Mix non riuscito. Riprova.</string>
+    <string name="widget_player">In riproduzione</string>
+    <string name="widget_player_about">Il brano che ascolti, con i comandi e il cuore</string>
+    <string name="widget_recent">Ascoltati di recente</string>
+    <string name="widget_recent_about">I tuoi ultimi brani, da far partire con un tocco</string>
+    <string name="widget_empty">Tocca per aprire LFly</string>
+    <string name="widget_previous">Precedente</string>
+    <string name="widget_play">Riproduci</string>
+    <string name="widget_pause">Pausa</string>
+    <string name="widget_next">Successivo</string>
+    <string name="widget_play_song">Riproduci %1$s</string>
+    <plurals name="month_minutes">
+        <item quantity="one">%s minuto</item>
+        <item quantity="other">%s minuti</item>
+    </plurals>
+    <plurals name="month_plays">
+        <item quantity="one">%d ascolto</item>
+        <item quantity="other">%d ascolti</item>
+    </plurals>
+    <plurals name="friend_mix_shared_songs">
+        <item quantity="one">%d brano in comune</item>
+        <item quantity="other">%d brani in comune</item>
+    </plurals>
+    <plurals name="friend_mix_shared_artists">
+        <item quantity="one">%d artista in comune</item>
+        <item quantity="other">%d artisti in comune</item>
+    </plurals>
+    <string name="friend_mix_sent">Mix di %1$s e %2$s</string>
+    <string name="recognize_song">Che canzone è?</string>
+    <string name="recognize_with">con Google</string>
+    <string name="recognize_missing">Per riconoscere una canzone serve l\'app Google o Shazam.</string>
+</resources>

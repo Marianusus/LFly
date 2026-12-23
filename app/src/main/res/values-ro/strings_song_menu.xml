@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="song_menu_love">Îmi place</string>
+    <string name="song_menu_loved">Apreciat</string>
+    <string name="song_menu_play_next">Următoarea</string>
+    <string name="song_menu_queue">În coadă</string>
+    <string name="song_menu_download">Descarcă</string>
+    <string name="song_menu_downloaded">Salvat</string>
+    <string name="song_menu_downloading">Anulează</string>
+    <string name="song_menu_retry">Reîncearcă</string>
+    <string name="song_menu_dislike">Nu-mi place</string>
+    <string name="song_menu_share">Distribuie</string>
+</resources>

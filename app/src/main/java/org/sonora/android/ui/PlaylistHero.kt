@@ -1,5 +1,7 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.collection.pullUp
+import org.sonora.android.ui.collection.fullCoverBleed
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -70,99 +72,127 @@ fun PlaylistHero(
     val scheme = LocalBackgroundScheme.current
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val artworkSize = if (maxWidth >= 600.dp) 260.dp else 240.dp
+        val fullCover = org.sonora.android.ui.theme.LocalInterfaceChoices.current.pageStyle ==
+            org.sonora.android.ui.theme.PageStyle.FULL_COVER
         Column(modifier = Modifier.fillMaxWidth()) {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Box(
-                    modifier = Modifier
-                        .size(artworkSize)
-                        .shadow(elevation = 24.dp, shape = RoundedCornerShape(4.dp), ambientColor = Color.Black, spotColor = Color.Black)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(scheme.glassTint),
-                    content = artwork,
-                )
+            if (fullCover) {
+                Box(modifier = Modifier.fullCoverBleed().background(scheme.glassTint), content = artwork)
             }
-            Spacer(Modifier.height(Spacing.xl))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                color = scheme.onBackground,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!description.isNullOrBlank()) {
-                Spacer(Modifier.height(Spacing.xs))
+            Column(modifier = Modifier.fillMaxWidth().then(if (fullCover) Modifier.pullUp(44.dp) else Modifier)) {
+                if (!fullCover) {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(artworkSize)
+                                .shadow(elevation = 24.dp, shape = RoundedCornerShape(4.dp), ambientColor = Color.Black, spotColor = Color.Black)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(scheme.glassTint),
+                            content = artwork,
+                        )
+                    }
+                    Spacer(Modifier.height(Spacing.xl))
+                }
                 Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.onBackgroundSecondary,
-                    maxLines = if (descriptionExpanded) Int.MAX_VALUE else 2,
+                    text = title,
+                    style = if (fullCover) {
+                        MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)
+                    } else {
+                        MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                    },
+                    color = scheme.onBackground,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable(role = Role.Button, onClick = onToggleDescription),
+                    textAlign = if (fullCover) androidx.compose.ui.text.style.TextAlign.Center else null,
+                    modifier = if (fullCover) Modifier.fillMaxWidth() else Modifier,
                 )
-            }
-            if (!owner.isNullOrBlank()) {
-                Spacer(Modifier.height(Spacing.sm))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier.size(24.dp).clip(CircleShape).background(scheme.accent),
-                        contentAlignment = Alignment.Center,
+                if (!description.isNullOrBlank()) {
+                    Spacer(Modifier.height(Spacing.xs))
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onBackgroundSecondary,
+                        maxLines = if (descriptionExpanded) Int.MAX_VALUE else 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = if (fullCover) androidx.compose.ui.text.style.TextAlign.Center else null,
+                        modifier = Modifier
+                            .then(if (fullCover) Modifier.fillMaxWidth() else Modifier)
+                            .clickable(role = Role.Button, onClick = onToggleDescription),
+                    )
+                }
+                if (!owner.isNullOrBlank()) {
+                    Spacer(Modifier.height(Spacing.sm))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = if (fullCover) Modifier.align(Alignment.CenterHorizontally) else Modifier,
                     ) {
-                        Icon(Icons.Default.Person, contentDescription = null, tint = onColorFor(scheme.accent), modifier = Modifier.size(16.dp))
+                        Box(
+                            modifier = Modifier.size(24.dp).clip(CircleShape).background(scheme.accent),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.Person, contentDescription = null, tint = onColorFor(scheme.accent), modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(Spacing.sm))
+                        Text(
+                            owner,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = scheme.onBackground,
+                        )
+                    }
+                }
+                if (!metadata.isNullOrBlank()) {
+                    Spacer(Modifier.height(Spacing.xs))
+                    Text(
+                        metadata,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onBackgroundSecondary,
+                        maxLines = 2,
+                        textAlign = if (fullCover) androidx.compose.ui.text.style.TextAlign.Center else null,
+                        modifier = if (fullCover) Modifier.fillMaxWidth() else Modifier,
+                    )
+                }
+                Spacer(Modifier.height(Spacing.sm))
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (onToggleDownload != null) {
+                        DownloadIconButton(
+                            progress = downloadProgress,
+                            onClick = { if (hasTracks) onToggleDownload() },
+                            buttonSize = 48.dp,
+                            iconSize = 26.dp,
+                            tint = scheme.onBackgroundSecondary,
+                            accent = scheme.accent,
+                        )
+                    }
+                    actions?.invoke(this)
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = onShuffle, enabled = hasTracks, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            Icons.Default.Shuffle,
+                            contentDescription = stringResource(R.string.collection_shuffle_action),
+                            tint = if (hasTracks) scheme.onBackgroundSecondary else scheme.onBackgroundTertiary,
+                            modifier = Modifier.size(28.dp),
+                        )
                     }
                     Spacer(Modifier.width(Spacing.sm))
-                    Text(
-                        owner,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = scheme.onBackground,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(if (hasTracks) scheme.accent else scheme.glassTint)
+                            .clickable(enabled = hasTracks, role = Role.Button, onClick = onPlay),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Default.PlayArrow,
+                            contentDescription = stringResource(R.string.collection_play_action),
+                            tint = onColorFor(scheme.accent),
+                            modifier = Modifier.size(34.dp),
+                        )
+                    }
                 }
-            }
-            if (!metadata.isNullOrBlank()) {
-                Spacer(Modifier.height(Spacing.xs))
-                Text(metadata, style = MaterialTheme.typography.bodySmall, color = scheme.onBackgroundSecondary, maxLines = 2)
-            }
-            Spacer(Modifier.height(Spacing.sm))
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (onToggleDownload != null) {
-                    DownloadIconButton(
-                        progress = downloadProgress,
-                        onClick = { if (hasTracks) onToggleDownload() },
-                        buttonSize = 48.dp,
-                        iconSize = 26.dp,
-                        tint = scheme.onBackgroundSecondary,
-                        accent = scheme.accent,
-                    )
+                status?.let {
+                    Spacer(Modifier.height(Spacing.sm))
+                    it()
                 }
-                actions?.invoke(this)
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = onShuffle, enabled = hasTracks, modifier = Modifier.size(48.dp)) {
-                    Icon(
-                        Icons.Default.Shuffle,
-                        contentDescription = stringResource(R.string.collection_shuffle_action),
-                        tint = if (hasTracks) scheme.onBackgroundSecondary else scheme.onBackgroundTertiary,
-                        modifier = Modifier.size(28.dp),
-                    )
-                }
-                Spacer(Modifier.width(Spacing.sm))
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(CircleShape)
-                        .background(if (hasTracks) scheme.accent else scheme.glassTint)
-                        .clickable(enabled = hasTracks, role = Role.Button, onClick = onPlay),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = stringResource(R.string.collection_play_action),
-                        tint = onColorFor(scheme.accent),
-                        modifier = Modifier.size(34.dp),
-                    )
-                }
-            }
-            status?.let {
-                Spacer(Modifier.height(Spacing.sm))
-                it()
             }
         }
     }

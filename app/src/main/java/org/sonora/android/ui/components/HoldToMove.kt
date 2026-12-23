@@ -1,5 +1,7 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -26,7 +28,7 @@ internal class HoldToMove(val row: Modifier, val handle: Modifier)
  */
 @Composable
 internal fun ReorderableCollectionItemScope.rememberHoldToMove(onTap: () -> Unit, onHeld: () -> Unit): HoldToMove {
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberLFlyHaptics()
     val tap by rememberUpdatedState(onTap)
     val held by rememberUpdatedState(onHeld)
     val gesture = remember { HoldGesture() }
@@ -54,13 +56,13 @@ internal fun ReorderableCollectionItemScope.rememberHoldToMove(onTap: () -> Unit
         .longPressDraggableHandle(
             onDragStarted = {
                 gesture.lifted = true
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                haptics.play(Haptic.LongPress)
             },
             onDragStopped = { if (!gesture.travelled) held() }
         )
         .clickable { if (!gesture.lifted) tap() }
     val handle = Modifier.draggableHandle(
-        onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) }
+        onDragStarted = { haptics.play(Haptic.LongPress) }
     )
     return HoldToMove(row, handle)
 }

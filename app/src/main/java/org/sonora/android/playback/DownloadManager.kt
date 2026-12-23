@@ -90,6 +90,8 @@ object DownloadManager {
     private val lyricsSemaphore = Semaphore(2)
     private val lock = Any()
     private val entries = LinkedHashMap<String, DownloadEntry>()
+    private val diskByHash = ConcurrentHashMap<String, String>()
+    private val audioExtensions = setOf("mp3", "m4a", "flac", "opus", "ogg", "webm", "wav", "aac")
 
     private var appContext: Context? = null
     private var localSyncJob: Job? = null
@@ -118,6 +120,7 @@ object DownloadManager {
             synchronized(lock) {
                 pruneMissingFiles()
                 cleanupPartialFiles()
+                rebuildDiskHashIndex(appContext ?: return@synchronized)
                 publish()
             }
         }
@@ -126,9 +129,29 @@ object DownloadManager {
     /** Absolute path of the downloaded audio file for [trackId], or null when absent. */
     fun localPathFor(trackId: String): String? {
         val context = appContext ?: return null
-        val entry = synchronized(lock) { entries[trackId] } ?: return null
-        val file = File(musicDir(context), entry.fileName)
-        return if (file.exists() && file.length() > 0L) file.absolutePath else null
+        val entry = synchronized(lock) { entries[trackId] }
+        if (entry != null) {
+            val file = File(musicDir(context), entry.fileName)
+            if (file.exists() && file.length() > 0L) return file.absolutePath
+        }
+        val hash = trackId.hashCode().toUInt().toString(16)
+        val fallbackName = diskByHash[hash] ?: return null
+        val fallbackFile = File(musicDir(context), fallbackName)
+        return if (fallbackFile.exists() && fallbackFile.length() > 0L) fallbackFile.absolutePath else null
+    }
+
+    private fun rebuildDiskHashIndex(context: Context) {
+        val regex = Regex("\\[([0-9a-fA-F]{1,8})]$")
+        val next = HashMap<String, String>()
+        musicDir(context).listFiles()?.forEach { file ->
+            if (file.isFile && file.length() > 0L && file.extension.lowercase(Locale.US) in audioExtensions) {
+                val match = regex.find(file.nameWithoutExtension)
+                val hash = match?.groupValues?.getOrNull(1)?.lowercase(Locale.US)
+                if (!hash.isNullOrBlank()) next[hash] = file.name
+            }
+        }
+        diskByHash.clear()
+        diskByHash.putAll(next)
     }
 
     fun isDownloaded(trackId: String): Boolean = localPathFor(trackId) != null
@@ -280,7 +303,12 @@ object DownloadManager {
         withLyrics: Boolean = false
     ) {
         if (track.provider.equals("Local", ignoreCase = true)) return
-        if (isDownloaded(track.id)) return
+        if (isDownloaded(track.id)) {
+            // A file found only on disk (no manifest entry) still counts: show it as downloaded,
+            // so the collection header and "download all" see what the player can play offline.
+            if (!progressFor(track.id).isDownloaded) setState(track.id, DownloadProgress(DownloadStatus.DOWNLOADED, 1f))
+            return
+        }
         if (jobs[track.id]?.isActive == true) return
 
         setState(track.id, DownloadProgress(DownloadStatus.QUEUED))
@@ -329,10 +357,15 @@ object DownloadManager {
         _lyricsStates.update { it - trackId }
         synchronized(lock) {
             val entry = entries.remove(trackId)
+            val orphanName = diskByHash.remove(trackId.hashCode().toUInt().toString(16))
             if (entry != null) {
                 File(musicDir(context), entry.fileName).delete()
                 entry.coverFileName?.let { File(musicDir(context), it).delete() }
                 saveManifest()
+            } else if (orphanName != null) {
+                // A file found only by its name's hash: removing the download removes it too, or it
+                // would come back as downloaded on the next scan.
+                File(musicDir(context), orphanName).delete()
             }
         }
         _states.update { it - trackId }
@@ -361,6 +394,7 @@ object DownloadManager {
                 val key = entries.entries.firstOrNull { it.value.fileName == file.name }?.key
                 if (key != null) {
                     entries.remove(key)
+                    diskByHash.remove(key.hashCode().toUInt().toString(16))
                     lyricsJobs.remove(key)?.cancel()
                     DownloadLyricsStore.default(context).delete(key)
                     _states.update { it - key }
@@ -477,6 +511,7 @@ object DownloadManager {
         )
         synchronized(lock) {
             entries[track.id] = entry
+            diskByHash[track.id.hashCode().toUInt().toString(16)] = entry.fileName
             saveManifest()
             publish()
         }

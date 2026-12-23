@@ -7,6 +7,9 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.sonora.android.api.ApiHealthManager
 import org.sonora.android.api.DeezerClient
@@ -32,7 +35,7 @@ import org.sonora.android.playback.SonoraMediaSessionService
  * - [PlaybackManager] player state and queue management
  * - [SonoraMediaSessionService] Jetpack Media3 foreground service
  */
-class SonoraApp : Application() {
+class SonoraApp : Application(), coil.ImageLoaderFactory {
 
     companion object {
         private const val TAG = "SonoraApp"
@@ -59,6 +62,16 @@ class SonoraApp : Application() {
     val playbackManager: PlaybackManager by lazy { PlaybackManager.getInstance(this) }
     val equalizerManager: EqualizerManager by lazy { EqualizerManager.getInstance(this) }
 
+    /**
+     * The app-wide Coil loader: covers fade in on their first load (Coil skips the fade on a
+     * memory-cache hit, so revisited screens show them at once). Covers with their own
+     * transition (player, morph, now-bar) opt out with rememberInstantImage.
+     */
+    override fun newImageLoader(): coil.ImageLoader =
+        coil.ImageLoader.Builder(this)
+            .crossfade(org.sonora.android.ui.theme.MotionTokens.CONTENT_FADE_MS)
+            .build()
+
     override fun attachBaseContext(base: android.content.Context) {
         super.attachBaseContext(AppLanguage.wrap(base))
     }
@@ -69,12 +82,24 @@ class SonoraApp : Application() {
         appCacheDir = cacheDir
         Log.i(TAG, "Initializing Sonora Application Container")
 
+        // 0. App Check: Firestore and Auth attach a Play Integrity token, so the project can tell
+        // the real LFly from scripts that copied its Firebase config. Not on debuggable builds,
+        // whose signature Play Integrity would not recognise anyway.
+        installAppCheck()
+        // An LFly account whose deletion stopped halfway stays closed until it is finished.
+        org.sonora.android.account.AccountDeletions.onAppStart(this)
+
         // 1. Initialize native audio disk cache (SimpleCache with 200MB LRU)
         AudioCacheManager.init(this)
 
         // 1a. Offline downloads + connectivity monitoring
         DownloadManager.init(this)
         NetworkMonitor.init(this)
+        org.sonora.android.data.InstallPing.pingIfDue(this)
+
+        // 1a-bis. PO token generator (hidden WebView running YouTube's BotGuard): without it
+        // YouTube caps streams to the first megabyte on mobile networks.
+        org.sonora.android.api.potoken.PoTokenProvider.init(this)
 
         // 1b. Initialize persisted audio-source preferences (global + per-track overrides)
         TrackSourcePreferences.init(this)
@@ -95,6 +120,23 @@ class SonoraApp : Application() {
         // 3. Connect StreamResolver and RecommendationEngine with PlaybackManager
         playbackManager.streamResolver = streamResolver
         playbackManager.recommendationEngine = recommendationEngine
+        // On another network, what refused or failed on the last one is asked again.
+        appScope.launch { NetworkMonitor.network.filterNotNull().collect { streamResolver.onNetworkChanged() } }
+
+        // 3-bis. What is listened each month, for "Il tuo mese".
+        org.sonora.android.data.ListeningLog.start(
+            this,
+            playbackManager.playbackState
+                .map { org.sonora.android.data.Listening(it.currentTrack, it.isPlaying && !it.isBuffering && !it.isLoading) }
+                // The position ticks many times a second: only real changes go on.
+                .distinctUntilChanged { a, b -> a.playing == b.playing && a.track?.id == b.track?.id }
+                // A downloaded song counts as the catalog one it is a copy of.
+                .map { now -> now.copy(track = now.track?.let { DownloadManager.canonicalTrackFor(it) ?: it }) }
+        )
+        // 3-ter. The home-screen widgets follow the player.
+        org.sonora.android.widget.Widgets.start(this)
+        // 3-quater. The alarms the listener set, given to the system again.
+        org.sonora.android.alarm.AlarmCenter.start(this)
 
         // 3a. Spotify (for its playlists) and the Discord presence, if the listener connected them.
         org.sonora.android.auth.SpotifyAuth.init(this)
@@ -150,6 +192,18 @@ class SonoraApp : Application() {
             bindService(intent, serviceConnection, BIND_AUTO_CREATE)
         } catch (e: Exception) {
             Log.e(TAG, "Failed binding SonoraMediaSessionService during initialization", e)
+        }
+    }
+
+    private fun installAppCheck() {
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) return
+        try {
+            com.google.firebase.FirebaseApp.initializeApp(this)
+            com.google.firebase.appcheck.FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory.getInstance()
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "App Check not installed: ${e.message}")
         }
     }
 }

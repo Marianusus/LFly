@@ -20,6 +20,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.sonora.android.R
+import org.sonora.android.api.ArtistCredit
 import org.sonora.android.api.ArtistCredits
 import org.sonora.android.api.HttpClientProvider
 import org.sonora.android.api.Track
@@ -149,7 +150,7 @@ internal object SpotifyWebApi {
             coverUrl = album?.optJSONObject("coverArt")?.let { largest(JSONObject().put("items", JSONArray().put(it))) },
             streamUrl = null,
             provider = "Spotify",
-            artists = ArtistCredits.fromText(artist).takeIf { it.isNotEmpty() }
+            artists = artists.map { ArtistCredit(it) }.takeIf { it.isNotEmpty() }
         )
     }
 

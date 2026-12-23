@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="alarm_title">Alarmă</string>
+    <string name="alarm_add">Adaugă alarmă</string>
+    <string name="alarm_footer">Sună la volumul alarmei telefonului. Dacă muzica nu pornește în 15 secunde, de exemplu fără internet, sună alarma telefonului; cu căștile conectate, după un minut. Dacă telefonul repornește, deblochează-l o dată ca alarma să fie din nou activă. Dacă nu o oprește nimeni, se oprește după 30 de minute.</string>
+    <string name="alarm_next">Următoarea: %1$s</string>
+    <string name="alarm_time">Ora</string>
+    <string name="alarm_save">Salvează</string>
+    <string name="alarm_repeat">Repetă</string>
+    <string name="alarm_once">O singură dată</string>
+    <string name="alarm_every_day">În fiecare zi</string>
+    <string name="alarm_workdays">De luni până vineri</string>
+    <string name="alarm_weekend">Sâmbătă și duminică</string>
+    <string name="alarm_sound">Ce se redă</string>
+    <string name="alarm_sound_favorites">Favorite, în ordine aleatorie</string>
+    <string name="alarm_sound_playlists">Playlisturi</string>
+    <string name="alarm_sound_songs">Piese recente și favorite</string>
+    <string name="alarm_gentle">Volum treptat</string>
+    <string name="alarm_gentle_subtitle">Începe încet și crește timp de un minut</string>
+    <string name="alarm_delete">Șterge alarma</string>
+    <string name="alarm_stop">Oprește</string>
+    <string name="alarm_snooze">Amână 9 minute</string>
+    <string name="alarm_snoozed_until">Amânată până la %1$s</string>
+    <string name="alarm_snooze_cancel">Anulează</string>
+    <string name="alarm_phone_sound">Sunetul de alarmă al telefonului</string>
+    <string name="alarm_channel_ringing">Alarmă</string>
+    <string name="alarm_channel_snoozed">Alarmă amânată</string>
+    <string name="alarm_permissions">De activat</string>
+    <string name="alarm_permission_exact">Alarme la timp</string>
+    <string name="alarm_permission_exact_subtitle">Fără această permisiune, alarma poate suna cu întârziere</string>
+    <string name="alarm_permission_notifications">Notificările alarmei</string>
+    <string name="alarm_permission_notifications_subtitle">Sunt dezactivate: ca să oprești alarma ar trebui să deschizi LFly</string>
+    <string name="alarm_permission_screen">Ecran peste blocare</string>
+    <string name="alarm_permission_screen_subtitle">Afișează Oprește și Amână pe tot ecranul când telefonul este blocat. Fără ea, alarma sună oricum și o oprești din notificare.</string>
+</resources>

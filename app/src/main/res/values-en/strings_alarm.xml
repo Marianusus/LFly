@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="alarm_title">Alarm</string>
+    <string name="alarm_add">Add alarm</string>
+    <string name="alarm_footer">Rings at your phone\'s alarm volume. If the music does not start within 15 seconds, for example without internet, your phone\'s alarm sound rings; with headphones connected it does so after a minute. If the phone restarts, unlock it once so the alarm is set again. If nobody stops it, it ends after 30 minutes.</string>
+    <string name="alarm_next">Next: %1$s</string>
+    <string name="alarm_time">Time</string>
+    <string name="alarm_save">Save</string>
+    <string name="alarm_repeat">Repeat</string>
+    <string name="alarm_once">Once</string>
+    <string name="alarm_every_day">Every day</string>
+    <string name="alarm_workdays">Monday to Friday</string>
+    <string name="alarm_weekend">Saturday and Sunday</string>
+    <string name="alarm_sound">What plays</string>
+    <string name="alarm_sound_favorites">Favourites, shuffled</string>
+    <string name="alarm_sound_playlists">Playlists</string>
+    <string name="alarm_sound_songs">Recent and favourite songs</string>
+    <string name="alarm_gentle">Gentle volume</string>
+    <string name="alarm_gentle_subtitle">Starts quiet and rises over a minute</string>
+    <string name="alarm_delete">Delete alarm</string>
+    <string name="alarm_stop">Stop</string>
+    <string name="alarm_snooze">Snooze for 9 minutes</string>
+    <string name="alarm_snoozed_until">Snoozed until %1$s</string>
+    <string name="alarm_snooze_cancel">Cancel</string>
+    <string name="alarm_phone_sound">Phone alarm sound</string>
+    <string name="alarm_channel_ringing">Alarm</string>
+    <string name="alarm_channel_snoozed">Snoozed alarm</string>
+    <string name="alarm_permissions">To turn on</string>
+    <string name="alarm_permission_exact">Alarms on time</string>
+    <string name="alarm_permission_exact_subtitle">Without this permission the alarm can ring late</string>
+    <string name="alarm_permission_notifications">Alarm notifications</string>
+    <string name="alarm_permission_notifications_subtitle">They are off: to stop the alarm you would have to open LFly</string>
+    <string name="alarm_permission_screen">Screen over the lock screen</string>
+    <string name="alarm_permission_screen_subtitle">Shows Stop and Snooze full screen while the phone is locked. Without it the alarm still rings, and you stop it from the notification.</string>
+</resources>

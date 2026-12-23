@@ -1,5 +1,7 @@
 package org.sonora.android.ui.settings
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import android.text.format.DateUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -190,6 +192,7 @@ internal fun DiscordSection() {
     if (editAppId) {
         var text by remember { mutableStateOf(state.applicationId.takeUnless { it == DiscordPresence.LFLY_APPLICATION_ID }.orEmpty()) }
         AlertDialog(
+            modifier = Modifier.dialogEnter(),
             onDismissRequest = { editAppId = false },
             title = { Text(stringResource(R.string.discord_app_id)) },
             text = {
@@ -288,6 +291,7 @@ internal fun DiscordSection() {
 @Composable
 private fun DisconnectDialog(title: String, body: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Text(body) },

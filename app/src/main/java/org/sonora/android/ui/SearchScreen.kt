@@ -1,5 +1,16 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.staggeredEnter
+import org.sonora.android.ui.theme.rememberStaggerClock
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import org.sonora.android.ui.theme.motionItem
+import org.sonora.android.ui.theme.lateralBy
+import org.sonora.android.ui.theme.enterOnce
+import org.sonora.android.ui.theme.StaggerClock
+import org.sonora.android.ui.theme.Durations
+import org.sonora.android.ui.theme.MotionTokens
+import org.sonora.android.ui.theme.LocalMotionPreferences
+import androidx.compose.animation.AnimatedContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -25,7 +36,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -76,6 +89,7 @@ import coil.compose.AsyncImage
 import org.sonora.android.R
 import org.sonora.android.api.Album
 import org.sonora.android.api.Artist
+import org.sonora.android.api.YouTubeItem
 import org.sonora.android.api.Track
 import org.sonora.android.api.YouTubeAlbum
 import org.sonora.android.api.YouTubeArtist
@@ -124,6 +138,7 @@ fun SearchScreen(
     ytArtistResults: List<YouTubeArtist> = emptyList(),
     ytAlbumResults: List<YouTubeAlbum> = emptyList(),
     ytPlaylistResults: List<YouTubePlaylist> = emptyList(),
+    searchTop: YouTubeItem? = null,
     isSearching: Boolean,
     isTyping: Boolean = false,
     suggestions: List<String> = emptyList(),
@@ -159,6 +174,7 @@ fun SearchScreen(
 ) {
     val scheme = LocalBackgroundScheme.current
     val categoryLabels = SearchCategory.values().map { it to stringResource(it.labelRes) }.toMap()
+    val motionTx = rememberMotionTransitions()
     val searchFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -272,8 +288,20 @@ fun SearchScreen(
 
             Spacer(modifier = Modifier.height(Spacing.md))
 
-            if (isTyping || query.isBlank()) {
-                if (query.isBlank()) {
+            // Idle, suggestions and results cross-fade instead of cutting.
+            val searchMode = when {
+                query.isBlank() -> SearchMode.IDLE
+                isTyping -> SearchMode.SUGGEST
+                else -> SearchMode.RESULTS
+            }
+            AnimatedContent(
+                targetState = searchMode,
+                transitionSpec = { motionTx.crossfade() },
+                modifier = Modifier.fillMaxSize(),
+                label = "searchMode"
+            ) { mode ->
+            when (mode) {
+                SearchMode.IDLE -> {
                     SearchIdleContent(
                         history = searchHistory,
                         onRecentClick = { entry ->
@@ -285,7 +313,8 @@ fun SearchScreen(
                         onHistoryClear = onHistoryClear,
                         onPopularClick = { submitAndDismiss(it) }
                     )
-                } else {
+                }
+                SearchMode.SUGGEST -> {
                     SearchSuggestionsContent(
                         query = query,
                         suggestions = suggestions,
@@ -300,7 +329,7 @@ fun SearchScreen(
                         }
                     )
                 }
-            } else {
+                SearchMode.RESULTS -> Column(modifier = Modifier.fillMaxSize()) {
             // Category pills
             SegmentedPills(
                 items = SearchCategory.values().toList(),
@@ -314,42 +343,56 @@ fun SearchScreen(
 
             Spacer(modifier = Modifier.height(Spacing.md))
 
-            // Search Content / Results List
-            Box(
-                modifier = Modifier.fillMaxSize()
-            ) {
-                when {
-                    isSearching -> {
-                        SearchLoadingSkeleton()
-                    }
+            // Keep video-only entries too: they often have no duration ("—"), but the
+            // client already validated id/title, so filter on that instead of duration.
+            val validTracks = remember(searchResults) {
+                searchResults.filter { it.id.isNotBlank() && it.title.isNotBlank() }
+            }
+            // Songs and videos share the same source list: songs live in "Brani",
+            // videos get their own dedicated tab.
+            val songResults = remember(validTracks) { validTracks.filter { !it.isVideo } }
+            val videoResults = remember(validTracks) { validTracks.filter { it.isVideo } }
+            val isAllEmpty = validTracks.isEmpty() && ytArtistResults.isEmpty() &&
+                ytAlbumResults.isEmpty() && ytPlaylistResults.isEmpty() && searchTop == null
+            val resultsState = when {
+                isSearching -> SearchResultsState.LOADING
+                isAllEmpty -> SearchResultsState.EMPTY
+                else -> SearchResultsState.RESULTS
+            }
 
-                    else -> {
-                        // Keep video-only entries too: they often have no duration ("—"), but the
-                        // client already validated id/title, so filter on that instead of duration.
-                        val validTracks = remember(searchResults) {
-                            searchResults.filter { it.id.isNotBlank() && it.title.isNotBlank() }
-                        }
-                        // Songs and videos share the same source list: songs live in "Brani",
-                        // videos get their own dedicated tab.
-                        val songResults = remember(validTracks) { validTracks.filter { !it.isVideo } }
-                        val videoResults = remember(validTracks) { validTracks.filter { it.isVideo } }
-                        val isAllEmpty = validTracks.isEmpty() && ytArtistResults.isEmpty() &&
-                            ytAlbumResults.isEmpty() && ytPlaylistResults.isEmpty()
+            // Search Content / Results List: skeleton -> results rise into place.
+            AnimatedContent(
+                targetState = resultsState,
+                transitionSpec = { motionTx.state() },
+                modifier = Modifier.fillMaxSize(),
+                label = "searchResultsState"
+            ) { state ->
+                when (state) {
+                    SearchResultsState.LOADING -> SearchLoadingSkeleton()
 
-                        if (isAllEmpty) {
-                            SearchEmptyPlaceholder(
-                                title = stringResource(R.string.search_empty_results_title),
-                                message = stringResource(R.string.search_empty_results_message, query)
-                            )
-                        } else {
-                            // Results view based on selected category
-                            when (selectedCategory) {
+                    SearchResultsState.EMPTY -> SearchEmptyPlaceholder(
+                        title = stringResource(R.string.search_empty_results_title),
+                        message = stringResource(R.string.search_empty_results_message, query)
+                    )
+
+                    SearchResultsState.RESULTS -> {
+                        // First appearance of a results set cascades in; later rows simply appear.
+                        val stagger = rememberStaggerClock()
+                        // Results view based on selected category, stepping sideways between tabs.
+                        AnimatedContent(
+                            targetState = selectedCategory,
+                            transitionSpec = { lateralBy(motionTx) { it.ordinal } },
+                            modifier = Modifier.fillMaxSize(),
+                            label = "searchCategory"
+                        ) { category ->
+                            when (category) {
                                 SearchCategory.ALL -> {
                                     SearchAllContent(
                                         tracks = songResults,
                                         ytArtists = ytArtistResults,
                                         ytAlbums = ytAlbumResults,
                                         ytPlaylists = ytPlaylistResults,
+                                        top = searchTop,
                                         playbackState = playbackState,
                                         isFavorite = isFavorite,
                                         isDisliked = isDisliked,
@@ -363,7 +406,8 @@ fun SearchScreen(
                                         onShareTrack = onShareTrack,
                                         onDislikeTrack = onDislikeTrack,
                                         onAddToPlaylist = onAddToPlaylist,
-                                        sourceActions = sourceActions
+                                        sourceActions = sourceActions,
+                                        stagger = stagger
                                     )
                                 }
 
@@ -380,7 +424,7 @@ fun SearchScreen(
                                             verticalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
                                             item { SectionHeader(title = stringResource(R.string.search_category_tracks)) }
-                                            items(songResults, key = { it.id }) { track ->
+                                            itemsIndexed(songResults, key = { _, track -> track.id }) { index, track ->
                                                 TrackResultRow(
                                                     track = track,
                                                     playbackState = playbackState,
@@ -393,7 +437,8 @@ fun SearchScreen(
                                                     onAddToPlaylist = onAddToPlaylist,
                                                     onShareTrack = onShareTrack,
                                                     onDislikeTrack = onDislikeTrack,
-                                                    sourceActions = sourceActions
+                                                    sourceActions = sourceActions,
+                                                    modifier = motionItem(motionTx.reduceMotion).staggeredEnter(stagger, index)
                                                 )
                                             }
                                         }
@@ -413,7 +458,7 @@ fun SearchScreen(
                                             verticalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
                                             item { SectionHeader(title = stringResource(R.string.search_category_videos)) }
-                                            items(videoResults, key = { it.id }) { track ->
+                                            itemsIndexed(videoResults, key = { _, track -> track.id }) { index, track ->
                                                 TrackResultRow(
                                                     track = track,
                                                     playbackState = playbackState,
@@ -426,7 +471,8 @@ fun SearchScreen(
                                                     onAddToPlaylist = onAddToPlaylist,
                                                     onShareTrack = onShareTrack,
                                                     onDislikeTrack = onDislikeTrack,
-                                                    sourceActions = sourceActions
+                                                    sourceActions = sourceActions,
+                                                    modifier = motionItem(motionTx.reduceMotion).staggeredEnter(stagger, index)
                                                 )
                                             }
                                         }
@@ -450,11 +496,13 @@ fun SearchScreen(
                                             item(span = { GridItemSpan(maxLineSpan) }) {
                                                 SectionHeader(title = stringResource(R.string.search_category_artists))
                                             }
-                                            items(ytArtistResults, key = { it.artistKey }) { artist ->
+                                            gridItemsIndexed(ytArtistResults, key = { _, artist -> artist.artistKey }) { index, artist ->
                                                 YouTubeArtistCard(
                                                     artist = artist,
                                                     onClick = { onYouTubeArtistClick(artist) },
-                                                    modifier = Modifier.fillMaxWidth()
+                                                    modifier = motionItem(motionTx.reduceMotion)
+                                                        .staggeredEnter(stagger, index)
+                                                        .fillMaxWidth()
                                                 )
                                             }
                                         }
@@ -478,11 +526,13 @@ fun SearchScreen(
                                             item(span = { GridItemSpan(maxLineSpan) }) {
                                                 SectionHeader(title = stringResource(R.string.search_category_albums))
                                             }
-                                            items(ytAlbumResults, key = { it.detailId ?: it.title }) { album ->
+                                            gridItemsIndexed(ytAlbumResults, key = { idx, album -> "${album.detailId ?: album.title}#$idx" }) { index, album ->
                                                 YouTubeAlbumCard(
                                                     album = album,
                                                     onClick = { onYouTubeAlbumClick(album) },
-                                                    modifier = Modifier.fillMaxWidth()
+                                                    modifier = motionItem(motionTx.reduceMotion)
+                                                        .staggeredEnter(stagger, index)
+                                                        .fillMaxWidth()
                                                 )
                                             }
                                         }
@@ -502,10 +552,11 @@ fun SearchScreen(
                                             verticalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
                                             item { SectionHeader(title = stringResource(R.string.search_category_playlists)) }
-                                            items(ytPlaylistResults, key = { it.detailId ?: it.title }) { playlist ->
+                                            itemsIndexed(ytPlaylistResults, key = { idx, playlist -> "${playlist.detailId ?: playlist.title}#$idx" }) { index, playlist ->
                                                 YouTubePlaylistRow(
                                                     playlist = playlist,
-                                                    onClick = { onYouTubePlaylistClick(playlist) }
+                                                    onClick = { onYouTubePlaylistClick(playlist) },
+                                                    modifier = motionItem(motionTx.reduceMotion).staggeredEnter(stagger, index)
                                                 )
                                             }
                                         }
@@ -516,10 +567,16 @@ fun SearchScreen(
                     }
                 }
             }
+                }
+            }
             }
         }
     }
 }
+
+private enum class SearchMode { IDLE, SUGGEST, RESULTS }
+
+private enum class SearchResultsState { LOADING, EMPTY, RESULTS }
 
 /** Suggestion panel shown while the search field is being edited. */
 @Composable
@@ -533,6 +590,7 @@ private fun SearchSuggestionsContent(
     onHistoryClick: (SearchHistoryEntry) -> Unit
 ) {
     val scheme = LocalBackgroundScheme.current
+    val reduceMotion = LocalMotionPreferences.current.reduceMotion
     val needle = query.trim().lowercase()
     val matchingHistory = remember(history, needle) {
         if (needle.isBlank()) emptyList()
@@ -558,11 +616,13 @@ private fun SearchSuggestionsContent(
             ExactQueryRow(query = query, onClick = onExactClick)
         }
         items(visibleSuggestions, key = { "suggest:$it" }) { term ->
-            SuggestionRow(
-                term = term,
-                onFill = { onSuggestionFill(term) },
-                onClick = { onSuggestionClick(term) }
-            )
+            Box(motionItem(reduceMotion)) {
+                SuggestionRow(
+                    term = term,
+                    onFill = { onSuggestionFill(term) },
+                    onClick = { onSuggestionClick(term) }
+                )
+            }
         }
         if (matchingHistory.isNotEmpty()) {
             item(key = "suggest:recent-header") {
@@ -574,7 +634,7 @@ private fun SearchSuggestionsContent(
                 )
             }
             items(matchingHistory, key = { "suggest:history:${it.type}:${it.id}" }) { entry ->
-                RecentSearchRow(entry = entry, onClick = { onHistoryClick(entry) })
+                RecentSearchRow(entry = entry, onClick = { onHistoryClick(entry) }, modifier = motionItem(reduceMotion))
             }
         }
         if (visibleSuggestions.isEmpty() && matchingHistory.isEmpty()) {
@@ -682,11 +742,15 @@ private fun SearchIdleContent(
     onPopularClick: (String) -> Unit
 ) {
     val scheme = LocalBackgroundScheme.current
+    val reduceMotion = LocalMotionPreferences.current.reduceMotion
     if (history.isEmpty()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = LocalBottomChromeInset.current + 8.dp)
         ) {
+            item(key = "idle:recognize") {
+                org.sonora.android.ui.components.RecognizeSongPill(Modifier.padding(horizontal = Spacing.gutter, vertical = Spacing.xs))
+            }
             item(key = "idle:recent-title") {
                 Text(
                     text = stringResource(R.string.search_recent_title),
@@ -724,6 +788,9 @@ private fun SearchIdleContent(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = LocalBottomChromeInset.current + 8.dp)
     ) {
+        item(key = "recent:recognize") {
+            org.sonora.android.ui.components.RecognizeSongPill(Modifier.padding(horizontal = Spacing.gutter, vertical = Spacing.xs))
+        }
         item(key = "recent:header") {
             Row(
                 modifier = Modifier
@@ -749,14 +816,16 @@ private fun SearchIdleContent(
             }
         }
         items(history, key = { "recent:${it.type}:${it.id}" }) { entry ->
+            // A removed search collapses and the rest glide up.
             RecentSearchRow(
                 entry = entry,
                 onClick = { onRecentClick(entry) },
-                onRemove = { onRecentRemove(entry.type, entry.id) }
+                onRemove = { onRecentRemove(entry.type, entry.id) },
+                modifier = motionItem(reduceMotion)
             )
         }
         item(key = "recent:popular") {
-            PopularSearchChips(onSuggestionClick = onPopularClick)
+            PopularSearchChips(onSuggestionClick = onPopularClick, modifier = motionItem(reduceMotion))
         }
     }
 }
@@ -765,7 +834,8 @@ private fun SearchIdleContent(
 private fun RecentSearchRow(
     entry: SearchHistoryEntry,
     onClick: () -> Unit,
-    onRemove: (() -> Unit)? = null
+    onRemove: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
     val scheme = LocalBackgroundScheme.current
     val shape = if (entry.type == SearchHistoryType.ARTIST) CircleShape else RoundedCornerShape(8.dp)
@@ -777,7 +847,7 @@ private fun RecentSearchRow(
     }
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(start = Spacing.gutter, end = 6.dp, top = 4.dp, bottom = 4.dp),
@@ -931,6 +1001,7 @@ private fun SearchEmptyPlaceholder(
             .padding(bottom = LocalBottomChromeInset.current + 8.dp),
         contentAlignment = Alignment.Center
     ) {
+        // The state AnimatedContent hosting this already fades it in; only the icon pops.
         GlassPlaceholder {
             Icon(
                 imageVector = Icons.Default.Search,
@@ -938,6 +1009,7 @@ private fun SearchEmptyPlaceholder(
                 tint = scheme.onBackgroundTertiary,
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
+                    .enterOnce(delayMs = MotionTokens.FOLLOW_DELAY_MS, fromScale = MotionTokens.POP_SCALE)
                     .size(36.dp)
             )
             Spacer(modifier = Modifier.height(Spacing.sm))
@@ -1024,6 +1096,7 @@ private fun SearchAllContent(
     ytArtists: List<YouTubeArtist>,
     ytAlbums: List<YouTubeAlbum>,
     ytPlaylists: List<YouTubePlaylist>,
+    top: YouTubeItem?,
     playbackState: PlaybackState,
     isFavorite: (String) -> Boolean,
     isDisliked: (String) -> Boolean,
@@ -1037,18 +1110,43 @@ private fun SearchAllContent(
     onShareTrack: (Track) -> Unit,
     onDislikeTrack: (Track) -> Unit,
     onAddToPlaylist: (Track) -> Unit = {},
-    sourceActions: TrackSourceActions? = null
+    sourceActions: TrackSourceActions? = null,
+    stagger: StaggerClock = rememberStaggerClock()
 ) {
+    val reduceMotion = LocalMotionPreferences.current.reduceMotion
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 8.dp, bottom = LocalBottomChromeInset.current + 8.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // 1. Top Result
-        val topTrack = tracks.firstOrNull()
+        // Rows cascade in by their order on the page.
+        var order = 0
+        // 1. Top Result: YouTube Music's own card, an artist/album/playlist or the first song.
+        if (top != null) {
+            val index = order++
+            item(key = "all:top") {
+                Column(motionItem(reduceMotion).staggeredEnter(stagger, index)) {
+                    SectionHeader(title = stringResource(R.string.search_top_result_header))
+                    TopEntityCard(
+                        top = top,
+                        onClick = {
+                            when (top) {
+                                is YouTubeItem.ArtistItem -> onYouTubeArtistClick(top.artist)
+                                is YouTubeItem.AlbumItem -> onYouTubeAlbumClick(top.album)
+                                is YouTubeItem.PlaylistItem -> onYouTubePlaylistClick(top.playlist)
+                                is YouTubeItem.Song -> onTrackClick(top.track)
+                            }
+                        },
+                        modifier = Modifier.padding(horizontal = Spacing.gutter)
+                    )
+                }
+            }
+        }
+        val topTrack = if (top == null) tracks.firstOrNull() else null
         if (topTrack != null) {
-            item {
-                Column {
+            val index = order++
+            item(key = "all:top-track") {
+                Column(motionItem(reduceMotion).staggeredEnter(stagger, index)) {
                     SectionHeader(title = stringResource(R.string.search_top_result_header))
                     TopResultCard(
                         track = topTrack,
@@ -1068,13 +1166,20 @@ private fun SearchAllContent(
 
         // 2. Track Items (Songs)
         if (tracks.isNotEmpty()) {
-            val songList = if (topTrack != null) tracks.drop(1).take(5) else tracks.take(5)
+            // Keyed rows: a source that returns the same song twice must not repeat a key.
+            val songList = (if (topTrack != null) tracks.drop(1) else tracks).distinctBy { it.id }.take(5)
             if (songList.isNotEmpty()) {
-                item {
-                    SectionHeader(title = stringResource(R.string.search_category_tracks))
+                val headerIndex = order++
+                item(key = "all:songs-header") {
+                    SectionHeader(
+                        title = stringResource(R.string.search_category_tracks),
+                        modifier = motionItem(reduceMotion).staggeredEnter(stagger, headerIndex)
+                    )
                 }
 
-                items(songList) { track ->
+                val firstSong = order
+                order += songList.size
+                itemsIndexed(songList, key = { _, track -> "all:song:${track.id}" }) { i, track ->
                     TrackResultRow(
                         track = track,
                         playbackState = playbackState,
@@ -1088,7 +1193,9 @@ private fun SearchAllContent(
                         onShareTrack = onShareTrack,
                         onDislikeTrack = onDislikeTrack,
                         sourceActions = sourceActions,
-                        modifier = Modifier.padding(horizontal = 8.dp)
+                        modifier = motionItem(reduceMotion)
+                            .staggeredEnter(stagger, firstSong + i)
+                            .padding(horizontal = 8.dp)
                     )
                 }
             }
@@ -1096,8 +1203,9 @@ private fun SearchAllContent(
 
         // 3. Artists Row (YouTube Music)
         if (ytArtists.isNotEmpty()) {
-            item {
-                Column {
+            val index = order++
+            item(key = "all:artists") {
+                Column(motionItem(reduceMotion).staggeredEnter(stagger, index)) {
                     SectionHeader(title = stringResource(R.string.search_category_artists))
 
                     LazyRow(
@@ -1118,15 +1226,16 @@ private fun SearchAllContent(
 
         // 4. Albums Row (YouTube Music)
         if (ytAlbums.isNotEmpty()) {
-            item {
-                Column {
+            val index = order++
+            item(key = "all:albums") {
+                Column(motionItem(reduceMotion).staggeredEnter(stagger, index)) {
                     SectionHeader(title = stringResource(R.string.search_category_albums))
 
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = Spacing.gutter),
                         horizontalArrangement = Arrangement.spacedBy(Spacing.md)
                     ) {
-                        items(ytAlbums, key = { it.detailId ?: it.title }) { album ->
+                        itemsIndexed(ytAlbums, key = { idx, album -> "${album.detailId ?: album.title}#$idx" }) { _, album ->
                             YouTubeAlbumCard(
                                 album = album,
                                 onClick = { onYouTubeAlbumClick(album) },
@@ -1140,15 +1249,16 @@ private fun SearchAllContent(
 
         // 5. Playlists Row (YouTube Music)
         if (ytPlaylists.isNotEmpty()) {
-            item {
-                Column {
+            val index = order++
+            item(key = "all:playlists") {
+                Column(motionItem(reduceMotion).staggeredEnter(stagger, index)) {
                     SectionHeader(title = stringResource(R.string.search_category_playlists))
 
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = Spacing.gutter),
                         horizontalArrangement = Arrangement.spacedBy(Spacing.md)
                     ) {
-                        items(ytPlaylists, key = { it.detailId ?: it.title }) { playlist ->
+                        itemsIndexed(ytPlaylists, key = { idx, playlist -> "${playlist.detailId ?: playlist.title}#$idx" }) { _, playlist ->
                             YouTubePlaylistCard(
                                 playlist = playlist,
                                 onClick = { onYouTubePlaylistClick(playlist) },
@@ -1365,10 +1475,11 @@ private fun YouTubePlaylistCard(
 @Composable
 private fun YouTubePlaylistRow(
     playlist: YouTubePlaylist,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     GlassCard(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .pressScale()
             .clip(RoundedCornerShape(Radius.Small))
@@ -1384,7 +1495,7 @@ private fun YouTubePlaylistRow(
             Box(
                 modifier = Modifier
                     .size(60.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(SonoraSurfaceHighlight),
                 contentAlignment = Alignment.Center
             ) {
@@ -1429,6 +1540,101 @@ private fun YouTubePlaylistRow(
             }
             YouTubeBadge()
             Spacer(modifier = Modifier.width(Spacing.sm))
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = SonoraTextTertiary
+            )
+        }
+    }
+}
+
+/** The top result when YouTube Music puts an artist, an album or a playlist there. */
+@Composable
+private fun TopEntityCard(top: YouTubeItem, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val (title, image, kind) = when (top) {
+        is YouTubeItem.ArtistItem -> Triple(top.artist.name, top.artist.thumbnailUrl, stringResource(R.string.search_top_kind_artist))
+        is YouTubeItem.AlbumItem -> Triple(
+            top.album.title,
+            top.album.thumbnailUrl,
+            listOfNotNull(stringResource(R.string.search_top_kind_album), top.album.artist).joinToString(" • ")
+        )
+        is YouTubeItem.PlaylistItem -> Triple(
+            top.playlist.title,
+            top.playlist.thumbnailUrl,
+            listOfNotNull(stringResource(R.string.search_top_kind_playlist), top.playlist.author).joinToString(" • ")
+        )
+        is YouTubeItem.Song -> Triple(top.track.title, top.track.artworkUrl, top.track.artist)
+    }
+    val round = top is YouTubeItem.ArtistItem
+    val scheme = LocalBackgroundScheme.current
+    GlassCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .pressScale()
+            .clip(RoundedCornerShape(Radius.Medium))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(Radius.Medium)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(Spacing.md),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(76.dp)
+                    .clip(if (round) CircleShape else RoundedCornerShape(Radius.Small))
+                    .background(SonoraSurfaceHighlight),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!image.isNullOrBlank()) {
+                    AsyncImage(
+                        model = image,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (round) Icons.Default.Person else Icons.Default.Album,
+                        contentDescription = null,
+                        tint = SonoraTextTertiary,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(Spacing.md))
+            Column(modifier = Modifier.weight(1f)) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(scheme.accent.copy(alpha = 0.15f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.search_top_result_badge),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
+                        color = scheme.accent
+                    )
+                }
+                Spacer(modifier = Modifier.height(Spacing.xs))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = SonoraTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = kind,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SonoraTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Icon(
                 imageVector = Icons.Default.ChevronRight,
                 contentDescription = null,

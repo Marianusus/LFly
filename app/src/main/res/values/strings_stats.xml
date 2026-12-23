@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Le tue statistiche", at the bottom of the Library and on its own page. -->
+<resources>
+    <string name="stats_title">Le tue statistiche</string>
+    <string name="stats_always">Sempre</string>
+    <string name="stats_this_month">Questo mese</string>
+    <string name="stats_top_songs">Brani più ascoltati</string>
+    <string name="stats_top_artists">Artisti più ascoltati</string>
+    <string name="stats_listened_time">Tempo ascoltato</string>
+    <string name="stats_empty_title">Ancora nessun ascolto</string>
+    <string name="stats_empty_always">Ascolta un po\' di musica: qui troverai i brani e gli artisti che ascolti di più.</string>
+    <string name="stats_empty_month">I brani e gli artisti che ascolti in questo mese compariranno qui.</string>
+    <string name="stats_empty_past_month">In questo mese non hai ascoltato nessun brano abbastanza a lungo.</string>
+    <plurals name="stats_plays">
+        <item quantity="one">%s ascolto</item>
+        <item quantity="other">%s ascolti</item>
+    </plurals>
+    <plurals name="stats_plays_label">
+        <item quantity="one">ascolto</item>
+        <item quantity="other">ascolti</item>
+    </plurals>
+    <plurals name="stats_songs_label">
+        <item quantity="one">brano</item>
+        <item quantity="other">brani</item>
+    </plurals>
+    <plurals name="stats_artists_label">
+        <item quantity="one">artista</item>
+        <item quantity="other">artisti</item>
+    </plurals>
+</resources>

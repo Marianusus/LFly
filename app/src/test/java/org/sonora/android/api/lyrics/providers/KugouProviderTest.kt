@@ -3,7 +3,9 @@ package org.sonora.android.api.lyrics.providers
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.sonora.android.api.lyrics.SheetLine
 import org.junit.Test
 
@@ -67,5 +69,18 @@ class KugouProviderTest {
         val lines = mutableListOf(SheetLine(0, 1000, "Yeah", words = null))
         provider.dropIntroCard(lines, "Blinding Lights", "The Weeknd")
         assertEquals(1, lines.size)
+    }
+
+    @Test
+    fun isInstrumentalCard_spotsThePureMusicNotice() {
+        assertTrue(provider.isInstrumentalCard(listOf(SheetLine(0, 1000, "纯音乐，请欣赏", words = null))))
+        assertTrue(provider.isInstrumentalCard(listOf(
+            SheetLine(0, 1000, "此歌曲为没有填词的纯音乐，请您欣赏", words = null),
+            SheetLine(2000, 1000, " ", words = null),
+        )))
+        assertFalse(provider.isInstrumentalCard(listOf(
+            SheetLine(0, 1000, "纯音乐，请欣赏", words = null),
+            SheetLine(5000, 1000, "real line", words = null),
+        )))
     }
 }

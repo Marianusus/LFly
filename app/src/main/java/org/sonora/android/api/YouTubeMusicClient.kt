@@ -10,7 +10,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import org.sonora.android.api.potoken.PoTokenProvider
+import org.sonora.android.api.potoken.PoTokens
 import org.sonora.android.auth.GoogleSession
+import org.sonora.android.data.NetworkMonitor
 import org.sonora.android.auth.YouTubeAccount
 import org.sonora.android.auth.YouTubeAuth
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -61,6 +64,7 @@ open class YouTubeMusicClient(
         private const val ARTISTS_FILTER_PARAMS = "EgWKAQIgAWoKEAkQChAFEAMQBA==" // Filters results to artists
         private const val MAX_RADIO_PAGES = 4
         private const val MAX_SEARCH_PAGES = 5
+        private const val HOME_CONTINUATIONS = 3
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private const val ANDROID_MUSIC_UA = "com.google.android.apps.youtube.music/6.42.51 (Linux; U; Android 12; en_US; Pixel 5 Build/SQ3A.220705.004)"
@@ -72,6 +76,7 @@ open class YouTubeMusicClient(
         internal const val VISIONOS_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
         private const val VISIONOS_CLIENT_NAME = "VISIONOS"
         private const val VISIONOS_CLIENT_VERSION = "1.02"
+
         private const val VISIONOS_CLIENT_ID = "101"
         private const val WEB_ORIGIN = "https://www.youtube.com"
         private val VISITOR_REGEX = Regex("\"(Cg[A-Za-z0-9%_+=-]{20,})\"")
@@ -79,6 +84,7 @@ open class YouTubeMusicClient(
 
         private val VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
         private val DUR_PARAM_REGEX = Regex("[?&]dur=(\\d+(?:\\.\\d+)?)")
+        private val CLEN_PARAM_REGEX = Regex("[?&]clen=(\\d+)")
 
         fun isValidVideoId(id: String): Boolean = VIDEO_ID_REGEX.matches(id)
 
@@ -214,6 +220,211 @@ open class YouTubeMusicClient(
         }
 
         Result.success(emptyList())
+    }
+
+    /**
+     * YouTube Music's own top result for [query] (the card above the results), as the desktop app
+     * shows it. Null when the search has no card or fails.
+     */
+    open suspend fun searchTopResult(query: String): YouTubeItem? = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return@withContext null
+        runCatching { fetchSearchRoot(trimmed, params = null)?.let { parseSearchTopResult(it) } }
+            .onFailure { Log.w(TAG, "top result failed for '$trimmed': ${it.message}") }
+            .getOrNull()
+    }
+
+    internal fun parseSearchTopResult(root: JsonElement): YouTubeItem? {
+        val card = collectRenderers(root, "musicCardShelfRenderer").firstOrNull() ?: return null
+        val titleObj = card.optObject("title")
+        val title = extractRunsText(titleObj).trim()
+        if (title.isBlank()) return null
+        val subtitle = extractRunsText(card.optObject("subtitle")).trim()
+        val segments = subtitle.split('•').map { it.trim() }.filter { it.isNotBlank() }
+        val thumb = extractThumbnail(card)
+        val browse = firstBrowseEndpoint(titleObj) ?: card.optObject("navigationEndpoint")?.optObject("browseEndpoint")
+        if (browse != null) {
+            val browseId = browse.optString("browseId")
+            when (classifyEntity(pageType(browse), browseId, subtitle)) {
+                YouTubeDiscoveryKind.ARTIST -> return YouTubeItem.ArtistItem(
+                    YouTubeArtist(
+                        browseId = browseId,
+                        channelId = extractChannelId(titleObj) ?: browseId?.takeIf { it.startsWith("UC") },
+                        name = title,
+                        thumbnailUrl = thumb,
+                        subtitle = subtitle.ifBlank { null }
+                    )
+                )
+                YouTubeDiscoveryKind.ALBUM -> return YouTubeItem.AlbumItem(
+                    YouTubeAlbum(
+                        browseId = browseId,
+                        playlistId = null,
+                        title = title,
+                        artist = firstMeaningfulSegment(segments),
+                        year = firstYear(subtitle),
+                        thumbnailUrl = thumb
+                    )
+                )
+                YouTubeDiscoveryKind.PLAYLIST -> return YouTubeItem.PlaylistItem(
+                    YouTubePlaylist(
+                        playlistId = browseId?.removePrefix("VL")?.takeIf { it.isNotBlank() },
+                        browseId = browseId,
+                        title = title,
+                        author = firstMeaningfulSegment(segments),
+                        trackCount = parseTrackCount(subtitle),
+                        thumbnailUrl = thumb
+                    )
+                )
+                YouTubeDiscoveryKind.UNKNOWN -> Unit
+            }
+        }
+        val videoId = extractVideoId(titleObj)
+            ?: card.optObject("onTap")?.optObject("watchEndpoint")?.optString("videoId")
+            ?: return null
+        if (videoId.isBlank()) return null
+        val artist = firstMeaningfulSegment(segments.filterNot { durationRegex.matches(it) }).orEmpty()
+        val duration = segments.firstOrNull { durationRegex.matches(it) }
+            ?.split(':')?.mapNotNull { it.toLongOrNull() }
+            ?.fold(0L) { acc, part -> acc * 60 + part }?.times(1000) ?: 0L
+        return YouTubeItem.Song(
+            Track(
+                id = "yt_$videoId",
+                title = title,
+                artist = artist,
+                album = null,
+                durationMs = duration,
+                coverUrl = thumb,
+                provider = "YouTube",
+                isVideo = segments.firstOrNull()?.equals("video", ignoreCase = true) == true
+            )
+        )
+    }
+
+    /**
+     * YouTube Music's home as raw pages: the first and up to three continuations, as the desktop
+     * app loads it. Signed with the listener's account when one is linked, so the shelves are
+     * theirs. [params] filters it by a mood chip. The pages are kept raw so the caller can cache
+     * them and parse them again with [parseHomeFeed].
+     */
+    open suspend fun getHomePages(params: String? = null, hl: String = "en", gl: String = "US"): Result<List<JsonObject>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val account = YouTubeAuth.active
+                val first = fetchBrowseRoot("FEmusic_home", params, account = account, hl = hl, gl = gl)
+                    ?: error("Empty home")
+                val pages = mutableListOf(first)
+                var token = homeContinuation(first)
+                repeat(HOME_CONTINUATIONS) {
+                    val next = token ?: return@repeat
+                    token = null
+                    val page = runCatching {
+                        fetchBrowseRoot("", continuation = next, account = account, hl = hl, gl = gl)
+                    }.getOrNull() ?: return@repeat
+                    pages += page
+                    token = homeContinuation(page)
+                }
+                pages
+            }.onFailure { Log.w(TAG, "home feed failed: ${it.message}") }
+        }
+
+    /** Shelves of every page in YouTube's order, and the mood chips of the first. */
+    internal fun parseHomeFeed(pages: List<JsonElement>): HomeFeed {
+        val shelves = ArrayList<HomeShelfYt>()
+        val seen = HashSet<String>()
+        for (page in pages) {
+            val section = homeSection(page) ?: continue
+            val contents = section.get("contents")?.takeIf { it.isJsonArray }?.asJsonArray ?: continue
+            for (entry in contents) {
+                val carousel = entry.takeIf { it.isJsonObject }?.asJsonObject
+                    ?.optObject("musicCarouselShelfRenderer") ?: continue
+                val shelf = parseHomeShelf(carousel) ?: continue
+                if (seen.add(shelf.title)) shelves += shelf
+            }
+        }
+        val moods = pages.firstOrNull()?.let { first ->
+            collectRenderers(first, "chipCloudChipRenderer").mapNotNull { chip ->
+                val title = extractRunsText(chip.optObject("text")).trim()
+                val params = chip.optObject("navigationEndpoint")?.optObject("browseEndpoint")?.optString("params")
+                // A music app: the podcasts chip leads nowhere useful here.
+                if (title.isBlank() || params.isNullOrBlank() || title.contains("podcast", ignoreCase = true)) null
+                else HomeMood(title, params)
+            }.distinctBy { it.title }
+        }.orEmpty()
+        return HomeFeed(shelves, moods)
+    }
+
+    private fun homeSection(page: JsonElement): JsonObject? =
+        collectRenderers(page, "sectionListContinuation").firstOrNull()
+            ?: collectRenderers(page, "sectionListRenderer").firstOrNull()
+
+    private fun homeContinuation(page: JsonElement): String? {
+        val continuations = homeSection(page)?.get("continuations")?.takeIf { it.isJsonArray }?.asJsonArray
+        val first = continuations?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+        return first.optObject("nextContinuationData")?.optString("continuation")?.takeIf { it.isNotBlank() }
+    }
+
+    private fun parseHomeShelf(carousel: JsonObject): HomeShelfYt? {
+        val header = carousel.optObject("header")?.optObject("musicCarouselShelfBasicHeaderRenderer")
+        val title = extractRunsText(header?.optObject("title")).trim()
+        if (title.isBlank()) return null
+        val strapline = extractRunsText(header?.optObject("strapline")).trim().ifBlank { null }
+        val contents = carousel.get("contents")?.takeIf { it.isJsonArray }?.asJsonArray ?: return null
+        val items = contents.mapNotNull { entry ->
+            val obj = entry.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            obj.optObject("musicResponsiveListItemRenderer")?.let { row ->
+                return@mapNotNull runCatching { parseTrackFromItem(row) }.getOrNull()?.let { YouTubeItem.Song(it) }
+            }
+            obj.optObject("musicTwoRowItemRenderer")?.let { card -> runCatching { parseHomeCard(card) }.getOrNull() }
+        }
+        return if (items.isEmpty()) null else HomeShelfYt(title, strapline, items)
+    }
+
+    private fun parseHomeCard(card: JsonObject): YouTubeItem? {
+        val title = extractRunsText(card.optObject("title")).trim()
+        if (title.isBlank()) return null
+        val subtitle = extractRunsText(card.optObject("subtitle")).trim()
+        val segments = subtitle.split('•').map { it.trim() }.filter { it.isNotBlank() }
+        val thumb = extractThumbnail(card)
+        val nav = card.optObject("navigationEndpoint")
+        val browse = nav?.optObject("browseEndpoint")
+        if (browse != null) {
+            val browseId = browse.optString("browseId")
+            return when (classifyEntity(pageType(browse), browseId, subtitle)) {
+                YouTubeDiscoveryKind.ARTIST -> YouTubeItem.ArtistItem(
+                    YouTubeArtist(browseId, browseId?.takeIf { it.startsWith("UC") }, title, thumb, subtitle.ifBlank { null })
+                )
+                YouTubeDiscoveryKind.ALBUM -> YouTubeItem.AlbumItem(
+                    YouTubeAlbum(browseId, null, title, firstMeaningfulSegment(segments), firstYear(subtitle), thumb)
+                )
+                YouTubeDiscoveryKind.PLAYLIST -> YouTubeItem.PlaylistItem(
+                    YouTubePlaylist(
+                        playlistId = browseId?.removePrefix("VL")?.takeIf { it.isNotBlank() },
+                        browseId = browseId,
+                        title = title,
+                        author = firstMeaningfulSegment(segments),
+                        trackCount = parseTrackCount(subtitle),
+                        thumbnailUrl = thumb
+                    )
+                )
+                YouTubeDiscoveryKind.UNKNOWN -> null
+            }
+        }
+        val videoId = nav?.optObject("watchEndpoint")?.optString("videoId")?.takeIf { it.isNotBlank() }
+            ?: extractVideoId(card.optObject("title"))
+            ?: return null
+        val isVideo = segments.firstOrNull()?.equals("video", ignoreCase = true) == true
+        return YouTubeItem.Song(
+            Track(
+                id = "yt_$videoId",
+                title = title,
+                artist = firstMeaningfulSegment(segments.filterNot { it.any(Char::isDigit) }).orEmpty(),
+                album = null,
+                durationMs = 0L,
+                coverUrl = thumb,
+                provider = "YouTube",
+                isVideo = isVideo
+            )
+        )
     }
 
     /**
@@ -812,15 +1023,34 @@ open class YouTubeMusicClient(
             val requestId = track.id
             val videoId = resolveVideoId(track) ?: return@withContext null
 
-            // 1. Guest VISIONOS client first: direct (non-ciphered) urls, no API key.
+            // On a mobile network YouTube caps anonymous clients after the first megabyte, so
+            // there the signed request goes first; on Wi-Fi the plain one is faster and enough.
             var probeUa = VISIONOS_UA
-            var info = fetchVisionOsPlayer(videoId)?.let { selectBestAudioFormat(it) }
-            if (info != null && !probeStreamUrl(info.url, probeUa)) {
-                Log.w(TAG, "VISIONOS stream url refused for $videoId, trying fallback clients")
-                info = null
+            val onCellular = NetworkMonitor.isOnline.value && !NetworkMonitor.isWifiOrEthernet.value
+
+            var info: AudioFormatInfo? = null
+            if (onCellular) {
+                info = resolveVisionOsWithToken(videoId)?.takeIf { probeStreamUrl(it.url, probeUa) }
+                if (info != null) Log.i(TAG, "VISIONOS+PO stream resolved for $videoId")
             }
 
-            // 2. Existing fallback chain: ANDROID_MUSIC, then IOS.
+            // 1. Guest VISIONOS client: direct (non-ciphered) urls, no API key.
+            if (info == null) {
+                info = fetchVisionOsPlayer(videoId)?.let { selectBestAudioFormat(it) }
+                if (info != null && !probeStreamUrl(info.url, probeUa)) {
+                    Log.w(TAG, "VISIONOS stream url refused for $videoId, trying fallback clients")
+                    info = null
+                }
+            }
+
+            // 2. The same client with a PO token: YouTube sees a genuine browser session and
+            //    serves the whole song on carriers that cap anonymous clients.
+            if (info == null && !onCellular) {
+                val signed = resolveVisionOsWithToken(videoId)
+                if (signed != null && probeStreamUrl(signed.url, probeUa)) info = signed
+            }
+
+            // 3. Existing fallback chain: ANDROID_MUSIC, then IOS.
             if (info == null) {
                 info = fetchPlayer(videoId, YtmClient.ANDROID_MUSIC)?.let { selectBestAudioFormat(it) }
                 probeUa = ANDROID_MUSIC_UA
@@ -853,6 +1083,42 @@ open class YouTubeMusicClient(
      * Convenience wrapper returning only the direct audio URL.
      */
     suspend fun resolveStreamUrl(track: Track): String? = resolveStream(track)?.url
+
+    /**
+     * The VISIONOS player again, this time with a PO token: YouTube treats the request as coming
+     * from a real browser session, so a carrier that throttles anonymous clients cannot cap the
+     * song to its first megabyte. Null when BotGuard is unavailable or the request fails.
+     */
+    private suspend fun resolveVisionOsWithToken(videoId: String): AudioFormatInfo? =
+        withContext(Dispatchers.IO) {
+            val tokens = PoTokenProvider.tokensFor(videoId) ?: return@withContext null
+            var root = requestVisionOsPlayer(videoId, tokens.visitorData, tokens.playerToken)
+                ?: return@withContext null
+            if (playabilityStatus(root) == "LOGIN_REQUIRED") {
+                // The visitor session is spent: a new one (and a new token) is minted once.
+                Log.d(TAG, "VISIONOS+PO LOGIN_REQUIRED for $videoId, renewing the visitor")
+                PoTokenProvider.invalidate()
+                val renewed = PoTokenProvider.tokensFor(videoId) ?: return@withContext null
+                root = requestVisionOsPlayer(videoId, renewed.visitorData, renewed.playerToken)
+                    ?: return@withContext null
+                playabilityStatus(root)?.let { status ->
+                    if (status != "OK") Log.d(TAG, "VISIONOS+PO status $status for $videoId")
+                }
+                val retried = selectBestAudioFormat(root) ?: return@withContext null
+                return@withContext retried.copy(
+                    url = appendQueryParam(retried.url, "pot", renewed.streamToken)
+                )
+            }
+            playabilityStatus(root)?.let { status ->
+                if (status != "OK") Log.d(TAG, "VISIONOS+PO status $status for $videoId")
+            }
+            val format = selectBestAudioFormat(root) ?: return@withContext null
+            // The media url itself must carry the visitor-bound token, or the CDN refuses it.
+            format.copy(url = appendQueryParam(format.url, "pot", tokens.streamToken))
+        }
+
+    private fun appendQueryParam(url: String, name: String, value: String): String =
+        url + (if (url.contains('?')) '&' else '?') + name + "=" + value
 
     private suspend fun resolveVideoId(track: Track): String? {
         val raw = track.id.removePrefix("yt_").trim()
@@ -912,7 +1178,11 @@ open class YouTubeMusicClient(
         return root
     }
 
-    private fun requestVisionOsPlayer(videoId: String, visitorData: String?): JsonObject? {
+    private fun requestVisionOsPlayer(
+        videoId: String,
+        visitorData: String?,
+        poToken: String? = null
+    ): JsonObject? {
         val clientObj = JsonObject().apply {
             addProperty("clientName", VISIONOS_CLIENT_NAME)
             addProperty("clientVersion", VISIONOS_CLIENT_VERSION)
@@ -926,6 +1196,11 @@ open class YouTubeMusicClient(
             addProperty("contentCheckOk", true)
             addProperty("racyCheckOk", true)
             addProperty("cpn", randomCpn())
+            if (!poToken.isNullOrBlank()) {
+                add("serviceIntegrityDimensions", JsonObject().apply {
+                    addProperty("poToken", poToken)
+                })
+            }
             add("playbackContext", JsonObject().apply {
                 add("contentPlaybackContext", JsonObject().apply {
                     addProperty("html5Preference", "HTML5_PREF_WANTS")
@@ -967,11 +1242,28 @@ open class YouTubeMusicClient(
         null
     }
 
-    private fun probeStreamUrl(url: String, userAgent: String): Boolean = try {
+    /**
+     * Probes a googlevideo url at its end when its length is known. On some networks (mobile
+     * carriers) YouTube serves only the first megabyte of a url and refuses the rest with 403:
+     * a probe of the first bytes passes there, and playback then fails on every song.
+     */
+    private fun probeStreamUrl(url: String, userAgent: String): Boolean {
+        val length = CLEN_PARAM_REGEX.find(url)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        val range = if (length != null && length > 2) "${length - 2}-${length - 1}" else "0-1"
+        val served = probeRange(url, userAgent, range)
+        if (!served && range != "0-1" && probeRange(url, userAgent, "0-1")) {
+            Log.w(TAG, "YouTube serves only the start of this stream on this network: treated as refused")
+        }
+        return served
+    }
+
+    private fun probeRange(url: String, userAgent: String, range: String): Boolean = try {
         val request = Request.Builder()
             .url(url)
-            .header("Range", "bytes=0-1")
+            .header("Range", "bytes=$range")
             .header("User-Agent", userAgent)
+            .header("Origin", WEB_ORIGIN)
+            .header("Referer", "$WEB_ORIGIN/")
             .get()
             .build()
         client.newCall(request).execute().use { response ->
@@ -1139,7 +1431,13 @@ open class YouTubeMusicClient(
      * (`context.user.onBehalfOfUser`). A 401 means Google ended the session: [YouTubeAuth] is told,
      * so the listener is asked to sign in again. Null on any failure.
      */
-    internal fun postSigned(endpoint: String, account: YouTubeAccount, body: JsonObject.() -> Unit): JsonObject? {
+    internal fun postSigned(
+        endpoint: String,
+        account: YouTubeAccount,
+        hl: String = "en",
+        gl: String = "US",
+        body: JsonObject.() -> Unit
+    ): JsonObject? {
         val sapisid = GoogleSession.sapisidFrom(account.cookie) ?: run {
             YouTubeAuth.markExpired()
             return null
@@ -1150,8 +1448,8 @@ open class YouTubeMusicClient(
                 add("client", JsonObject().apply {
                     addProperty("clientName", "WEB_REMIX")
                     addProperty("clientVersion", version)
-                    addProperty("hl", "en")
-                    addProperty("gl", "US")
+                    addProperty("hl", hl)
+                    addProperty("gl", gl)
                     account.visitorData?.let { addProperty("visitorData", it) }
                 })
                 account.dataSyncId?.let { id -> add("user", JsonObject().apply { addProperty("onBehalfOfUser", id) }) }
@@ -1755,24 +2053,116 @@ open class YouTubeMusicClient(
 
     suspend fun getYouTubePlaylistDetail(
         playlistId: String,
-        account: YouTubeAccount? = null
+        account: YouTubeAccount? = null,
+        fallbackTitle: String? = null
     ): Result<YouTubePlaylistDetail> = withContext(Dispatchers.IO) {
         val raw = playlistId.trim()
         if (raw.isBlank()) return@withContext Result.failure(IllegalArgumentException("Blank playlist id"))
-        val browseId = if (raw.startsWith("VL")) raw else "VL$raw"
+        val browseId = when {
+            raw.startsWith("VL") || raw.startsWith("FEmusic_") || raw.startsWith("MPRE") -> raw
+            else -> "VL$raw"
+        }
+        val bareId = raw.removePrefix("VL")
         // A private playlist read as the listener is never cached for everyone.
         if (account == null) playlistDetailCache.get(browseId)?.let { return@withContext Result.success(it) }
         try {
-            val root = fetchBrowseRoot(browseId, account = account)
-                ?: return@withContext Result.failure(IOException("Empty playlist browse response"))
-            val detail = parseYouTubePlaylistDetail(root)
-                ?: return@withContext Result.failure(IllegalStateException("Unparseable playlist detail"))
-            if (account == null) playlistDetailCache.put(browseId, detail)
-            Result.success(detail)
+            var browseError: Throwable? = null
+            val root = if (account != null) {
+                runCatching { fetchBrowseRoot(browseId, account = account) }
+                    .onFailure { browseError = it }
+                    .getOrNull()
+                    ?: runCatching { fetchBrowseRoot(browseId, account = null) }
+                        .onFailure { if (browseError == null) browseError = it }
+                        .getOrNull()
+            } else {
+                runCatching { fetchBrowseRoot(browseId, account = null) }
+                    .onFailure { browseError = it }
+                    .getOrNull()
+            }
+
+            val parsed = root?.let { parseYouTubePlaylistDetail(it, requestedId = browseId, fallbackTitle = fallbackTitle) }
+            if (parsed != null && (parsed.tracks.isNotEmpty() || !bareId.startsWith("RD"))) {
+                if (account == null) playlistDetailCache.put(browseId, parsed)
+                return@withContext Result.success(parsed)
+            }
+
+            // Fallback for Radio / Supermix / Mix playlists (RDAMPL, RDTMAK, RDCLAK, RDEM, ...)
+            // or dynamic playlists that YouTube Music only serves through /next instead of /browse.
+            val nextRoot = fetchPlaylistNextRoot(bareId, account)
+            val nextTracks = nextRoot?.let { parseWatchNextTracks(it, limit = 100) }.orEmpty()
+            if (nextTracks.isNotEmpty()) {
+                val title = parsed?.playlist?.title?.takeIf { it.isNotBlank() }
+                    ?: nextRoot?.let { collectRenderers(it, "playlistPanelRenderer").firstOrNull()?.optString("title") }
+                        ?.takeIf { it.isNotBlank() }
+                    ?: fallbackTitle?.takeIf { it.isNotBlank() }
+                    ?: bareId
+                val thumb = parsed?.playlist?.thumbnailUrl ?: nextTracks.firstOrNull()?.coverUrl
+                val detail = YouTubePlaylistDetail(
+                    playlist = YouTubePlaylist(
+                        playlistId = bareId,
+                        browseId = browseId,
+                        title = title,
+                        author = parsed?.playlist?.author,
+                        trackCount = nextTracks.size,
+                        thumbnailUrl = thumb
+                    ),
+                    tracks = nextTracks,
+                    continuation = null
+                )
+                if (account == null) playlistDetailCache.put(browseId, detail)
+                return@withContext Result.success(detail)
+            }
+
+            if (parsed != null) {
+                if (account == null) playlistDetailCache.put(browseId, parsed)
+                return@withContext Result.success(parsed)
+            }
+
+            val reason = browseError ?: if (root == null) {
+                IOException("Empty playlist browse response")
+            } else {
+                IllegalStateException("Unparseable playlist detail")
+            }
+            Log.w(TAG, "getYouTubePlaylistDetail failed for '$browseId': ${reason.message}")
+            Result.failure(reason)
         } catch (e: Throwable) {
             Log.w(TAG, "getYouTubePlaylistDetail failed for '$browseId': ${e.message}")
             Result.failure(e)
         }
+    }
+
+    private fun fetchPlaylistNextRoot(playlistId: String, account: YouTubeAccount?): JsonObject? {
+        if (playlistId.isBlank() || playlistId.startsWith("FEmusic_")) return null
+        if (account != null) {
+            runCatching {
+                postSigned("next", account) {
+                    addProperty("playlistId", playlistId)
+                    addProperty("isAudioOnly", true)
+                }
+            }.getOrNull()?.let { return it }
+        }
+        return runCatching {
+            val payloadObj = JsonObject().apply {
+                add("context", webRemixContext())
+                addProperty("playlistId", playlistId)
+                addProperty("isAudioOnly", true)
+            }
+            val request = Request.Builder()
+                .url(NEXT_URL)
+                .post(payloadObj.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .addHeader("Content-Type", "application/json")
+                .addHeader("User-Agent", DESKTOP_UA)
+                .addHeader("Origin", "https://music.youtube.com")
+                .addHeader("Referer", "https://music.youtube.com/")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank()) return@use null
+                val parsed = JsonParser.parseString(body)
+                if (parsed.isJsonObject) parsed.asJsonObject else null
+            }
+        }.getOrNull()
     }
 
     /**
@@ -1898,11 +2288,13 @@ open class YouTubeMusicClient(
         params: String? = null,
         continuation: String? = null,
         /** Set to browse as the listener: their library and private playlists. */
-        account: YouTubeAccount? = null
+        account: YouTubeAccount? = null,
+        hl: String = "en",
+        gl: String = "US"
     ): JsonObject? {
         if (account != null) {
-            return postSigned("browse", account) {
-                addProperty("browseId", browseId)
+            return postSigned("browse", account, hl, gl) {
+                if (browseId.isNotBlank()) addProperty("browseId", browseId)
                 if (!params.isNullOrBlank()) addProperty("params", params)
                 if (!continuation.isNullOrBlank()) addProperty("continuation", continuation)
             } ?: throw IOException("Signed browse refused")
@@ -1912,13 +2304,13 @@ open class YouTubeMusicClient(
                 val clientObj = JsonObject().apply {
                     addProperty("clientName", "WEB_REMIX")
                     addProperty("clientVersion", "1.20240722.01.00")
-                    addProperty("hl", "en")
-                    addProperty("gl", "US")
+                    addProperty("hl", hl)
+                    addProperty("gl", gl)
                 }
                 add("client", clientObj)
             }
             add("context", contextObj)
-            addProperty("browseId", browseId)
+            if (browseId.isNotBlank()) addProperty("browseId", browseId)
             if (!params.isNullOrBlank()) addProperty("params", params)
             if (!continuation.isNullOrBlank()) addProperty("continuation", continuation)
         }
@@ -2327,25 +2719,50 @@ open class YouTubeMusicClient(
         return YouTubeAlbumDetail(album, tracks)
     }
 
-    internal fun parseYouTubePlaylistDetail(root: JsonElement): YouTubePlaylistDetail? {
+    internal fun parseYouTubePlaylistDetail(
+        root: JsonElement,
+        requestedId: String? = null,
+        fallbackTitle: String? = null
+    ): YouTubePlaylistDetail? {
         val header = collectRenderers(root, "musicDetailHeaderRenderer").firstOrNull()
-            ?: collectRenderers(root, "musicEditablePlaylistDetailHeaderRenderer").firstOrNull()
-                ?.let { collectRenderers(it, "musicDetailHeaderRenderer").firstOrNull() }
+            ?: collectRenderers(root, "musicEditablePlaylistDetailHeaderRenderer").firstOrNull()?.let { editable ->
+                collectRenderers(editable, "musicDetailHeaderRenderer").firstOrNull()
+                    ?: collectRenderers(editable, "musicResponsiveHeaderRenderer").firstOrNull()
+            }
             ?: collectRenderers(root, "musicResponsiveHeaderRenderer").firstOrNull()
-            ?: return null
-        val title = extractRunsText(header.optObject("title")).trim()
-        if (title.isBlank()) return null
+            ?: collectRenderers(root, "musicVisualHeaderRenderer").firstOrNull()
+            ?: collectRenderers(root, "musicImmersiveHeaderRenderer").firstOrNull()
 
-        val subtitle = extractRunsText(header.optObject("subtitle"))
-        val strapline = extractRunsText(header.optObject("straplineTextOne"))
+        val tracks = parsePlaylistTracks(root)
+        val headerTitle = header?.let { extractRunsText(it.optObject("title")).trim() }.orEmpty()
+        val title = headerTitle.ifBlank { fallbackTitle?.trim().orEmpty() }
+        if (title.isBlank() && tracks.isEmpty()) return null
+
+        val subtitle = header?.let { extractRunsText(it.optObject("subtitle")) }.orEmpty()
+        val strapline = header?.let { extractRunsText(it.optObject("straplineTextOne")) }.orEmpty()
+        val facepileAuthor = header?.optObject("facepile")
+            ?.optObject("avatarStackViewModel")
+            ?.optObject("text")
+            ?.optString("content")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
         val segments = subtitle.ifBlank { strapline }.split('•').map { it.trim() }.filter { it.isNotBlank() }
-        val author = strapline.takeIf { it.isNotBlank() } ?: firstMeaningfulSegment(segments)
+        val author = strapline.takeIf { it.isNotBlank() } ?: facepileAuthor ?: firstMeaningfulSegment(segments)
+        val trackCount = header?.let { parseTrackCount(extractRunsText(it.optObject("secondSubtitle"))) }
 
         val watchPlaylist = collectStringField(root, "playlistId").firstOrNull()
-        val browseId = collectStringField(root, "browseId").firstOrNull()
+        val browseId = requestedId ?: collectStringField(root, "browseId").firstOrNull()
         val playlistId = watchPlaylist ?: browseId?.removePrefix("VL")?.takeIf { it.isNotBlank() }
-        val playlist = YouTubePlaylist(playlistId, browseId, title, author, null, extractThumbnail(header))
-        return YouTubePlaylistDetail(playlist, parsePlaylistTracks(root), playlistContinuation(root))
+        val thumb = header?.let { extractThumbnail(it) } ?: tracks.firstOrNull()?.coverUrl
+        val playlist = YouTubePlaylist(
+            playlistId = playlistId,
+            browseId = browseId,
+            title = title.ifBlank { playlistId.orEmpty() },
+            author = author,
+            trackCount = trackCount,
+            thumbnailUrl = thumb
+        )
+        return YouTubePlaylistDetail(playlist, tracks, playlistContinuation(root))
     }
 
     /** Continuation token scoped to the playlist shelf, falling back to a deep search. */
@@ -2756,7 +3173,9 @@ open class YouTubeMusicClient(
 
     private val KIND_WORDS = setOf(
         "song", "songs", "video", "videos", "album", "albums", "single", "singles",
-        "ep", "eps", "playlist", "playlists", "artist", "artists"
+        "ep", "eps", "playlist", "playlists", "artist", "artists",
+        // The home is asked in the app's language.
+        "brano", "brani", "singolo", "singoli", "artista", "artisti", "cântec", "melodie", "albume"
     )
 }
 

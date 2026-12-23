@@ -33,7 +33,9 @@ object BackupManager {
     private val SKIPPED_FILES = setOf("downloads.json")
 
     /** Preference files left out: the credential store, and ones the WebView and ML Kit own. */
-    private val SKIPPED_PREFS = setOf("lfly_credentials.xml", "WebViewChromiumPrefs.xml", "AwOriginVisitLoggerPrefs.xml")
+    // Keys sealed by this phone's Keystore (end-to-end chat) and Connect pairings stay with the
+    // phone: elsewhere they could not be read, and a crafted backup must not plant them.
+    private val SKIPPED_PREFS = setOf("lfly_credentials.xml", "lfly_e2e.xml", "lfly_connect.xml", "lfly_account.xml", "WebViewChromiumPrefs.xml", "AwOriginVisitLoggerPrefs.xml")
 
     private class Meta(val format: Int, val appVersion: String, val createdAt: Long)
 

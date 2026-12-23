@@ -144,6 +144,27 @@ object DriveSync {
         _status.value = Status(false, Phase.OFF, _status.value.lastSync)
     }
 
+    /**
+     * Deletes LFly's file from Drive and turns the sync off here, or throws and leaves both as they
+     * were. Another device that still syncs would upload the file again.
+     */
+    suspend fun deleteBackup() = running.withLock {
+        withContext(Dispatchers.IO) {
+            val token = token()
+            // One file, unless two devices made theirs at the same moment.
+            var left = 20
+            while (true) {
+                val id = findFile(token) ?: break
+                if (left-- == 0) error("Drive: files still there")
+                call(Request.Builder().url("https://www.googleapis.com/drive/v3/files/$id").delete().header("Authorization", "Bearer $token").build())
+            }
+        }
+        // Still holding the lock: a sync that was waiting finds it turned off.
+        disable()
+        prefs().edit().remove("baseFavorites").remove("basePlaylists").remove("lastSync").apply()
+        _status.value = Status(false, Phase.OFF, null)
+    }
+
     fun syncNow(repository: MusicRepository) {
         scope.launch { runCatching { sync(repository, interactive = true) } }
     }
@@ -212,6 +233,7 @@ object DriveSync {
     private fun baseOf(key: String): Set<String> = prefs().getStringSet(key, emptySet()) ?: emptySet()
 
     private suspend fun sync(repository: MusicRepository, interactive: Boolean) = running.withLock {
+        if (!_status.value.enabled) return@withLock
         _status.value = _status.value.copy(phase = Phase.SYNCING, message = null)
         try {
             val gson = HttpClientProvider.gson

@@ -1,5 +1,6 @@
 package org.sonora.android.ui
 
+import org.sonora.android.ui.theme.rememberContinuousFloat
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -148,14 +149,14 @@ fun DiagnosticsScreen(
                     }
 
                     // Refresh Button
-                    val infiniteTransition = rememberInfiniteTransition(label = "rotation")
-                    val rotation by infiniteTransition.animateFloat(
+                    val rotation by rememberContinuousFloat(
                         initialValue = 0f,
                         targetValue = 360f,
                         animationSpec = infiniteRepeatable(
                             animation = tween(1000, easing = LinearEasing),
                             repeatMode = RepeatMode.Restart
                         ),
+                        still = 0f,
                         label = "spin"
                     )
 

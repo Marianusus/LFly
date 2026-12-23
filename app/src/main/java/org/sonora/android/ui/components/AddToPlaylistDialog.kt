@@ -1,5 +1,7 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -68,6 +70,7 @@ import org.sonora.android.ui.theme.SonoraEmerald
 import org.sonora.android.ui.theme.SonoraOverlay
 import org.sonora.android.ui.theme.SonoraPurple
 import org.sonora.android.ui.theme.SonoraSurfaceCard
+import org.sonora.android.ui.theme.SonoraOpaqueSurfaceCard
 import org.sonora.android.ui.theme.SonoraSurfaceHighlight
 import org.sonora.android.ui.theme.SonoraTextPrimary
 import org.sonora.android.ui.theme.SonoraTextSecondary
@@ -98,7 +101,7 @@ fun AddToPlaylistDialog(
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
-        containerColor = SonoraSurfaceCard,
+        containerColor = SonoraOpaqueSurfaceCard,
         contentColor = SonoraTextPrimary,
         scrimColor = SonoraOverlay,
         dragHandle = {
@@ -290,11 +293,12 @@ fun AddToPlaylistDialog(
     // Modal AlertDialog for Creating New Playlist
     if (showCreateDialog) {
         AlertDialog(
+            modifier = Modifier.dialogEnter(),
             onDismissRequest = {
                 showCreateDialog = false
                 newPlaylistName = ""
             },
-            containerColor = SonoraSurfaceCard,
+            containerColor = SonoraOpaqueSurfaceCard,
             title = {
                 Text(
                     text = stringResource(R.string.add_to_playlist_new_playlist),
@@ -365,7 +369,7 @@ private fun PlaylistItemRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically

@@ -1,5 +1,10 @@
 package org.sonora.android.ui.components
 
+import androidx.compose.animation.core.tween
+import org.sonora.android.ui.theme.rememberHeartPulse
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import org.sonora.android.ui.theme.Springs
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -182,7 +187,7 @@ fun TrackItem(
                 url = track.artworkUrl,
                 fallbackUrl = fallbackCoverUrl,
                 size = 50.dp,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 contentDescription = track.title
             )
 
@@ -250,28 +255,23 @@ fun TrackItem(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        // Duration label
-        Text(
-            text = track.formattedDuration,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 12.sp
-            ),
-            color = SonoraTextTertiary
-        )
+        // Duration label (hidden when the source gave none, instead of a lone dash)
+        if (track.durationMs > 0L) {
+            Text(
+                text = track.formattedDuration,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 12.sp
+                ),
+                color = SonoraTextTertiary
+            )
+        }
 
         Spacer(modifier = Modifier.width(4.dp))
 
-        val favScale by animateFloatAsState(
-            targetValue = if (isFavorite) 1.2f else 1.0f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMedium
-            ),
-            label = "favScale"
-        )
+        val favPulse = rememberHeartPulse(isFavorite)
         val favColor by animateColorAsState(
             targetValue = if (isFavorite) SonoraEmerald else SonoraTextSecondary,
-            animationSpec = spring(),
+            animationSpec = tween(160),
             label = "favColor"
         )
 
@@ -279,8 +279,12 @@ fun TrackItem(
         TrackDownloadButton(track = track)
 
         // Favorite Toggle Button
+        val feel = rememberLFlyHaptics()
         IconButton(
-            onClick = onFavoriteClick,
+            onClick = {
+                feel.play(if (isFavorite) Haptic.ToggleOff else Haptic.ToggleOn)
+                onFavoriteClick()
+            },
             modifier = Modifier.size(36.dp)
         ) {
             Icon(
@@ -290,8 +294,9 @@ fun TrackItem(
                 modifier = Modifier
                     .size(20.dp)
                     .graphicsLayer {
-                        scaleX = favScale
-                        scaleY = favScale
+                        val beat = favPulse()
+                        scaleX = beat
+                        scaleY = beat
                     }
             )
         }
@@ -399,7 +404,7 @@ private fun TrackSheetHeader(track: Track) {
         TrackThumb(
             url = track.artworkUrl,
             size = 64.dp,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             contentDescription = track.title
         )
         Spacer(Modifier.width(14.dp))
@@ -489,7 +494,7 @@ private fun TrackInfoCard(track: Track) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(SonoraSurfaceHighlight)
             .padding(horizontal = 14.dp, vertical = 4.dp)
     ) {

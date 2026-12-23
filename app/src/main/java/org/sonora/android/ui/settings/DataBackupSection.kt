@@ -1,5 +1,7 @@
 package org.sonora.android.ui.settings
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -56,6 +58,7 @@ internal fun DataBackupSection() {
 
     pendingImport?.let { uri ->
         AlertDialog(
+            modifier = Modifier.dialogEnter(),
             onDismissRequest = { pendingImport = null },
             title = { Text(stringResource(R.string.backup_import_confirm_title)) },
             text = { Text(stringResource(R.string.backup_import_confirm_body)) },

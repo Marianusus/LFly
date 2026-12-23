@@ -12,7 +12,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -22,7 +21,8 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 open class CobaltAudioResolver(
     instances: List<String> = DEFAULT_INSTANCES,
-    private val healthCallback: ((endpointUrl: String, success: Boolean, latencyMs: Long, error: String?) -> Unit)? = null
+    private val healthCallback: ((endpointUrl: String, success: Boolean, latencyMs: Long, error: String?) -> Unit)? = null,
+    clock: () -> Long = System::currentTimeMillis
 ) {
 
     companion object {
@@ -51,7 +51,7 @@ open class CobaltAudioResolver(
         if (instances.isNotEmpty()) instances else DEFAULT_INSTANCES
     )
 
-    private val degradedInstances = ConcurrentHashMap<String, Long>()
+    private val pauses = Pauses<String>(DEGRADATION_COOLDOWN_MS, clock)
     private val client = HttpClientProvider.fastClient
     private val gson: Gson = HttpClientProvider.gson
 
@@ -66,12 +66,15 @@ open class CobaltAudioResolver(
         }
     }
 
+    /** Another network: every instance may be asked again. */
+    internal fun clearPauses() = pauses.clear()
+
     /**
      * Marks an instance as degraded after a timeout or failure.
      */
     fun markInstanceDegraded(instanceUrl: String, reason: String? = null) {
         val normalized = normalizeUrl(instanceUrl)
-        degradedInstances[normalized] = System.currentTimeMillis() + DEGRADATION_COOLDOWN_MS
+        pauses.start(normalized, DEGRADATION_COOLDOWN_MS)
         Log.w(TAG, "Blackout detected: Cobalt instance marked degraded for 5m: $normalized (reason=$reason)")
     }
 
@@ -87,10 +90,7 @@ open class CobaltAudioResolver(
         val query = "$title $artist".trim()
 
         // 1. Resolve candidate YouTube video ID
-        val videoId = searchVideoId(query).getOrNull()
-        if (videoId.isNullOrBlank()) {
-            return@withContext Result.failure(IOException("No YouTube video candidate found for '$query'"))
-        }
+        val videoId = searchVideoId(query).getOrElse { return@withContext Result.failure(it) }
 
         // 2. Extract stream via Cobalt
         resolveByVideoId(videoId, preferredQuality)
@@ -113,7 +113,7 @@ open class CobaltAudioResolver(
             val latency = System.currentTimeMillis() - start
 
             if (result.isSuccess) {
-                degradedInstances.remove(normalizeUrl(instance))
+                pauses.end(normalizeUrl(instance))
                 healthCallback?.invoke(instance, true, latency, null)
                 Log.i(TAG, "✓ Cobalt stream resolved from $instance in ${latency}ms for video $videoId")
                 return@withContext result
@@ -164,7 +164,7 @@ open class CobaltAudioResolver(
                     .post(requestBody)
                     .build()
 
-                client.newCall(request).execute().use { response ->
+                client.newCall(request).awaitResponse().use { response ->
                     if (!response.isSuccessful) {
                         return@withTimeoutOrNull Result.failure(
                             IOException("HTTP ${response.code}: ${response.message} from $cleanBase")
@@ -203,6 +203,7 @@ open class CobaltAudioResolver(
                 }
             } ?: Result.failure(IOException("Blackout timeout: $instanceUrl exceeded ${BLACKOUT_TIMEOUT_MS}ms"))
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -212,27 +213,30 @@ open class CobaltAudioResolver(
      */
     private suspend fun searchVideoId(query: String): Result<String> = withContext(Dispatchers.IO) {
         val encoded = URLEncoder.encode(query, "UTF-8")
+        var answered = false
         for (searchHost in SEARCH_FALLBACK_INSTANCES) {
             try {
                 val candidate = withTimeoutOrNull(2500L) {
                     if (searchHost.contains("piped")) {
                         val url = "$searchHost/search?q=$encoded&filter=all"
                         val req = Request.Builder().url(url).get().build()
-                        client.newCall(req).execute().use { resp ->
+                        client.newCall(req).awaitResponse().use { resp ->
                             if (!resp.isSuccessful) return@use null
                             val body = resp.body?.string().orEmpty()
                             val root = JsonParser.parseString(body).asJsonObject
                             val items = root.getAsJsonArray("items")
+                            answered = true
                             val firstUrl = items?.firstOrNull()?.asJsonObject?.get("url")?.asString
                             firstUrl?.substringAfter("v=")?.substringBefore("&")
                         }
                     } else {
                         val url = "$searchHost/api/v1/search?q=$encoded&type=video"
                         val req = Request.Builder().url(url).get().build()
-                        client.newCall(req).execute().use { resp ->
+                        client.newCall(req).awaitResponse().use { resp ->
                             if (!resp.isSuccessful) return@use null
                             val body = resp.body?.string().orEmpty()
                             val root = JsonParser.parseString(body).asJsonArray
+                            answered = true
                             val firstItem = root.firstOrNull()?.asJsonObject
                             firstItem?.get("videoId")?.asString
                         }
@@ -241,23 +245,20 @@ open class CobaltAudioResolver(
                 if (!candidate.isNullOrBlank()) {
                     return@withContext Result.success(candidate)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 // Try next search instance
             }
         }
-        Result.failure(IOException("Unable to find video candidate for query: $query"))
+        val message = "No YouTube video candidate found for '$query'"
+        Result.failure(if (answered) NoMatchException(message) else IOException(message))
     }
 
     /**
-     * Returns prioritized instances, with healthy endpoints ordered first.
+     * The instances to ask: those not paused, or the one paused longest when all are.
      */
     private fun getPrioritizedInstances(): List<String> {
-        val now = System.currentTimeMillis()
-        val current = instanceList.toList().ifEmpty { DEFAULT_INSTANCES }
-        return current.sortedBy { inst ->
-            val degradedUntil = degradedInstances[normalizeUrl(inst)] ?: 0L
-            if (degradedUntil > now) 1 else 0
-        }
+        return pauses.available(instanceList.toList().ifEmpty { DEFAULT_INSTANCES }.map { normalizeUrl(it) })
     }
 
     private fun normalizeUrl(url: String): String = url.trim().removeSuffix("/")
@@ -265,7 +266,8 @@ open class CobaltAudioResolver(
     private fun extractHost(url: String): String {
         return try {
             java.net.URI(url).host ?: url
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             url
         }
     }

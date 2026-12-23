@@ -1,5 +1,20 @@
 package org.sonora.android.ui.collection
 
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.layout
+import org.sonora.android.ui.haptics.rememberLFlyHaptics
+import org.sonora.android.ui.haptics.Haptic
+import androidx.compose.ui.graphics.graphicsLayer
+import org.sonora.android.ui.theme.rememberHeartPulse
+import org.sonora.android.ui.components.LFlyDropdownMenu
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -39,7 +54,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -112,10 +126,16 @@ fun CollectionTopBar(
     collapsed: Boolean,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    overlay: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val scheme = LocalBackgroundScheme.current
     val motion = LocalMotionPreferences.current
+    val topShade by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (overlay && !collapsed) 0.34f else 0f,
+        animationSpec = tween(motion.standardMs),
+        label = "collectionTopBarShade",
+    )
     val background by animateColorAsState(
         targetValue = if (collapsed) chromeSurface(scheme).tint else Color.Transparent,
         animationSpec = tween(motion.standardMs),
@@ -123,7 +143,19 @@ fun CollectionTopBar(
     )
     Row(
         modifier = modifier
+            .then(
+                if (overlay) {
+                    // Full cover: the bar floats over the artwork, taking no room in the page.
+                    Modifier
+                        .zIndex(1f)
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            layout(placeable.width, 0) { placeable.place(0, 0) }
+                        }
+                } else Modifier
+            )
             .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = topShade), Color.Transparent)))
             .background(background)
             .statusBarsPadding()
             .heightIn(min = 56.dp)
@@ -214,6 +246,28 @@ fun CollectionHero(
 ) {
     val scheme = LocalBackgroundScheme.current
     val descriptionCanExpand = isCollectionDescriptionExpandable(description)
+    if (org.sonora.android.ui.theme.LocalInterfaceChoices.current.pageStyle ==
+        org.sonora.android.ui.theme.PageStyle.FULL_COVER
+    ) {
+        FullCoverHero(
+            title = title,
+            subtitle = subtitle,
+            metadata = metadata,
+            hasTracks = hasTracks,
+            onPlay = onPlay,
+            onShuffle = onShuffle,
+            modifier = modifier,
+            description = description,
+            descriptionExpanded = descriptionExpanded,
+            descriptionCanExpand = descriptionCanExpand,
+            onToggleDescription = onToggleDescription,
+            downloadProgress = downloadProgress,
+            onToggleDownload = onToggleDownload,
+            statusContent = statusContent,
+            artwork = artwork,
+        )
+        return
+    }
     BoxWithConstraintsCompat(modifier = modifier) { wide ->
         if (wide) {
             Row(
@@ -275,6 +329,106 @@ fun CollectionHero(
     }
 }
 
+/**
+ * The cover of a "full cover" page: out through the page gutter and the hero's top padding,
+ * square up to [maxHeight], fading into the page over its lower half.
+ */
+fun Modifier.fullCoverBleed(maxHeight: Dp = 460.dp): Modifier = this
+    .layout { measurable, constraints ->
+        val side = Spacing.gutter.roundToPx()
+        val top = Spacing.sm.roundToPx()
+        val width = constraints.maxWidth + side * 2
+        val height = minOf(width, maxHeight.roundToPx())
+        val placeable = measurable.measure(Constraints.fixed(width, height))
+        layout(constraints.maxWidth, height - top) { placeable.place(-side, -top) }
+    }
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        drawRect(
+            brush = Brush.verticalGradient(
+                0f to Color.Black,
+                0.6f to Color.Black,
+                1f to Color.Transparent,
+            ),
+            blendMode = BlendMode.DstIn,
+        )
+    }
+
+/** Lays the content [by] higher, taking that much off its height: words riding up onto a fade. */
+fun Modifier.pullUp(by: Dp): Modifier = layout { measurable, constraints ->
+    val up = by.roundToPx()
+    val placeable = measurable.measure(constraints)
+    layout(placeable.width, (placeable.height - up).coerceAtLeast(0)) { placeable.place(0, -up) }
+}
+
+/**
+ * "Full cover": the artwork runs edge to edge (out through the page gutter), fades into the
+ * page at its foot, and the title, centred, rides up onto the fade with the buttons under it.
+ */
+@Composable
+private fun FullCoverHero(
+    title: String,
+    subtitle: String?,
+    metadata: String?,
+    hasTracks: Boolean,
+    onPlay: () -> Unit,
+    onShuffle: () -> Unit,
+    modifier: Modifier,
+    description: String?,
+    descriptionExpanded: Boolean,
+    descriptionCanExpand: Boolean,
+    onToggleDescription: (() -> Unit)?,
+    downloadProgress: DownloadProgress?,
+    onToggleDownload: (() -> Unit)?,
+    statusContent: (@Composable () -> Unit)?,
+    artwork: @Composable BoxScope.() -> Unit,
+) {
+    val pull = 44.dp
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier.fullCoverBleed(),
+        ) { artwork() }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                // The words sit on the fading foot of the cover.
+                .pullUp(pull),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            CompositionLocalProvider(LocalTextStyle provides LocalTextStyle.current.copy(textAlign = TextAlign.Center)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    HeroCopy(
+                        title = title,
+                        subtitle = subtitle,
+                        metadata = metadata,
+                        description = description,
+                        descriptionExpanded = descriptionExpanded,
+                        descriptionCanExpand = descriptionCanExpand,
+                        onToggleDescription = onToggleDescription,
+                        statusContent = statusContent,
+                        centered = true,
+                    )
+                }
+            }
+            Spacer(Modifier.height(Spacing.lg))
+            HeroActions(
+                hasTracks = hasTracks,
+                onPlay = onPlay,
+                onShuffle = onShuffle,
+                downloadProgress = downloadProgress,
+                onToggleDownload = onToggleDownload,
+            )
+        }
+    }
+}
+
 @Composable
 private fun BoxWithConstraintsCompat(
     modifier: Modifier,
@@ -295,8 +449,11 @@ private fun ColumnScope.HeroCopy(
     descriptionCanExpand: Boolean,
     onToggleDescription: (() -> Unit)?,
     statusContent: (@Composable () -> Unit)?,
+    centered: Boolean = false,
 ) {
     val scheme = LocalBackgroundScheme.current
+    val align = if (centered) TextAlign.Center else TextAlign.Start
+    val lineModifier = if (centered) Modifier.fillMaxWidth() else Modifier
     var descriptionOverflow by remember(description) { mutableStateOf(false) }
     Text(
         text = title,
@@ -304,6 +461,8 @@ private fun ColumnScope.HeroCopy(
         color = scheme.onBackground,
         maxLines = 3,
         overflow = TextOverflow.Ellipsis,
+        textAlign = align,
+        modifier = lineModifier,
     )
     if (!subtitle.isNullOrBlank()) {
         Spacer(Modifier.height(Spacing.xs))
@@ -313,6 +472,8 @@ private fun ColumnScope.HeroCopy(
             color = scheme.onBackgroundSecondary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+            textAlign = align,
+            modifier = lineModifier,
         )
     }
     if (!metadata.isNullOrBlank()) {
@@ -323,6 +484,8 @@ private fun ColumnScope.HeroCopy(
             color = scheme.onBackgroundSecondary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+            textAlign = align,
+            modifier = lineModifier,
         )
     }
     if (!description.isNullOrBlank()) {
@@ -683,7 +846,7 @@ fun CollectionTrackRow(
                 }
             }
 
-            if (density.fontScale < 1.25f && !compact) {
+            if (density.fontScale < 1.25f && !compact && track.durationMs > 0L) {
                 Spacer(Modifier.width(Spacing.sm))
                 Text(
                     text = track.formattedDuration,
@@ -708,8 +871,13 @@ fun CollectionTrackRow(
                     )
                 }
             } else {
+                val heartPulse = rememberHeartPulse(isFavorite)
+                val heartFeel = rememberLFlyHaptics()
                 if (!compact) IconButton(
-                    onClick = onFavoriteClick,
+                    onClick = {
+                        heartFeel.play(if (isFavorite) Haptic.ToggleOff else Haptic.ToggleOn)
+                        onFavoriteClick()
+                    },
                     modifier = Modifier.size(CollectionMetrics.ActionSize),
                 ) {
                     Icon(
@@ -719,7 +887,13 @@ fun CollectionTrackRow(
                             else R.string.track_item_favorite_add_content_description
                         ),
                         tint = if (isFavorite) scheme.accent else scheme.onBackgroundSecondary,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier
+                            .size(20.dp)
+                            .graphicsLayer {
+                                val beat = heartPulse()
+                                scaleX = beat
+                                scaleY = beat
+                            },
                     )
                 }
 
@@ -735,7 +909,7 @@ fun CollectionTrackRow(
                             modifier = Modifier.size(20.dp),
                         )
                     }
-                    DropdownMenu(
+                    LFlyDropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
                         shape = RoundedCornerShape(16.dp),
@@ -911,13 +1085,13 @@ fun CollectionLoadingSkeleton(
                         modifier = Modifier
                             .fillMaxWidth(0.72f)
                             .height(15.dp)
-                            .shimmer(RoundedCornerShape(5.dp)),
+                            .shimmer(RoundedCornerShape(6.dp)),
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.42f)
                             .height(12.dp)
-                            .shimmer(RoundedCornerShape(5.dp)),
+                            .shimmer(RoundedCornerShape(6.dp)),
                     )
                 }
             }

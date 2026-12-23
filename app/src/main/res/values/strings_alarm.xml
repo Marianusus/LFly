@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="alarm_title">Sveglia</string>
+    <string name="alarm_add">Aggiungi sveglia</string>
+    <string name="alarm_footer">Suona al volume della sveglia del telefono. Se la musica non parte entro 15 secondi, per esempio senza internet, suona la sveglia del telefono; con le cuffie collegate lo fa dopo un minuto. Se il telefono si riavvia, sbloccalo una volta perché la sveglia torni attiva. Se nessuno la ferma, smette dopo 30 minuti.</string>
+    <string name="alarm_next">Prossima: %1$s</string>
+    <string name="alarm_time">Ora</string>
+    <string name="alarm_save">Salva</string>
+    <string name="alarm_repeat">Ripeti</string>
+    <string name="alarm_once">Una volta</string>
+    <string name="alarm_every_day">Ogni giorno</string>
+    <string name="alarm_workdays">Da lunedì a venerdì</string>
+    <string name="alarm_weekend">Sabato e domenica</string>
+    <string name="alarm_sound">Cosa suona</string>
+    <string name="alarm_sound_favorites">Preferiti in ordine casuale</string>
+    <string name="alarm_sound_playlists">Playlist</string>
+    <string name="alarm_sound_songs">Brani recenti e preferiti</string>
+    <string name="alarm_gentle">Volume graduale</string>
+    <string name="alarm_gentle_subtitle">Parte piano e sale in un minuto</string>
+    <string name="alarm_delete">Elimina sveglia</string>
+    <string name="alarm_stop">Ferma</string>
+    <string name="alarm_snooze">Posticipa di 9 minuti</string>
+    <string name="alarm_snoozed_until">Posticipata alle %1$s</string>
+    <string name="alarm_snooze_cancel">Annulla</string>
+    <string name="alarm_phone_sound">Suono della sveglia del telefono</string>
+    <string name="alarm_channel_ringing">Sveglia</string>
+    <string name="alarm_channel_snoozed">Sveglia posticipata</string>
+    <string name="alarm_permissions">Da attivare</string>
+    <string name="alarm_permission_exact">Sveglie puntuali</string>
+    <string name="alarm_permission_exact_subtitle">Senza questo permesso la sveglia può suonare in ritardo</string>
+    <string name="alarm_permission_notifications">Notifiche della sveglia</string>
+    <string name="alarm_permission_notifications_subtitle">Sono spente: per fermare la sveglia dovresti aprire LFly</string>
+    <string name="alarm_permission_screen">Schermata sul blocco</string>
+    <string name="alarm_permission_screen_subtitle">Mostra Ferma e Posticipa a tutto schermo quando il telefono è bloccato. Senza, la sveglia suona lo stesso e si ferma dalla notifica.</string>
+</resources>

@@ -1,10 +1,10 @@
 package org.sonora.android.ui.components
 
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,8 +28,8 @@ fun SourceSwitchMenuItems(
     onPlayViaSource: (PlaybackSource) -> Unit,
     onUseGlobalSource: () -> Unit
 ) {
-    DropdownMenuItem(
-        text = { Text(stringResource(R.string.track_source_auto), color = SonoraTextPrimary) },
+    LFlyMenuItem(
+        text = { Text(stringResource(R.string.track_source_auto)) },
         leadingIcon = {
             if (sourceOverride == null) {
                 Icon(imageVector = Icons.Default.Check, contentDescription = null, tint = SonoraEmerald)
@@ -37,24 +37,24 @@ fun SourceSwitchMenuItems(
         },
         onClick = onUseGlobalSource
     )
-    DropdownMenuItem(
-        text = { Text(stringResource(R.string.track_play_via_youtube), color = SonoraTextPrimary) },
+    LFlyMenuItem(
+        text = { Text(stringResource(R.string.track_play_via_youtube)) },
         leadingIcon = {
             if (sourceOverride == PlaybackSource.YOUTUBE_MUSIC) {
                 Icon(imageVector = Icons.Default.Check, contentDescription = null, tint = SonoraEmerald)
             } else {
-                Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, tint = SonoraTextSecondary)
+                Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, tint = LocalContentColor.current)
             }
         },
         onClick = { onPlayViaSource(PlaybackSource.YOUTUBE_MUSIC) }
     )
-    DropdownMenuItem(
-        text = { Text(stringResource(R.string.track_play_via_monochrome), color = SonoraTextPrimary) },
+    LFlyMenuItem(
+        text = { Text(stringResource(R.string.track_play_via_monochrome)) },
         leadingIcon = {
             if (sourceOverride == PlaybackSource.MONOCHROME) {
                 Icon(imageVector = Icons.Default.Check, contentDescription = null, tint = SonoraEmerald)
             } else {
-                Icon(imageVector = Icons.Default.MusicNote, contentDescription = null, tint = SonoraTextSecondary)
+                Icon(imageVector = Icons.Default.MusicNote, contentDescription = null, tint = LocalContentColor.current)
             }
         },
         onClick = { onPlayViaSource(PlaybackSource.MONOCHROME) }

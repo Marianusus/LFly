@@ -24,4 +24,16 @@
     <string name="import_action_play_now">Listen now</string>
     <string name="import_action_close">Close</string>
     <string name="import_action_retry">Retry</string>
+    <string name="import_source_tiktok">TikTok</string>
+    <string name="tiktok_dialog_title">Audio from TikTok</string>
+    <string name="tiktok_link_hint">Paste the link of a TikTok video: its audio goes to your Library as a local track, playable offline.</string>
+    <string name="tiktok_read_action">Read video</string>
+    <string name="tiktok_reading">Reading the video…</string>
+    <string name="tiktok_import_action">Import the audio</string>
+    <string name="tiktok_saving">Saving the audio…</string>
+    <string name="tiktok_done">Done: you will find it in your Library, with the downloaded songs.</string>
+    <string name="tiktok_another">Another one</string>
+    <string name="tiktok_close">Close</string>
+    <string name="tiktok_error">Could not import it: %1$s</string>
+    <string name="tiktok_not_a_link">this is not a TikTok link</string>
 </resources>

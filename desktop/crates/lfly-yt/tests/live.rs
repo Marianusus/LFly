@@ -155,7 +155,15 @@ async fn live_lyrics_real_songs() {
             }
         }
         let text = l.plain_lyrics.clone().unwrap_or_default().to_lowercase();
-        if !l.has_synced() || !text.contains(expected) || (worded && word_lines == 0) {
+        // Lines from an earlier source win by default; with word by word first, words must come.
+        let words_found = !worded || word_lines > 0 || {
+            yt.set_lyrics_prefs(lfly_yt::lyrics::LyricsPrefs { words_first: true, ..Default::default() });
+            let l = yt.lyrics(&track).await.unwrap();
+            yt.set_lyrics_prefs(Default::default());
+            println!("    words first: {:?}", l.as_ref().map(|l| &l.source));
+            l.is_some_and(|l| l.lines.iter().any(|x| x.word_timings.is_some()))
+        };
+        if !l.has_synced() || !text.contains(expected) || !words_found {
             failures.push(search);
         }
     }
@@ -163,4 +171,33 @@ async fn live_lyrics_real_songs() {
         println!("{:<34} {:?} {:?} ms {:?}", h.name, h.status, h.latency_ms, h.last_error);
     }
     assert!(failures.is_empty(), "wrong or missing lyrics for {failures:?}");
+}
+
+#[tokio::test]
+#[ignore = "network"]
+async fn live_italian_home_and_artist() {
+    let yt = YtMusic::new().unwrap();
+    yt.set_locale("it", "IT");
+
+    let shelves = yt.home().await.unwrap();
+    assert!(shelves.len() >= 3, "{}", shelves.len());
+    assert!(shelves.iter().all(|s| !s.items.is_empty()));
+    assert!(
+        !shelves.iter().any(|s| s.title.eq_ignore_ascii_case("Quick picks") || s.title.eq_ignore_ascii_case("New releases")),
+        "expected Italian home shelves, got {:?}",
+        shelves.iter().map(|s| &s.title).collect::<Vec<_>>()
+    );
+
+    let search = yt.search("Coldplay").await.unwrap();
+    let coldplay_id = search
+        .artists
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("Coldplay"))
+        .and_then(|a| a.browse_id.as_deref())
+        .expect("Coldplay artist browse_id");
+    let artist = yt.artist(coldplay_id).await.unwrap();
+    assert!(!artist.top_songs.is_empty(), "expected non-empty Coldplay top_songs");
+    assert!(!artist.albums.is_empty(), "expected non-empty Coldplay albums");
+    let audience = artist.monthly_audience.as_deref().expect("expected monthly_audience");
+    assert!(!audience.to_lowercase().contains("monthly audience"), "expected localized monthly_audience, got {audience}");
 }

@@ -74,11 +74,14 @@ open class MonochromeApiClient(
                 val queries = buildSearchQueries(title, artist)
                 var bestCandidate: MonochromeTrack? = null
                 var bestScore = 0
+                var searchError: String? = null
+                var reached = false
 
                 for (query in queries) {
                     val searchResult = searchTracks(query, limit = 8, baseUrl = instance)
                     if (searchResult.isSuccess) {
                         answered = true
+                        reached = true
                         val candidates = searchResult.getOrNull() ?: emptyList()
                         for (candidate in candidates) {
                             val score = scoreCandidate(candidate, title, artist, durationMs, isrc)
@@ -87,6 +90,8 @@ open class MonochromeApiClient(
                                 bestCandidate = candidate
                             }
                         }
+                    } else {
+                        searchError = searchResult.exceptionOrNull()?.message
                     }
                     if (bestScore >= 120) break // High confidence match found
                 }
@@ -113,9 +118,11 @@ open class MonochromeApiClient(
                     val latency = System.currentTimeMillis() - start
                     val msg = "No matching track found on $instance (best score was $bestScore, threshold is 75)"
                     lastError = msg
+                    if (!reached) healthCallback?.invoke(instance, false, latency, searchError)
                     Log.d(TAG, msg)
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 val latency = System.currentTimeMillis() - start
                 lastError = e.message
                 healthCallback?.invoke(instance, false, latency, e.message)
@@ -126,7 +133,7 @@ open class MonochromeApiClient(
         if (!answered) {
             return@withContext Result.failure(MonochromeUnreachableException("No Monochrome instance answered (${lastError ?: "no instances"})"))
         }
-        Result.failure(IOException(lastError ?: "Monochrome stream resolution failed across all instances"))
+        Result.failure(NoMatchException(lastError ?: "Monochrome stream resolution failed across all instances"))
     }
 
     /**
@@ -180,6 +187,7 @@ open class MonochromeApiClient(
                                 )
                             )
                         } catch (e: Exception) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
                             Log.w(TAG, "Error parsing monochrome track item: ${e.message}")
                         }
                     }
@@ -190,6 +198,7 @@ open class MonochromeApiClient(
                 }
             )
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
         }
     }
@@ -249,6 +258,15 @@ open class MonochromeApiClient(
             }
         }
 
+        // The very recording the listener picked, or nothing: Monochrome is searched by name, so a
+        // song merely like it (another "Sorry", the original of a rework, another edit) must lose
+        // to YouTube, which plays the picked song by its id. Same length (known on both sides,
+        // within 4 s), same title (whole, or cleaned with the same version words), its artist.
+        if (targetDurationMs == null || targetDurationMs <= 0 || candidate.durationMs <= 0 ||
+            abs(targetDurationMs - candidate.durationMs) / 1000 > 4) {
+            return 0
+        }
+
         var score = 0
 
         // 1. Raw alphanumeric comparison (preserving version tags like 'extended', 'remix', 'live')
@@ -270,14 +288,18 @@ open class MonochromeApiClient(
             val candHasVersion = hasVersionKeyword(candidate.title)
             if (targetHasVersion == candHasVersion) {
                 score += 15
+            } else {
+                return 0
             }
-        } else if (cleanTargetAlpha.contains(cleanCandAlpha) || cleanCandAlpha.contains(cleanTargetAlpha)) {
-            score += 65
+        } else {
+            // A title that only contains the other one is another song.
+            return 0
         }
 
         val targetNormArtist = toAlphanumericOnly(cleanArtist(targetArtist))
         val candidateArtistsNorm = candidate.artistNames.map { toAlphanumericOnly(it) }
 
+        if (targetNormArtist.isBlank()) return 0
         if (targetNormArtist.isNotBlank()) {
             val hasArtistMatch = candidateArtistsNorm.any { cArtist ->
                 cArtist == targetNormArtist || cArtist.contains(targetNormArtist) || targetNormArtist.contains(cArtist)

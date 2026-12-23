@@ -1,5 +1,7 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.dialogEnter
+
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -63,6 +65,7 @@ fun MergePlaylistsDialog(target: Playlist, onDismiss: () -> Unit) {
     var deleteMerged by remember { mutableStateOf(false) }
 
     AlertDialog(
+        modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(28.dp),
         containerColor = SonoraOpaqueSurfaceCard,

@@ -24,4 +24,16 @@
     <string name="import_action_play_now">Ascultă acum</string>
     <string name="import_action_close">Închide</string>
     <string name="import_action_retry">Reîncearcă</string>
+    <string name="import_source_tiktok">TikTok</string>
+    <string name="tiktok_dialog_title">Audio din TikTok</string>
+    <string name="tiktok_link_hint">Lipește linkul unui videoclip TikTok: sunetul ajunge în Bibliotecă ca melodie locală, ascultabilă și offline.</string>
+    <string name="tiktok_read_action">Citește videoclipul</string>
+    <string name="tiktok_reading">Citesc videoclipul…</string>
+    <string name="tiktok_import_action">Importă sunetul</string>
+    <string name="tiktok_saving">Salvez sunetul…</string>
+    <string name="tiktok_done">Gata: îl găsești în Bibliotecă, la melodiile descărcate.</string>
+    <string name="tiktok_another">Încă unul</string>
+    <string name="tiktok_close">Închide</string>
+    <string name="tiktok_error">Nu l-am putut importa: %1$s</string>
+    <string name="tiktok_not_a_link">acesta nu este un link TikTok</string>
 </resources>

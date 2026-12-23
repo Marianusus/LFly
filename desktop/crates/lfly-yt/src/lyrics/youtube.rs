@@ -12,7 +12,13 @@ use serde_json::Value;
 pub(crate) fn lyrics_endpoint(next: &Value) -> Option<(String, Option<String>)> {
     let tabs = json::collect(next, "tabRenderer");
     let endpoint = |tab: &Obj| json::path(tab, &["endpoint", "browseEndpoint"]).cloned();
-    let named = tabs.iter().find(|t| json::string(t, "title").is_some_and(|s| s.eq_ignore_ascii_case("lyrics"))).and_then(|t| endpoint(t));
+    let named = tabs
+        .iter()
+        .find(|t| {
+            json::string(t, "title")
+                .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "lyrics" | "testo" | "testi" | "versuri"))
+        })
+        .and_then(|t| endpoint(t));
     // Other languages name the tab differently: any tab whose page is a lyrics page.
     let found = named.or_else(|| {
         tabs.iter().filter_map(|t| endpoint(t)).find(|e| json::string(e, "browseId").is_some_and(|id| id.starts_with("MPLY")))
@@ -101,6 +107,10 @@ mod tests {
         let other = json!({"tabs": [{"tabRenderer": {"title": "Testo", "endpoint": {"browseEndpoint": {"browseId": "MPLYt_x"}}}},
             {"tabRenderer": {"title": "Related", "endpoint": {"browseEndpoint": {"browseId": "MPTRt_abc"}}}}]});
         assert_eq!(lyrics_endpoint(&other).unwrap().0, "MPLYt_x");
+        let ro = json!({"tabs": [{"tabRenderer": {"title": "Versuri", "endpoint": {"browseEndpoint": {"browseId": "CUSTOM_RO_LYRICS"}}}}]});
+        assert_eq!(lyrics_endpoint(&ro).unwrap().0, "CUSTOM_RO_LYRICS");
+        let it_plural = json!({"tabs": [{"tabRenderer": {"title": "Testi", "endpoint": {"browseEndpoint": {"browseId": "CUSTOM_IT_LYRICS"}}}}]});
+        assert_eq!(lyrics_endpoint(&it_plural).unwrap().0, "CUSTOM_IT_LYRICS");
         let none = json!({"tabs": [{"tabRenderer": {"title": "Related", "endpoint": {"browseEndpoint": {"browseId": "MPTRt_abc"}}}}]});
         assert_eq!(lyrics_endpoint(&none), None);
     }

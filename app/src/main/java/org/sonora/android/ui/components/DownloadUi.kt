@@ -1,5 +1,18 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.rememberMotionTransitions
+import org.sonora.android.ui.theme.LocalMotionPreferences
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.Alignment
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
@@ -76,12 +89,44 @@ fun DownloadIconButton(
         DownloadStatus.NONE -> stringResource(R.string.download_action)
     }
 
-    IconButton(onClick = onClick, enabled = enabled, modifier = modifier.size(buttonSize)) {
-        when (progress.status) {
+    val motion = LocalMotionPreferences.current
+    val motionTx = rememberMotionTransitions()
+    // Determinate progress glides between updates instead of stepping.
+    val shownProgress by animateFloatAsState(
+        targetValue = progress.progress,
+        animationSpec = if (motion.reduceMotion) snap() else tween(DOWNLOAD_PROGRESS_GLIDE_MS, easing = LinearEasing),
+        label = "downloadProgress"
+    )
+    // A failure that arrives while the button is on screen shakes it once.
+    val shake = remember { Animatable(0f) }
+    val lastStatus = remember { arrayOf(progress.status) }
+    LaunchedEffect(progress.status) {
+        val previous = lastStatus[0]
+        lastStatus[0] = progress.status
+        if (previous != progress.status && progress.status == DownloadStatus.FAILED && !motion.reduceMotion) {
+            for (step in DOWNLOAD_SHAKE_STEPS) shake.animateTo(step, tween(DOWNLOAD_SHAKE_STEP_MS))
+        }
+    }
+
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier
+            .size(buttonSize)
+            .graphicsLayer { translationX = shake.value * density }
+    ) {
+        // Each state swaps in with a small pop: the done check lands with one soft bounce.
+        AnimatedContent(
+            targetState = progress.status,
+            transitionSpec = { motionTx.glyph() },
+            contentAlignment = Alignment.Center,
+            label = "downloadStatus"
+        ) { status ->
+        when (status) {
             DownloadStatus.DOWNLOADING -> {
                 if (progress.progress > 0f) {
                     CircularProgressIndicator(
-                        progress = { progress.progress },
+                        progress = { shownProgress },
                         modifier = Modifier.size(iconSize),
                         color = accent,
                         strokeWidth = 2.dp
@@ -122,8 +167,14 @@ fun DownloadIconButton(
                 modifier = Modifier.size(iconSize)
             )
         }
+        }
     }
 }
+
+private const val DOWNLOAD_PROGRESS_GLIDE_MS = 300
+private const val DOWNLOAD_SHAKE_STEP_MS = 60
+/** Shake offsets in dp: out, across, back, settle. */
+private val DOWNLOAD_SHAKE_STEPS = floatArrayOf(-6f, 6f, -3f, 0f)
 
 /** Aggregated download state for a playlist header button. */
 fun aggregateDownloadProgress(
@@ -181,8 +232,8 @@ fun DownloadMenuEntry(
         else -> secondary
     }
 
-    androidx.compose.material3.DropdownMenuItem(
-        text = { androidx.compose.material3.Text(label, color = primary) },
+    LFlyMenuItem(
+        text = { androidx.compose.material3.Text(label) },
         leadingIcon = {
             Icon(imageVector = icon, contentDescription = null, tint = tint)
         },
