@@ -1,7 +1,9 @@
 package org.sonora.android.update
 
+import android.content.pm.PackageInstaller
 import com.google.gson.JsonParser
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -42,5 +44,32 @@ class AppUpdatesTest {
         assertTrue(AppUpdates.compareVersions("1.10", "1.9") > 0)
         assertTrue(AppUpdates.compareVersions("1.8.1", "1.8") > 0)
         assertEquals(0, AppUpdates.compareVersions("1.8", "1.8.0"))
+    }
+
+    @Test
+    fun theQuietCheckWaitsButNotForAClockSetBack() {
+        val now = 1_700_000_000_000L
+        val minute = 60_000L
+        assertTrue(AppUpdates.checkIsDue(now, 0L))
+        assertFalse(AppUpdates.checkIsDue(now, now - 4 * minute))
+        assertTrue(AppUpdates.checkIsDue(now, now - 5 * minute))
+        // The last check happened "tomorrow": the clock was wrong then, and must not stop the checks.
+        assertTrue(AppUpdates.checkIsDue(now, now + 24 * 60 * minute))
+    }
+
+    @Test
+    fun sayingNoToAndroidKeepsTheUpdateOnOffer() {
+        val update = AppUpdate("2.0", "", "https://dl/a.apk", 1L, "")
+        assertEquals(UpdateState.Available(update), AppUpdates.stateAfter(PackageInstaller.STATUS_FAILURE_ABORTED, "aborted", update))
+        assertEquals(UpdateState.Failed("no space", update), AppUpdates.stateAfter(PackageInstaller.STATUS_FAILURE_STORAGE, "no space", update))
+    }
+
+    @Test
+    fun onlyTheApksOfNewerVersionsAreKept() {
+        assertTrue(AppUpdates.isNewer("LFly-1.10.3.apk", "1.10.2.7"))
+        assertTrue(AppUpdates.isNewer("LFly-1.10.3.apk.part", "1.10.2.7"))
+        assertFalse(AppUpdates.isNewer("LFly-1.10.2.7.apk", "1.10.2.7"))
+        assertFalse(AppUpdates.isNewer("LFly-1.9.apk.part", "1.10.2.7"))
+        assertFalse(AppUpdates.isNewer("something-else", "1.10.2.7"))
     }
 }

@@ -118,12 +118,24 @@ class MainActivity : ComponentActivity() {
         // Friends see "Online" while LFly is on screen.
         org.sonora.android.chat.ProfileStore.setForeground(true)
         // A newer LFly on GitHub? Looked for every time the app is opened or brought back.
-        org.sonora.android.update.AppUpdates.checkOnLaunch(this)
+        org.sonora.android.update.AppUpdates.onStart(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // An update downloaded while LFly was off screen asks for its confirmation now.
+        org.sonora.android.update.AppUpdates.onResume(this)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        org.sonora.android.update.AppUpdates.onPause()
     }
 
     override fun onStop() {
         super.onStop()
         org.sonora.android.chat.ProfileStore.setForeground(false)
+        org.sonora.android.update.AppUpdates.onStop()
     }
 
     override fun onNewIntent(intent: android.content.Intent) {

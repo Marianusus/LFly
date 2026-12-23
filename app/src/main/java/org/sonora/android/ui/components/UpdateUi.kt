@@ -42,6 +42,8 @@ fun UpdatePrompt() {
     val update = when (val s = state) {
         is UpdateState.Available -> s.update
         is UpdateState.Downloading -> s.update
+        // Under Android's own window, and in its place until that opens.
+        is UpdateState.Installing -> s.update
         is UpdateState.Failed -> s.update
         else -> null
     } ?: return
@@ -123,7 +125,12 @@ fun UpdateSettingsRow(modifier: Modifier = Modifier) {
                 Text(stringResource(R.string.update_body, s.update.version, AppUpdates.currentVersion(context)), color = SonoraTextPrimary)
                 Button(onClick = { AppUpdates.install(context, s.update) }) { Text(stringResource(R.string.update_action)) }
             }
-            is UpdateState.Downloading, is UpdateState.Installing -> UpdateProgress(s)
+            is UpdateState.Downloading -> UpdateProgress(s)
+            is UpdateState.Installing -> {
+                UpdateProgress(s)
+                // Android's window was closed or never came: it opens again.
+                OutlinedButton(onClick = { AppUpdates.install(context, s.update) }) { Text(stringResource(R.string.update_action)) }
+            }
             else -> {
                 when (s) {
                     UpdateState.Checking -> Text(stringResource(R.string.update_checking), color = SonoraTextSecondary)
