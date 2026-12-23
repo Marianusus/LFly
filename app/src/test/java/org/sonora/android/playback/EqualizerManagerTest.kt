@@ -113,4 +113,15 @@ class EqualizerManagerTest {
         val clampedBassHigh = (1500).coerceIn(EqualizerManager.MIN_BASS_BOOST, EqualizerManager.MAX_BASS_BOOST)
         assertEquals(1000, clampedBassHigh)
     }
+
+    @Test
+    fun `the boost a preset brings goes away with it, one set by hand stays`() {
+        val flat = EqualizerPreset.FLAT
+        val bass = EqualizerPreset.BASS_BOOSTER
+        assertEquals(500, EqualizerManager.bassBoostFor(flat, 0, bass))
+        assertEquals("flat again", 0, EqualizerManager.bassBoostFor(bass, 500, flat))
+        assertEquals(200, EqualizerManager.bassBoostFor(bass, 500, EqualizerPreset.ROCK))
+        assertEquals("set by hand", 700, EqualizerManager.bassBoostFor(bass, 700, flat))
+        assertEquals("set by hand", 300, EqualizerManager.bassBoostFor(flat, 300, bass))
+    }
 }

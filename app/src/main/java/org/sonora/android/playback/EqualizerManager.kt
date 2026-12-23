@@ -108,6 +108,14 @@ class EqualizerManager private constructor(private val context: Context) {
         @Volatile
         private var instance: EqualizerManager? = null
 
+        /**
+         * The bass boost that goes with [preset]: its own one, unless the listener set the boost by
+         * hand. The boost the preset before brought ([old]'s, now at [strength]) goes away with it, or
+         * "Flat" after "Bass Booster" would not be flat.
+         */
+        internal fun bassBoostFor(old: EqualizerPreset, strength: Int, preset: EqualizerPreset): Int =
+            if (strength == 0 || strength == old.recommendedBassBoost) preset.recommendedBassBoost else strength
+
         fun getInstance(context: Context): EqualizerManager {
             return instance ?: synchronized(this) {
                 instance ?: EqualizerManager(context.applicationContext).also { instance = it }
@@ -196,11 +204,7 @@ class EqualizerManager private constructor(private val context: Context) {
             band.copy(gainDb = preset.bandGains[index])
         }
 
-        val newBassBoost = if (preset.recommendedBassBoost > 0 && _state.value.bassBoostStrength == 0) {
-            preset.recommendedBassBoost
-        } else {
-            _state.value.bassBoostStrength
-        }
+        val newBassBoost = bassBoostFor(_state.value.preset, _state.value.bassBoostStrength, preset)
 
         _state.update {
             it.copy(

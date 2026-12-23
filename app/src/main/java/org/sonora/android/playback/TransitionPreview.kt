@@ -132,8 +132,11 @@ internal class TransitionPreview(private val context: Context, private val scope
                 return@launch
             }
             a.play()
+            // An outgoing song that ends or breaks off before the mix is over stays where it is: the
+            // incoming one goes on alone then, instead of both loops waiting for it forever.
+            fun outgoingOver() = a.playbackState == Player.STATE_ENDED || a.playerError != null
             // The incoming song starts on the outgoing song's exit downbeat.
-            while (a.currentPosition < request.exitMs) {
+            while (a.currentPosition < request.exitMs && !outgoingOver()) {
                 publish(a.currentPosition, startMs, span)
                 delay(POLL_MS)
             }
@@ -148,7 +151,7 @@ internal class TransitionPreview(private val context: Context, private val scope
             var joinedAt = 0L
             while (true) {
                 val position = a.currentPosition
-                val p = ((position - request.exitMs).toFloat() / request.mixMs).coerceIn(0f, 1f)
+                val p = if (outgoingOver()) 1f else ((position - request.exitMs).toFloat() / request.mixMs).coerceIn(0f, 1f)
                 val frame = TransitionCurves.frame(request.recipe, p, gain, swapWidth = swapWidth)
                 if (joinedAt == 0L && aligned && b.isPlaying) joinedAt = SystemClock.elapsedRealtime()
                 val join = if (joinedAt == 0L) 0f else ((SystemClock.elapsedRealtime() - joinedAt) / 400f).coerceIn(0f, 1f)

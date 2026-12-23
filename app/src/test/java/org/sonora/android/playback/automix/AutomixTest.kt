@@ -1,5 +1,6 @@
 package org.sonora.android.playback.automix
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -299,5 +300,17 @@ class AutomixTest {
         val output = Resampler.resample(input, from, LogMelSpectrogram.SAMPLE_RATE)
         val middle = output.copyOfRange(2_000, output.size - 2_000)
         assertTrue(middle.maxOf { abs(it) } < 0.05f)
+    }
+
+    @Test
+    fun `a half filled buffer gives the same as the samples alone`() {
+        val from = 44_100
+        val to = LogMelSpectrogram.SAMPLE_RATE
+        val input = FloatArray(from) { (0.8 * sin(2 * PI * 440.0 * it / from)).toFloat() }
+        // What is behind the samples (room not used yet) must not be read as music.
+        val buffer = FloatArray(from * 2) { if (it < from) input[it] else 1f }
+
+        assertArrayEquals(Resampler.resample(input, from, to), Resampler.resample(buffer, from, to, size = from), 0f)
+        assertArrayEquals(input, Resampler.resample(buffer, from, from, size = from), 0f)
     }
 }

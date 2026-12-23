@@ -154,7 +154,7 @@ internal object AudioWindowDecoder {
             }
 
             if (firstKeptUs < 0 || mono.size == 0) return null
-            val resampled = Resampler.resample(mono.toArray(), sampleRate, LogMelSpectrogram.SAMPLE_RATE)
+            val resampled = Resampler.resample(mono.data, sampleRate, LogMelSpectrogram.SAMPLE_RATE, mono.size)
             return DecodedWindow(resampled, firstKeptUs / 1_000_000.0, (dataSource as? Media3MediaDataSource)?.opens ?: 0)
         } finally {
             runCatching { codec?.stop() }
@@ -170,8 +170,14 @@ internal object AudioWindowDecoder {
         else -> null
     }?.takeIf { File(it).isFile }
 
-    private class FloatSamples(capacity: Int = 1 shl 16) {
-        private var data = FloatArray(capacity.coerceIn(1 shl 16, 1 shl 23))
+    /**
+     * The first [size] of [data], read in place: a copy of a whole song would not fit beside it.
+     * Room for the longest stretch the analysis reads (ten minutes at 48 kHz): with less, a song over
+     * three minutes grew by doubling, to twice its size, and ran the app out of memory.
+     */
+    private class FloatSamples(capacity: Int) {
+        var data = FloatArray(capacity.coerceIn(1 shl 16, 1 shl 25))
+            private set
         var size = 0
             private set
 
@@ -179,8 +185,6 @@ internal object AudioWindowDecoder {
             if (size == data.size) data = data.copyOf(data.size * 2)
             data[size++] = value
         }
-
-        fun toArray(): FloatArray = data.copyOf(size)
     }
 }
 
@@ -271,11 +275,12 @@ internal class Media3MediaDataSource(factory: DataSource.Factory, private val ur
 internal object Resampler {
     private const val HALF_TAPS = 16
 
-    fun resample(input: FloatArray, fromRate: Int, toRate: Int): FloatArray {
-        if (fromRate == toRate || input.isEmpty()) return input
+    /** The first [size] samples of [input] at [toRate]. */
+    fun resample(input: FloatArray, fromRate: Int, toRate: Int, size: Int = input.size): FloatArray {
+        if (fromRate == toRate || size == 0) return if (size == input.size) input else input.copyOf(size)
         val ratio = fromRate.toDouble() / toRate
         val cutoff = minOf(1.0, 1.0 / ratio) * 0.95
-        val outputSize = floor(input.size / ratio).toInt()
+        val outputSize = floor(size / ratio).toInt()
         val output = FloatArray(outputSize)
         val reach = (HALF_TAPS / cutoff).toInt()
         for (index in 0 until outputSize) {
@@ -284,7 +289,7 @@ internal object Resampler {
             var sum = 0.0
             var weightSum = 0.0
             for (tap in base - reach + 1..base + reach) {
-                if (tap < 0 || tap >= input.size) continue
+                if (tap < 0 || tap >= size) continue
                 val distance = centre - tap
                 val x = distance * cutoff
                 val sinc = if (x == 0.0) 1.0 else sin(PI * x) / (PI * x)

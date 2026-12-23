@@ -6,15 +6,18 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -313,23 +316,33 @@ object DownloadManager {
 
         setState(track.id, DownloadProgress(DownloadStatus.QUEUED))
 
-        jobs[track.id] = scope.launch {
+        // One just cancelled may still be letting go of the same file: this one waits for it.
+        val previous = jobs[track.id]
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
+                if (previous != null) {
+                    previous.join()
+                    setState(track.id, DownloadProgress(DownloadStatus.QUEUED))
+                }
                 semaphore.withPermit { performDownload(track, quality, wifiOnly) }
                 if (withLyrics) fetchLyrics(track)
-            } catch (e: CancellationException) {
-                setState(track.id, DownloadProgress())
-                throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Download failed for '${track.title}': ${e.message}")
-                setState(
-                    track.id,
-                    DownloadProgress(DownloadStatus.FAILED, message = e.message ?: "Download failed")
-                )
+                // Once cancelled, the connection it cuts reads as an error: that is not a failed download.
+                if (e is CancellationException || !isActive) {
+                    setState(track.id, DownloadProgress())
+                } else {
+                    Log.w(TAG, "Download failed for '${track.title}': ${e.message}")
+                    setState(
+                        track.id,
+                        DownloadProgress(DownloadStatus.FAILED, message = e.message ?: "Download failed")
+                    )
+                }
             } finally {
-                jobs.remove(track.id)
+                coroutineContext[Job]?.let { jobs.remove(track.id, it) }
             }
         }
+        jobs[track.id] = job
+        job.start()
     }
 
     fun downloadAll(
@@ -343,14 +356,12 @@ object DownloadManager {
 
     fun cancel(trackId: String) {
         jobs[trackId]?.cancel()
-        jobs.remove(trackId)
         setState(trackId, DownloadProgress())
     }
 
     /** Removes the downloaded file (and its cached cover) from disk. */
     fun remove(trackId: String) {
         jobs[trackId]?.cancel()
-        jobs.remove(trackId)
         lyricsJobs.remove(trackId)?.cancel()
         val context = appContext ?: return
         DownloadLyricsStore.default(context).delete(trackId)
@@ -400,7 +411,7 @@ object DownloadManager {
                     _states.update { it - key }
                 }
                 val base = file.nameWithoutExtension
-                val hash = Regex("\\[([0-9a-fA-F]{8})]").find(base)?.groupValues?.get(1)
+                val hash = Regex("\\[([0-9a-fA-F]{1,8})]").find(base)?.groupValues?.get(1)
                 val coverNames = buildList {
                     listOf("jpg", "jpeg", "png", "webp").forEach { add("$base.$it") }
                     hash?.let { h -> listOf("jpg", "jpeg", "png", "webp").forEach { add("$h.$it") } }
@@ -424,7 +435,6 @@ object DownloadManager {
 
     fun removeAll() {
         jobs.values.forEach { it.cancel() }
-        jobs.clear()
         lyricsJobs.values.forEach { it.cancel() }
         lyricsJobs.clear()
         val context = appContext ?: return
@@ -434,6 +444,9 @@ object DownloadManager {
                 File(musicDir(context), entry.fileName).delete()
                 entry.coverFileName?.let { File(musicDir(context), it).delete() }
             }
+            // The ones known only by their file's name count as downloaded too.
+            diskByHash.values.forEach { File(musicDir(context), it).delete() }
+            diskByHash.clear()
             entries.clear()
             saveManifest()
         }
@@ -500,7 +513,16 @@ object DownloadManager {
             throw e
         }
 
-        val coverFileName = downloadCover(track, source.resolvedCoverUrl, target)
+        val coverFileName = try {
+            downloadCover(track, source.resolvedCoverUrl, target)
+        } catch (e: CancellationException) {
+            // Without an entry the file would come back as downloaded at the next start.
+            target.delete()
+            throw e
+        } catch (e: Exception) {
+            Log.d(TAG, "Cover not saved for '${track.title}': ${e.message}")
+            null
+        }
         val entry = DownloadEntry(
             track = track,
             fileName = fileName,
@@ -526,7 +548,12 @@ object DownloadManager {
         onProgress: (written: Long, total: Long) -> Unit
     ) = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(url).build()
-        HttpClientProvider.okHttpClient.newCall(request).execute().use { response ->
+        val call = HttpClientProvider.okHttpClient.newCall(request)
+        // A read waiting on a slow server does not notice a cancel: closing the connection ends it.
+        val stopper = launch {
+            try { awaitCancellation() } finally { call.cancel() }
+        }
+        call.execute().use { response ->
             if (!response.isSuccessful) {
                 throw IOException("HTTP ${response.code}")
             }
@@ -553,6 +580,7 @@ object DownloadManager {
                 }
             }
         }
+        stopper.cancel()
     }
 
     /**
@@ -677,6 +705,8 @@ object DownloadManager {
 
     private fun pruneMissingFiles() {
         val context = appContext ?: return
+        // The storage may not be up yet, just after the phone started: nothing is missing then.
+        if (context.getExternalFilesDir(MUSIC_DIR) == null) return
         val directory = musicDir(context)
         val store = DownloadLyricsStore.default(context)
         val missing = entries.entries.filter { (_, entry) ->
