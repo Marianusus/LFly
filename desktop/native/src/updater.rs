@@ -1,15 +1,15 @@
 //! Desktop in-app updater model (mirrors Android's `AppUpdates.kt`).
 //!
 //! Checks GitHub Releases (`desktop-v*`) quietly on launch (throttled every 5 min, skipped in
-//! test runs), lets Settings › Informazioni trigger a manual check, downloads the OS installer/
-//! AppImage/DMG with live progress, and launches or replaces it.
+//! test runs), lets Settings › Informazioni trigger a manual check, downloads the package with live
+//! progress, and launches it or restarts as the new version.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::*;
-use lfly_core::updater::{self, AppUpdate, ApplyOutcome, InstallKind};
+use lfly_core::updater::{self, AppUpdate, ApplyOutcome};
 
 use crate::core::runtime;
 use crate::i18n::{tr, trf};
@@ -32,6 +32,8 @@ pub struct UpdaterModel {
     pub prompt_open: bool,
     put_off_version: Option<String>,
     busy: bool,
+    /// Asked for from the settings while the quiet check of the launch was under way.
+    asked: bool,
 }
 
 struct UpdaterGlobal(Entity<UpdaterModel>);
@@ -50,6 +52,7 @@ impl UpdaterModel {
             prompt_open: false,
             put_off_version: None,
             busy: false,
+            asked: false,
         });
         cx.set_global(UpdaterGlobal(e.clone()));
         if !test_run() && updater::check_is_due() {
@@ -67,14 +70,15 @@ impl UpdaterModel {
     }
 
     pub fn check(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if manual {
+            self.asked = true;
+            self.state = UpdateState::Checking;
+            cx.notify();
+        }
         if self.busy {
             return;
         }
         self.busy = true;
-        if manual {
-            self.state = UpdateState::Checking;
-            cx.notify();
-        }
         let current = env!("CARGO_PKG_VERSION").to_string();
         cx.spawn(async move |this, cx| {
             let res = runtime().spawn(async move { updater::check(&current).await }).await;
@@ -84,6 +88,7 @@ impl UpdaterModel {
             };
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
+                let manual = std::mem::take(&mut this.asked);
                 match res {
                     Ok(Some(u)) => {
                         updater::mark_checked();
@@ -120,12 +125,6 @@ impl UpdaterModel {
             _ => return,
         };
         if self.busy {
-            return;
-        }
-        if update.install_kind == InstallKind::ReleasePage {
-            cx.open_url(&update.page_url);
-            self.prompt_open = false;
-            cx.notify();
             return;
         }
         self.busy = true;
@@ -168,6 +167,14 @@ impl UpdaterModel {
                     Ok(ApplyOutcome::QuitNow) => {
                         this.prompt_open = false;
                         cx.quit();
+                    }
+                    Ok(ApplyOutcome::Restart(path)) => {
+                        this.prompt_open = false;
+                        this.state = UpdateState::Opened(update);
+                        // The new one waits for this one to be closed: both at once would write the
+                        // same files, and the phones would not see the one that finds the port taken.
+                        cx.set_restart_path(path);
+                        cx.restart();
                     }
                     Ok(ApplyOutcome::Opened(path)) => {
                         this.prompt_open = false;

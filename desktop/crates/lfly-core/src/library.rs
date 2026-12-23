@@ -14,6 +14,8 @@ use std::time::SystemTime;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::store::put;
+
 pub const FAVORITES: &str = "favorites.json";
 pub const PLAYLISTS: &str = "playlists.json";
 pub const HISTORY: &str = "history.json";
@@ -78,16 +80,6 @@ fn renew(dir: &Path, prefix: &str) -> String {
         log::warn!("{ID}: {e}");
     }
     id
-}
-
-/// Replaces a file, whole on disk before it takes the place of the one before.
-fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)
 }
 
 /// One list as saved; none was saved yet: empty. A list that does not read is not an empty one:

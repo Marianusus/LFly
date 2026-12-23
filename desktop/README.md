@@ -18,7 +18,7 @@ cargo test --workspace                 # test offline
 cargo test --workspace -- --ignored    # anche i test dal vivo (YouTube Music, uscita audio)
 ```
 
-Per compilare una build con l'interfaccia incorporata, senza installer: `npx tauri build --debug --no-bundle` in `desktop/app`. Gli installer (.deb, .rpm, AppImage, .msi, .dmg) li prepara il workflow `.github/workflows/desktop.yml`: si lancia a mano da GitHub Actions, oppure parte con un tag `desktop-v*`.
+Per compilare una build con l'interfaccia incorporata, senza installer: `npx tauri build --debug --no-bundle` in `desktop/app`. Gli installer (.deb, .rpm, AppImage, .msi, .dmg) li prepara il workflow `.github/workflows/desktop.yml`: si lancia a mano da GitHub Actions. I tag `desktop-v*` sono delle versioni dell'app nativa (`desktop/native`), che si compila con `.github/workflows/native.yml`.
 
 ## Come è fatta
 

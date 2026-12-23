@@ -1,6 +1,7 @@
 //! Small JSON documents the window keeps (settings, themes), one file each under the config dir.
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -27,12 +28,19 @@ pub fn get(key: &str) -> Result<Option<Value>, String> {
     }
 }
 
-/// Written to a temporary file first, so a crash never leaves half a file.
 pub fn set(key: &str, value: &Value) -> Result<(), String> {
-    let path = file(key)?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    put(&file(key)?, &serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+/// Replaces a file, whole on disk before it takes the place of the one before: neither a crash nor
+/// the power going leaves half a file.
+pub(crate) fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)
 }
 
 #[cfg(test)]
