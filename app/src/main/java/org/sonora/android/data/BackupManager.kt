@@ -62,14 +62,15 @@ object BackupManager {
         Summary(entries.size, bytes)
     }
 
+    /** Where an imported backup waits for the restart. */
+    private fun ready(context: Context) = File(context.noBackupFilesDir, "backup-import")
+
     /**
-     * Restores the backup at [source] over this install's data. Nothing is written unless the file
-     * is an LFly backup. The app must restart right after ([restart]): data in memory would
-     * otherwise be written back over what was restored.
+     * Reads the backup at [source] whole and makes it ready to take the place of this install's data,
+     * which [restart] does. Nothing changes unless the file is an LFly backup.
      */
     suspend fun import(context: Context, source: Uri): Summary = withContext(Dispatchers.IO) {
-        val root = context.filesDir.parentFile ?: error("No data directory")
-        val staged = File(context.cacheDir, "backup-import").apply { deleteRecursively(); mkdirs() }
+        val staged = File(context.noBackupFilesDir, "backup-import.part").apply { deleteRecursively(); mkdirs() }
         var sawMeta = false
         var count = 0
         var bytes = 0L
@@ -98,20 +99,40 @@ object BackupManager {
             }
         } ?: error("Cannot read the backup")
         require(sawMeta) { "Not an LFly backup" }
-        // Only now, with the whole archive read, does anything of this install change.
-        staged.walkTopDown().filter { it.isFile }.forEach { file ->
-            val target = File(root, file.relativeTo(staged).path)
-            target.parentFile?.mkdirs()
-            file.copyTo(target, overwrite = true)
-            // A stale journal copy would win over the restored file on the next read.
-            File(target.path + ".bak").delete()
-        }
-        staged.deleteRecursively()
-        Log.i(TAG, "Imported $count files, $bytes bytes")
+        val ready = ready(context)
+        ready.deleteRecursively()
+        check(staged.renameTo(ready)) { "Cannot keep the backup" }
+        Log.i(TAG, "Read $count files, $bytes bytes")
         Summary(count, bytes)
     }
 
-    /** Opens LFly afresh so every store reads the restored data. */
+    /**
+     * Puts an imported backup in the place of this install's data. The first thing LFly does when it
+     * starts: while it runs, what it has in memory is written back over any file replaced under it.
+     */
+    fun finishImport(context: Context) {
+        val ready = ready(context)
+        if (!ready.isDirectory) return
+        try {
+            val root = context.filesDir.parentFile ?: return
+            // Not the library the other devices know: the next sync joins the two.
+            MusicRepository.startOver(context.filesDir)
+            for (file in ready.walkTopDown().filter { it.isFile }.toList()) {
+                val target = File(root, file.relativeTo(ready).path)
+                target.parentFile?.mkdirs()
+                if (!file.renameTo(target)) file.copyTo(target, overwrite = true)
+                // The copy of the version before would win over the restored preferences.
+                File(target.path + ".bak").delete()
+            }
+            Log.i(TAG, "Import finished")
+        } catch (e: Exception) {
+            Log.e(TAG, "Import failed", e)
+        } finally {
+            ready.deleteRecursively()
+        }
+    }
+
+    /** Opens LFly afresh, with the imported backup in place ([finishImport]). */
     fun restart(context: Context) {
         val intent = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -127,7 +148,7 @@ object BackupManager {
         files.listFiles()?.filter { it.isFile && it.name.endsWith(".json") && it.name !in SKIPPED_FILES }
             ?.forEach { out += "files/${it.name}" to it }
         File(files, "automix").listFiles()?.filter { it.isFile }?.forEach { out += "files/automix/${it.name}" to it }
-        prefs.listFiles()?.filter { it.isFile && it.name.endsWith(".xml") && it.name !in SKIPPED_PREFS && !it.name.startsWith("com.google.") }
+        prefs.listFiles()?.filter { it.isFile && isOurs(it.name) }
             ?.forEach { out += "shared_prefs/${it.name}" to it }
         return out
     }
@@ -138,10 +159,12 @@ object BackupManager {
         return when {
             name.startsWith("files/automix/") -> name.count { it == '/' } == 2
             name.startsWith("files/") -> name.count { it == '/' } == 1 && file.endsWith(".json") && file !in SKIPPED_FILES
-            name.startsWith("shared_prefs/") -> name.count { it == '/' } == 1 && file.endsWith(".xml") && file !in SKIPPED_PREFS
+            name.startsWith("shared_prefs/") -> name.count { it == '/' } == 1 && isOurs(file)
             else -> false
         }
     }
+
+    private fun isOurs(prefs: String) = prefs.endsWith(".xml") && prefs !in SKIPPED_PREFS && !prefs.startsWith("com.google.")
 
     private fun appVersion(context: Context): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName

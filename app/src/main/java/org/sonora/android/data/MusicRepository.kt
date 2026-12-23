@@ -7,6 +7,7 @@ import org.sonora.android.playback.automix.MixTransition
 import org.sonora.android.playback.automix.PlaylistMix
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +32,15 @@ import org.sonora.android.ui.theme.ThemeStyle
 import androidx.compose.ui.graphics.toArgb
 import android.media.MediaMetadataRetriever
 import java.io.File
+import java.io.IOException
 import java.lang.reflect.Type
+import java.util.UUID
+
+/** Favourites, playlists and history as they are at one moment: what the library sync carries. */
+class LibraryLists(val favorites: List<Track>, val playlists: List<Playlist>, val history: List<Track>) {
+    /** Whether nothing was edited between the two. */
+    fun isStill(other: LibraryLists) = favorites === other.favorites && playlists === other.playlists && history === other.history
+}
 
 /**
  * Repository managing persistent local data: favorites, play history, and user playlists.
@@ -57,6 +66,10 @@ class MusicRepository(
         private const val FILE_PLAY_STATS = "play_stats.json"
         private const val FILE_PLAYLIST_STATS = "playlist_stats.json"
         private const val FILE_MIXES = "mixes.json"
+        /** Which library the files hold ([libraryId]). */
+        private const val FILE_LIBRARY_ID = "library-id"
+        /** How the id of a library starts that was here before LFly gave them one. */
+        const val FOUND = "found-"
         private const val PREF_KEY_MIXES_LAST_BUILD = "mixes_last_build"
         private const val PREF_SONORA = "sonora_prefs"
         private const val KEY_THEME_STYLE = "selected_theme_style"
@@ -81,7 +94,7 @@ class MusicRepository(
         private const val KEY_LYRICS_SOURCE_PREFIX = "lyrics_source_"
         private const val KEY_LYRICS_OFFSET_PREFIX = "lyrics_offset_"
         private const val KEY_LYRICS_CONFIG_VERSION = "lyrics_config_version"
-        private const val MAX_HISTORY_SIZE = 100
+        internal const val MAX_HISTORY_SIZE = 100
         private const val COMPLETION_THRESHOLD = 0.85
         const val PLAYLIST_DOWNLOADED_ID = "playlist_downloaded_ytdlp"
         const val PLAYLIST_DOWNLOADED_NAME = "Brani Scaricati (yt-dlp)"
@@ -96,28 +109,33 @@ class MusicRepository(
                 instance ?: MusicRepository(context.applicationContext).also { instance = it }
             }
         }
+
+        /**
+         * The library in [dir] starts over (see [libraryId]): called before its files change, so
+         * they are never taken for the library the other devices know. Returns the new id.
+         */
+        fun startOver(dir: File, prefix: String = ""): String {
+            val id = prefix + UUID.randomUUID().toString()
+            try {
+                DurableJsonFile.write(File(dir, FILE_LIBRARY_ID), id)
+            } catch (e: IOException) {
+                Log.e(TAG, "Failed writing $FILE_LIBRARY_ID", e)
+            }
+            return id
+        }
     }
 
     private val baseFilesDir: File?
         get() = storageDir ?: try { context.filesDir } catch (_: Exception) { null }
 
-    // Serial dispatch: saves start in the order they were requested, so an older snapshot can
-    // never overwrite a newer one. Disk work still runs on Dispatchers.IO.
+    // Serial dispatch: the load comes first, then the saves in the order they were requested.
+    // Disk work still runs on Dispatchers.IO.
     private val repositoryScope = CoroutineScope(Dispatchers.IO.limitedParallelism(1) + SupervisorJob())
     private val libraryLoaded = CompletableDeferred<Unit>()
     private val gson: Gson = HttpClientProvider.gson
     private val prefs by lazy {
         context.getSharedPreferences(PREF_SONORA, Context.MODE_PRIVATE)
     }
-
-    private val favoritesMutex = Mutex()
-    private val historyMutex = Mutex()
-    private val playlistsMutex = Mutex()
-    private val dislikedMutex = Mutex()
-    private val playStatsMutex = Mutex()
-    private val playlistPlayStatsMutex = Mutex()
-    private val mixesMutex = Mutex()
-    private val followedArtistsMutex = Mutex()
 
     private val _favorites = MutableStateFlow<List<Track>>(emptyList())
     val favorites: StateFlow<List<Track>> = _favorites.asStateFlow()
@@ -151,6 +169,92 @@ class MusicRepository(
 
     private val _localTracks = MutableStateFlow<List<Track>>(emptyList())
     val localTracks: StateFlow<List<Track>> = _localTracks.asStateFlow()
+
+    private val _playlistMixes = MutableStateFlow<Map<String, PlaylistMix>>(emptyMap())
+
+    /** Mix settings by playlist id; a playlist without an entry is not mixed. */
+    val playlistMixes: StateFlow<Map<String, PlaylistMix>> = _playlistMixes.asStateFlow()
+
+    /**
+     * A state and the JSON file that keeps it. The file gets the state as it is when its turn comes,
+     * so an older one never replaces a newer one and a burst of edits is written once. And only
+     * after the file was read: an edit made before that (a heart on a widget, which starts LFly)
+     * would leave itself alone in it.
+     *
+     * [clean] makes what was read safe to use; when it cannot, the file counts as damaged.
+     */
+    private inner class Saved<T : Any>(
+        private val name: String,
+        private val state: MutableStateFlow<T>,
+        private val type: Type,
+        private val clean: (T) -> T
+    ) {
+        private val writing = Mutex()
+        private var written: T? = null
+
+        fun later(onFailure: () -> Unit = {}) {
+            repositoryScope.launch {
+                libraryLoaded.await()
+                if (!now()) onFailure()
+            }
+        }
+
+        /** Returns when the state is in the file; false if it could not be written. */
+        suspend fun now(): Boolean = withContext(Dispatchers.IO) {
+            writing.withLock {
+                val value = state.value
+                if (value === written) return@withLock true
+                val dir = baseFilesDir ?: return@withLock false
+                try {
+                    if (!dir.exists()) dir.mkdirs()
+                    DurableJsonFile.write(File(dir, name), gson.toJson(value))
+                    written = value
+                    true
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed writing $name to internal storage", e)
+                    false
+                }
+            }
+        }
+
+        /**
+         * Reads the file and joins it to what was added before it was read. [onDamage] is told that
+         * the file is there but does not read, before the copy of the version before takes its place.
+         */
+        suspend fun read(onDamage: () -> Unit = {}, join: (saved: T, now: T) -> T) = withContext(Dispatchers.IO) {
+            val dir = baseFilesDir ?: return@withContext
+            var cleaned = false
+            val saved = DurableJsonFile.read(File(dir, name), onDamage) { json ->
+                gson.fromJson<T>(json, type)?.let { raw -> clean(raw).also { cleaned = it != raw } }
+            } ?: return@withContext
+            val joined = synchronized(this@MusicRepository) {
+                join(saved, state.value).also { state.value = it }
+            }
+            if (cleaned) now() else if (joined === saved) writing.withLock { written = saved }
+            Log.i(TAG, "Loaded $name")
+        }
+    }
+
+    private val savedFavorites = Saved(FILE_FAVORITES, _favorites, object : TypeToken<List<Track>>() {}.type) { it.repaired() }
+    private val savedHistory = Saved(FILE_HISTORY, _history, object : TypeToken<List<Track>>() {}.type) { it.repaired() }
+    private val savedPlaylists = Saved(FILE_PLAYLISTS, _playlists, object : TypeToken<List<Playlist>>() {}.type) { list ->
+        // Idempotent migration: strip runtime stream URLs and stabilize ids.
+        list.mapNotNull { it.repaired() }.map(::migratePlaylist)
+    }
+    private val savedDisliked = Saved(FILE_DISLIKED, _dislikedTracks, object : TypeToken<List<Track>>() {}.type) { it.repaired() }
+    private val savedFollowedArtists = Saved(FILE_FOLLOWED_ARTISTS, _followedArtists, object : TypeToken<List<FollowedArtist>>() {}.type) { list ->
+        list.mapNotNull { it.repaired() }
+    }
+    private val savedPlayStats = Saved(FILE_PLAY_STATS, _playStats, object : TypeToken<List<PlayStat>>() {}.type) { list ->
+        list.mapNotNull { it.repaired() }
+    }
+    private val savedPlaylistStats = Saved(FILE_PLAYLIST_STATS, _playlistPlayStats, object : TypeToken<List<PlaylistPlayStat>>() {}.type) { list ->
+        list.mapNotNull { it.repaired() }
+    }
+    private val savedMixes = Saved(FILE_MIXES, _mixes, object : TypeToken<List<Mix>>() {}.type) { list -> list.mapNotNull { it.repaired() } }
+    private val savedPlaylistMixes = Saved(FILE_PLAYLIST_MIXES, _playlistMixes, object : TypeToken<Map<String, PlaylistMix>>() {}.type) { map ->
+        map.mapValues { (_, mix) -> mix.repaired() }
+    }
 
     private val _themeStyle = MutableStateFlow(loadSavedThemeStyle())
     val themeStyle: StateFlow<ThemeStyle> = _themeStyle.asStateFlow()
@@ -444,29 +548,100 @@ class MusicRepository(
         return clamped
     }
 
+    /**
+     * Which library this is: a word of its own, a new one whenever the library starts over (first
+     * start, a backup put in its place, a file lost). What was agreed with the other devices about
+     * another library no longer counts, so the next sync joins the two instead of taking what is
+     * missing here for deleted. Known once the library is loaded ([awaitLibraryLoaded]).
+     */
+    @Volatile
+    var libraryId: String = ""
+        private set
+
     init {
         loadAllData()
     }
 
     private fun loadAllData() {
         repositoryScope.launch {
-            loadFavorites()
-            repairMissingLocalFavorites()
-            loadHistory()
-            loadPlaylists()
-            pruneMissingManagedLocalTracks()
-            loadDislikedTracks()
-            loadPlayStats()
-            loadPlaylistPlayStats()
-            loadMixes()
-            migrateOnRepeatPlaylist()
-            loadFollowedArtists()
-            loadPlaylistMixes()
-            healMissingLocalCovers()
-            libraryLoaded.complete(Unit)
-            syncLocalMusic()
-            refreshMixes()
+            val steps: List<suspend () -> Unit> = listOf(
+                { loadLibrary() },
+                { repairMissingLocalFavorites() },
+                { pruneMissingManagedLocalTracks() },
+                { loadDislikedTracks() },
+                { loadPlayStats() },
+                { loadPlaylistPlayStats() },
+                { savedMixes.read { saved, now -> joined(saved, now) { it.id } } },
+                { migrateOnRepeatPlaylist() },
+                { savedFollowedArtists.read { saved, now -> now + saved.filterNot { old -> now.any { sameFollowedArtist(it, old) } } } },
+                { savedPlaylistMixes.read { saved, now -> saved + now } },
+                { healMissingLocalCovers() },
+            )
+            // One that fails does not keep the others from being read, nor who waits for the library
+            // from going on.
+            try {
+                steps.forEach { attempt(it) }
+            } finally {
+                libraryLoaded.complete(Unit)
+            }
+            attempt { syncLocalMusic() }
+            attempt { refreshMixes() }
         }
+    }
+
+    private suspend fun attempt(step: suspend () -> Unit) {
+        try {
+            step()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "A step of the library's load failed", e)
+        }
+    }
+
+    /** What was added before the file was read, then what the file had. */
+    private fun <T> joined(saved: List<T>, now: List<T>, id: (T) -> String): List<T> {
+        if (now.isEmpty()) return saved
+        val early = now.mapTo(HashSet(), id)
+        return now + saved.filter { id(it) !in early }
+    }
+
+    /** What the library sync carries, and which library it is. */
+    private suspend fun loadLibrary() {
+        val dir = baseFilesDir
+        val found = listOf(FILE_FAVORITES, FILE_HISTORY, FILE_PLAYLISTS).any { name ->
+            dir != null && File(dir, name).let { it.exists() || DurableJsonFile.backupOf(it).exists() }
+        }
+        // What a damaged file lost was not deleted.
+        val lost = { if (dir != null) startOver(dir) }
+        savedFavorites.read(lost) { saved, now -> joined(saved, now) { it.id } }
+        savedHistory.read(lost) { saved, now -> joined(saved, now) { it.id }.take(MAX_HISTORY_SIZE) }
+        savedPlaylists.read(lost) { saved, now -> joined(saved, now) { it.id } }
+        if (dir == null) return
+        libraryId = runCatching { File(dir, FILE_LIBRARY_ID).readText() }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: startOver(dir, if (found) FOUND else "")
+        Log.i(TAG, "Library loaded: ${_favorites.value.size} favorites, ${_playlists.value.size} playlists, ${_history.value.size} plays")
+    }
+
+    /** The library as it is now, for a sync that will [replaceLibrary]. */
+    fun library(): LibraryLists = synchronized(this) { LibraryLists(_favorites.value, _playlists.value, _history.value) }
+
+    /**
+     * Puts [after], made from [before] by a sync, in the place of the library and returns it as it
+     * is now. Null, and nothing done, if the library was edited in the meantime: the sync merges
+     * again. Returns when it is on disk, so what is agreed with the other device is never about
+     * songs that are not saved here.
+     */
+    suspend fun replaceLibrary(before: LibraryLists, after: LibraryLists): LibraryLists? {
+        val placed = synchronized(this) {
+            if (!library().isStill(before)) return null
+            _favorites.value = after.favorites
+            _playlists.value = after.playlists
+            _history.value = after.history
+            library()
+        }
+        for (saved in listOf(savedFavorites, savedHistory, savedPlaylists)) if (!saved.now()) throw IOException("The library cannot be saved")
+        return placed
     }
 
     /** Suspends until the saved library is in memory, for callers that can run on a cold start. */
@@ -495,14 +670,7 @@ class MusicRepository(
             }
             // Update in-memory state immediately and synchronously
             _favorites.value = current
-
-            val snapshot = current.toList()
-            repositoryScope.launch {
-                favoritesMutex.withLock {
-                    saveToFile(FILE_FAVORITES, snapshot)
-                    Log.d(TAG, "Persisted favorites to disk (${snapshot.size} tracks)")
-                }
-            }
+            savedFavorites.later()
             return isNowFavorite
         }
     }
@@ -513,13 +681,8 @@ class MusicRepository(
             if (current.none { it.id == track.id }) {
                 current.add(0, track)
                 _favorites.value = current
-                val snapshot = current.toList()
-                repositoryScope.launch {
-                    favoritesMutex.withLock {
-                        saveToFile(FILE_FAVORITES, snapshot)
-                        Log.d(TAG, "Added track to favorites: ${track.title}")
-                    }
-                }
+                savedFavorites.later()
+                Log.d(TAG, "Added track to favorites: ${track.title}")
             }
         }
     }
@@ -529,23 +692,18 @@ class MusicRepository(
      * an import of hundreds of liked songs is saved once. Returns how many were added.
      */
     fun addFavorites(tracks: List<Track>): Int {
-        var added = 0
-        val snapshot = synchronized(this) {
+        val added = synchronized(this) {
             val current = _favorites.value
             val known = current.mapTo(HashSet()) { it.id }
             val fresh = tracks.filter { known.add(it.id) }
             if (fresh.isEmpty()) return 0
-            added = fresh.size
             // Newly liked songs go on top, as a heart in LFly puts them: Spotify and YouTube list
             // their likes newest first, so their order is kept.
-            (fresh + current).also { _favorites.value = it }
+            _favorites.value = fresh + current
+            fresh.size
         }
-        repositoryScope.launch {
-            favoritesMutex.withLock {
-                saveToFile(FILE_FAVORITES, snapshot)
-                Log.d(TAG, "Imported favorites, now ${snapshot.size} tracks")
-            }
-        }
+        savedFavorites.later()
+        Log.d(TAG, "Imported $added favorites")
         return added
     }
 
@@ -555,13 +713,8 @@ class MusicRepository(
             val removed = current.removeAll { it.id == trackId }
             if (removed) {
                 _favorites.value = current
-                val snapshot = current.toList()
-                repositoryScope.launch {
-                    favoritesMutex.withLock {
-                        saveToFile(FILE_FAVORITES, snapshot)
-                        Log.d(TAG, "Removed track from favorites: $trackId")
-                    }
-                }
+                savedFavorites.later()
+                Log.d(TAG, "Removed track from favorites: $trackId")
             }
         }
     }
@@ -575,7 +728,6 @@ class MusicRepository(
      * original snapshot stays in place. The file is rewritten only when something changed.
      */
     fun repairFavorites(normalize: (Track) -> Track?) {
-        var repaired: List<Track>? = null
         synchronized(this) {
             val current = _favorites.value
             val updated = current.map { track ->
@@ -585,18 +737,11 @@ class MusicRepository(
                     runCatching { normalize(track) }.getOrNull() ?: track
                 }
             }
-            if (updated != current) {
-                _favorites.value = updated
-                repaired = updated
-            }
+            if (updated == current) return
+            _favorites.value = updated
         }
-        val snapshot = repaired ?: return
-        repositoryScope.launch {
-            favoritesMutex.withLock {
-                saveToFile(FILE_FAVORITES, snapshot)
-                Log.i(TAG, "Repaired ${snapshot.size} favorite tracks to catalog identity")
-            }
-        }
+        savedFavorites.later()
+        Log.i(TAG, "Repaired favorite tracks to catalog identity")
     }
 
     /**
@@ -642,18 +787,11 @@ class MusicRepository(
             }
         }
         Log.i(TAG, "Healed $healed covers pointing at deleted local files")
-        val favorites = _favorites.value
-        val history = _history.value
-        val playlists = _playlists.value
-        val stats = _playStats.value
-        val mixes = _mixes.value
-        repositoryScope.launch {
-            favoritesMutex.withLock { saveToFile(FILE_FAVORITES, favorites) }
-            historyMutex.withLock { saveToFile(FILE_HISTORY, history) }
-            playlistsMutex.withLock { saveToFile(FILE_PLAYLISTS, playlists) }
-            playStatsMutex.withLock { saveToFile(FILE_PLAY_STATS, stats) }
-            mixesMutex.withLock { saveToFile(FILE_MIXES, mixes) }
-        }
+        savedFavorites.later()
+        savedHistory.later()
+        savedPlaylists.later()
+        savedPlayStats.later()
+        savedMixes.later()
     }
 
     /**
@@ -661,7 +799,6 @@ class MusicRepository(
      * keeping the favorite itself and restoring the catalog provider when the id can tell us.
      */
     fun repairMissingLocalFavorites() {
-        var repaired: List<Track>? = null
         synchronized(this) {
             val current = _favorites.value
             val updated = current.map { track ->
@@ -679,38 +816,10 @@ class MusicRepository(
                     provider = provider,
                 )
             }
-            if (updated != current) {
-                _favorites.value = updated
-                repaired = updated
-            }
+            if (updated == current) return
+            _favorites.value = updated
         }
-        val snapshot = repaired ?: return
-        repositoryScope.launch {
-            favoritesMutex.withLock { saveToFile(FILE_FAVORITES, snapshot) }
-        }
-    }
-
-    private suspend fun loadFavorites() = withContext(Dispatchers.IO) {
-        val dir = baseFilesDir ?: return@withContext
-        favoritesMutex.withLock {
-            try {
-                val file = File(dir, FILE_FAVORITES)
-                if (file.exists() || DurableJsonFile.backupOf(file).exists()) {
-                    val type = object : TypeToken<List<Track>>() {}.type
-                    val list: List<Track>? = readDurable(file, type)
-                    if (list != null) {
-                        synchronized(this@MusicRepository) {
-                            val inMemoryIds = _favorites.value.map { it.id }.toSet()
-                            val combined = _favorites.value + list.filter { it.id !in inMemoryIds }
-                            _favorites.value = combined
-                        }
-                    }
-                    Log.i(TAG, "Loaded ${_favorites.value.size} favorite tracks")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error loading favorites", e)
-            }
-        }
+        savedFavorites.later()
     }
 
     // ==========================================
@@ -737,42 +846,16 @@ class MusicRepository(
 
             _history.value = current
         }
-        val snapshot = _history.value
-        repositoryScope.launch {
-            historyMutex.withLock {
-                saveToFile(FILE_HISTORY, snapshot)
-                Log.d(TAG, "Added track to play history: ${track.title}")
-            }
-        }
+        savedHistory.later()
+        Log.d(TAG, "Added track to play history: ${track.title}")
     }
 
     fun clearHistory() {
         synchronized(this) {
             _history.value = emptyList()
         }
-        repositoryScope.launch {
-            historyMutex.withLock {
-                saveToFile(FILE_HISTORY, emptyList<Track>())
-                Log.i(TAG, "Cleared play history")
-            }
-        }
-    }
-
-    private suspend fun loadHistory() = withContext(Dispatchers.IO) {
-        val dir = baseFilesDir ?: return@withContext
-        historyMutex.withLock {
-            try {
-                val file = File(dir, FILE_HISTORY)
-                if (file.exists() || DurableJsonFile.backupOf(file).exists()) {
-                    val type = object : TypeToken<List<Track>>() {}.type
-                    val list: List<Track>? = readDurable(file, type)
-                    _history.value = list ?: emptyList()
-                    Log.i(TAG, "Loaded ${_history.value.size} history tracks")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error loading history", e)
-            }
-        }
+        savedHistory.later()
+        Log.i(TAG, "Cleared play history")
     }
 
     /**
@@ -825,10 +908,8 @@ class MusicRepository(
             else current.filterNot(shouldRemove).also { _history.value = it }
         }
         if (newHistory != null) {
-            repositoryScope.launch {
-                historyMutex.withLock { saveToFile(FILE_HISTORY, newHistory) }
-                Log.i(TAG, "Pruned ${newHistory.size} history tracks")
-            }
+            savedHistory.later()
+            Log.i(TAG, "Pruned ${newHistory.size} history tracks")
         }
 
         // Favorites are deliberately excluded: unlike history/playlists, losing the local file
@@ -849,10 +930,8 @@ class MusicRepository(
             if (!changed) null else filtered.also { _playlists.value = it }
         }
         if (newPlaylists != null) {
-            repositoryScope.launch {
-                playlistsMutex.withLock { saveToFile(FILE_PLAYLISTS, newPlaylists) }
-                Log.i(TAG, "Pruned deleted local tracks from playlists")
-            }
+            savedPlaylists.later()
+            Log.i(TAG, "Pruned deleted local tracks from playlists")
         }
     }
 
@@ -875,13 +954,8 @@ class MusicRepository(
             current.add(0, newPlaylist)
             _playlists.value = current
         }
-        val snapshot = _playlists.value
-        repositoryScope.launch {
-            playlistsMutex.withLock {
-                saveToFile(FILE_PLAYLISTS, snapshot)
-                Log.i(TAG, "Created playlist: ${newPlaylist.name} (${newPlaylist.id})")
-            }
-        }
+        savedPlaylists.later()
+        Log.i(TAG, "Created playlist: ${newPlaylist.name} (${newPlaylist.id})")
         return newPlaylist
     }
 
@@ -902,13 +976,8 @@ class MusicRepository(
             current.add(0, newPlaylist)
             _playlists.value = current
         }
-        val snapshot = _playlists.value
-        repositoryScope.launch {
-            playlistsMutex.withLock {
-                saveToFile(FILE_PLAYLISTS, snapshot)
-                Log.i(TAG, "Created playlist with ${tracks.size} tracks: ${newPlaylist.name} (${newPlaylist.id})")
-            }
-        }
+        savedPlaylists.later()
+        Log.i(TAG, "Created playlist with ${tracks.size} tracks: ${newPlaylist.name} (${newPlaylist.id})")
         return newPlaylist
     }
 
@@ -927,13 +996,8 @@ class MusicRepository(
             }
             _playlists.value = current
         }
-        val snapshot = _playlists.value
-        repositoryScope.launch {
-            playlistsMutex.withLock {
-                saveToFile(FILE_PLAYLISTS, snapshot)
-                Log.i(TAG, "Saved playlist: ${playlist.name} (${playlist.id}) with ${playlist.tracks.size} tracks")
-            }
-        }
+        savedPlaylists.later()
+        Log.i(TAG, "Saved playlist: ${playlist.name} (${playlist.id}) with ${playlist.tracks.size} tracks")
     }
 
     fun addTrackToPlaylist(playlistId: String, track: Track) {
@@ -966,12 +1030,7 @@ class MusicRepository(
             }
         }
         if (playlistModified) {
-            val snapshot = _playlists.value
-            repositoryScope.launch {
-                playlistsMutex.withLock {
-                    saveToFile(FILE_PLAYLISTS, snapshot)
-                }
-            }
+            savedPlaylists.later()
         }
     }
 
@@ -1002,12 +1061,7 @@ class MusicRepository(
             }
         }
         if (playlistModified) {
-            val snapshot = _playlists.value
-            repositoryScope.launch {
-                playlistsMutex.withLock {
-                    saveToFile(FILE_PLAYLISTS, snapshot)
-                }
-            }
+            savedPlaylists.later()
         }
     }
 
@@ -1044,12 +1098,7 @@ class MusicRepository(
             }
         }
         if (playlistModified) {
-            val snapshot = _playlists.value
-            repositoryScope.launch {
-                playlistsMutex.withLock {
-                    saveToFile(FILE_PLAYLISTS, snapshot)
-                }
-            }
+            savedPlaylists.later()
         }
     }
 
@@ -1070,12 +1119,7 @@ class MusicRepository(
             }
         }
         if (modified) {
-            val snapshot = _favorites.value
-            repositoryScope.launch {
-                favoritesMutex.withLock {
-                    saveToFile(FILE_FAVORITES, snapshot)
-                }
-            }
+            savedFavorites.later()
         }
     }
 
@@ -1099,12 +1143,7 @@ class MusicRepository(
             }
         }
         if (playlistModified) {
-            val snapshot = _playlists.value
-            repositoryScope.launch {
-                playlistsMutex.withLock {
-                    saveToFile(FILE_PLAYLISTS, snapshot)
-                }
-            }
+            savedPlaylists.later()
         }
     }
 
@@ -1136,12 +1175,7 @@ class MusicRepository(
             }
         }
         if (playlistModified) {
-            val snapshot = _playlists.value
-            repositoryScope.launch {
-                playlistsMutex.withLock {
-                    saveToFile(FILE_PLAYLISTS, snapshot)
-                }
-            }
+            savedPlaylists.later()
         }
     }
 
@@ -1155,62 +1189,24 @@ class MusicRepository(
         val url = coverUrl?.trim()
         if (url.isNullOrBlank() || !(url.startsWith("http://") || url.startsWith("https://"))) return
 
-        val matching = _playlists.value.filter { pl ->
-            pl.tracks.any { it.id == trackId && it.provider.equals("Spotify", ignoreCase = true) }
-        }
-        if (matching.isEmpty()) return
-        if (matching.size > 1) {
-            Log.w(TAG, "Ambiguous cover update for $trackId in ${matching.size} playlists; skipping")
-            return
-        }
-
-        val target = matching.first()
-        var changed = false
-        val updatedTracks = target.tracks.map { t ->
-            if (t.id == trackId && t.provider.equals("Spotify", ignoreCase = true)) {
-                if (t.coverUrl == url) {
-                    t
-                } else {
-                    changed = true
-                    t.copy(coverUrl = url)
-                }
-            } else {
-                t
-            }
-        }
-        if (!changed) return
-
-        val updatedPlaylist = target.copy(tracks = updatedTracks, updatedAt = System.currentTimeMillis())
+        fun isIt(t: Track) = t.id == trackId && t.provider.equals("Spotify", ignoreCase = true)
         synchronized(this) {
-            val current = _playlists.value.toMutableList()
-            val index = current.indexOfFirst { it.id == target.id }
-            if (index != -1) {
-                current[index] = updatedPlaylist
-                _playlists.value = current
+            val current = _playlists.value
+            val matching = current.filter { pl -> pl.tracks.any(::isIt) }
+            if (matching.isEmpty()) return
+            if (matching.size > 1) {
+                Log.w(TAG, "Ambiguous cover update for $trackId in ${matching.size} playlists; skipping")
+                return
             }
+            val target = matching.first()
+            val tracks = target.tracks.map { if (isIt(it) && it.coverUrl != url) it.copy(coverUrl = url) else it }
+            if (tracks == target.tracks) return
+            // Not an edit of the listener's: with a new date, a sync would put this playlist over
+            // the one they changed on the computer.
+            _playlists.value = current.map { if (it.id == target.id) it.copy(tracks = tracks) else it }
         }
-        val snapshot = _playlists.value
-        repositoryScope.launch {
-            playlistsMutex.withLock {
-                saveToFile(FILE_PLAYLISTS, snapshot)
-                Log.i(TAG, "Updated imported track cover for $trackId")
-            }
-        }
-    }
-
-    /**
-     * The library merged with the computer's through Google Drive ([org.sonora.android.account.DriveSync]):
-     * replaces favourites, playlists and history, and saves them.
-     */
-    fun applySyncedLibrary(favorites: List<Track>, playlists: List<Playlist>, history: List<Track>) {
-        _favorites.value = favorites
-        _playlists.value = playlists
-        _history.value = history
-        repositoryScope.launch {
-            favoritesMutex.withLock { saveToFile(FILE_FAVORITES, favorites) }
-            historyMutex.withLock { saveToFile(FILE_HISTORY, history) }
-            playlistsMutex.withLock { saveToFile(FILE_PLAYLISTS, playlists) }
-        }
+        savedPlaylists.later()
+        Log.i(TAG, "Updated imported track cover for $trackId")
     }
 
     fun deletePlaylist(playlistId: String) {
@@ -1231,43 +1227,8 @@ class MusicRepository(
             }
         }
         if (playlistModified) {
-            val snapshot = _playlists.value
-            repositoryScope.launch {
-                playlistsMutex.withLock {
-                    saveToFile(FILE_PLAYLISTS, snapshot)
-                    Log.i(TAG, "Deleted playlist: $playlistId")
-                }
-            }
-        }
-    }
-
-    private suspend fun loadPlaylists() = withContext(Dispatchers.IO) {
-        val dir = baseFilesDir ?: return@withContext
-        playlistsMutex.withLock {
-            try {
-                val file = File(dir, FILE_PLAYLISTS)
-                if (file.exists() || DurableJsonFile.backupOf(file).exists()) {
-                    val type = object : TypeToken<List<Playlist>>() {}.type
-                    val rawList: List<Playlist>? = readDurable(file, type)
-                    if (rawList != null) {
-                        // Idempotent migration: strip runtime stream URLs and stabilize ids.
-                        val migrated = rawList.map { migratePlaylist(it) }
-                        val needsSave = rawList != migrated
-                        synchronized(this@MusicRepository) {
-                            val inMemoryIds = _playlists.value.map { it.id }.toSet()
-                            val combined = _playlists.value + migrated.filter { it.id !in inMemoryIds }
-                            _playlists.value = combined
-                        }
-                        if (needsSave) {
-                            saveToFile(FILE_PLAYLISTS, _playlists.value)
-                            Log.i(TAG, "Migrated imported playlists to schema v$PLAYLIST_SCHEMA_VERSION")
-                        }
-                    }
-                    Log.i(TAG, "Loaded ${_playlists.value.size} custom playlists")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error loading playlists", e)
-            }
+            savedPlaylists.later()
+            Log.i(TAG, "Deleted playlist: $playlistId")
         }
     }
 
@@ -1314,13 +1275,7 @@ class MusicRepository(
             _dislikedTrackIds.value = currentIds
             _dislikedArtists.value = currentArtists
 
-            val snapshot = currentTracks.toList()
-            repositoryScope.launch {
-                dislikedMutex.withLock {
-                    saveToFile(FILE_DISLIKED, snapshot)
-                    Log.d(TAG, "Persisted disliked tracks to disk (${snapshot.size} tracks)")
-                }
-            }
+            savedDisliked.later()
             return isNowDisliked
         }
     }
@@ -1332,36 +1287,22 @@ class MusicRepository(
     }
 
     fun removeDislike(trackId: String) {
-        val existing = _dislikedTracks.value.firstOrNull { it.id == trackId }
-        if (existing != null) {
-            toggleDislike(existing)
-        } else if (_dislikedTrackIds.value.contains(trackId)) {
-            val currentIds = _dislikedTrackIds.value.toMutableSet()
-            currentIds.remove(trackId)
-            _dislikedTrackIds.value = currentIds
+        synchronized(this) {
+            val existing = _dislikedTracks.value.firstOrNull { it.id == trackId }
+            if (existing != null) {
+                toggleDislike(existing)
+            } else if (_dislikedTrackIds.value.contains(trackId)) {
+                _dislikedTrackIds.value = _dislikedTrackIds.value - trackId
+            }
         }
     }
 
-    private suspend fun loadDislikedTracks() = withContext(Dispatchers.IO) {
-        val dir = baseFilesDir ?: return@withContext
-        dislikedMutex.withLock {
-            try {
-                val file = File(dir, FILE_DISLIKED)
-                if (file.exists() || DurableJsonFile.backupOf(file).exists()) {
-                    val type = object : TypeToken<List<Track>>() {}.type
-                    val list: List<Track>? = readDurable(file, type)
-                    if (list != null) {
-                        synchronized(this@MusicRepository) {
-                            _dislikedTracks.value = list
-                            _dislikedTrackIds.value = list.map { it.id }.toSet()
-                            _dislikedArtists.value = list.map { normalizeArtist(it.artist) }.filter { it.isNotBlank() }.toSet()
-                        }
-                    }
-                    Log.i(TAG, "Loaded ${_dislikedTracks.value.size} disliked tracks")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error loading disliked tracks", e)
-            }
+    private suspend fun loadDislikedTracks() {
+        savedDisliked.read { saved, now -> joined(saved, now) { it.id } }
+        synchronized(this) {
+            val list = _dislikedTracks.value
+            _dislikedTrackIds.value = list.mapTo(HashSet()) { it.id }
+            _dislikedArtists.value = list.map { normalizeArtist(it.artist) }.filter { it.isNotBlank() }.toSet()
         }
     }
 
@@ -1406,7 +1347,7 @@ class MusicRepository(
             }
             _playStats.value = current
         }
-        persistPlayStats()
+        savedPlayStats.later()
     }
 
     /**
@@ -1435,7 +1376,7 @@ class MusicRepository(
             }
             _playStats.value = current
         }
-        persistPlayStats()
+        savedPlayStats.later()
     }
 
     /** Top played tracks ordered by play count (desc), then most recently played. */
@@ -1473,31 +1414,15 @@ class MusicRepository(
             .take(limit)
     }
 
-    private fun persistPlayStats() {
-        val snapshot = _playStats.value
-        repositoryScope.launch {
-            playStatsMutex.withLock {
-                saveToFile(FILE_PLAY_STATS, snapshot)
-            }
-        }
-    }
-
-    private suspend fun loadPlayStats() = withContext(Dispatchers.IO) {
-        val dir = baseFilesDir ?: return@withContext
-        playStatsMutex.withLock {
-            try {
-                val file = File(dir, FILE_PLAY_STATS)
-                if (file.exists() || DurableJsonFile.backupOf(file).exists()) {
-                    val type = object : TypeToken<List<PlayStat>>() {}.type
-                    val list: List<PlayStat>? = readDurable(file, type)
-                    if (list != null) {
-                        synchronized(this@MusicRepository) { _playStats.value = list }
-                    }
-                    Log.i(TAG, "Loaded ${_playStats.value.size} play stats")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error loading play stats", e)
-            }
+    private suspend fun loadPlayStats() = savedPlayStats.read { saved, now ->
+        // A play counted before the file was read adds to the ones it had.
+        val early = now.associateBy { it.track.id }
+        joined(saved, now) { it.track.id }.map { stat ->
+            val before = if (stat.track.id in early) saved.firstOrNull { it.track.id == stat.track.id } else null
+            if (before == null) stat else stat.copy(
+                playCount = stat.playCount + before.playCount,
+                completionCount = stat.completionCount + before.completionCount
+            )
         }
     }
 
@@ -1527,12 +1452,7 @@ class MusicRepository(
             }
             _playlistPlayStats.value = current
         }
-        val snapshot = _playlistPlayStats.value
-        repositoryScope.launch {
-            playlistPlayStatsMutex.withLock {
-                saveToFile(FILE_PLAYLIST_STATS, snapshot)
-            }
-        }
+        savedPlaylistStats.later()
     }
 
     // ==========================================
@@ -1554,20 +1474,21 @@ class MusicRepository(
         )
         if (ranked.isEmpty()) return
 
-        val built = buildMixes(ranked = ranked, existing = _mixes.value, now = nowMs)
-        if (built.isEmpty()) {
-            Log.i(TAG, "Mixes skipped: not enough listening data")
-            return
+        // Built and put in place in one go: a mix saved to the Library meanwhile stays saved.
+        val stabilized = synchronized(this) {
+            val built = buildMixes(ranked = ranked, existing = _mixes.value, now = nowMs)
+            if (built.isEmpty()) {
+                Log.i(TAG, "Mixes skipped: not enough listening data")
+                return
+            }
+            built.map { mix ->
+                mix.copy(
+                    tracks = mix.tracks.map { stabilizeForPersistence(it) },
+                    savedTracks = mix.savedTracks?.map { stabilizeForPersistence(it) }
+                )
+            }.also { _mixes.value = it }
         }
-
-        val stabilized = built.map { mix ->
-            mix.copy(
-                tracks = mix.tracks.map { stabilizeForPersistence(it) },
-                savedTracks = mix.savedTracks?.map { stabilizeForPersistence(it) }
-            )
-        }
-        _mixes.value = stabilized
-        persistMixes()
+        savedMixes.later()
         putPrefLong(PREF_KEY_MIXES_LAST_BUILD, nowMs)
         Log.i(TAG, "Mixes refreshed: ${stabilized.joinToString { "${it.name}(${it.trackCount})" }}")
     }
@@ -1590,7 +1511,7 @@ class MusicRepository(
             changed = true
         }
         if (changed) {
-            persistMixes()
+            savedMixes.later()
             Log.i(TAG, "Mix saved to library: $mixId")
         }
     }
@@ -1610,7 +1531,7 @@ class MusicRepository(
             changed = true
         }
         if (changed) {
-            persistMixes()
+            savedMixes.later()
             // Its Mix settings went with the copy, so saving the mix again starts fresh.
             if (_playlistMixes.value.containsKey(mixId)) updatePlaylistMix(mixId) { PlaylistMix() }
             Log.i(TAG, "Mix removed from library: $mixId")
@@ -1635,54 +1556,22 @@ class MusicRepository(
             true
         }
         if (changed) {
-            persistMixes()
+            savedMixes.later()
             Log.d(TAG, "Saved mix edited: $mixId")
-        }
-    }
-
-    private fun persistMixes() {
-        val snapshot = _mixes.value
-        repositoryScope.launch {
-            mixesMutex.withLock {
-                saveToFile(FILE_MIXES, snapshot)
-            }
-        }
-    }
-
-    private suspend fun loadMixes() = withContext(Dispatchers.IO) {
-        val dir = baseFilesDir ?: return@withContext
-        mixesMutex.withLock {
-            try {
-                val file = File(dir, FILE_MIXES)
-                if (file.exists() || DurableJsonFile.backupOf(file).exists()) {
-                    val type = object : TypeToken<List<Mix>>() {}.type
-                    val list: List<Mix>? = readDurable(file, type)
-                    if (list != null) {
-                        synchronized(this@MusicRepository) { _mixes.value = list }
-                    }
-                    Log.i(TAG, "Loaded ${_mixes.value.size} mixes")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error loading mixes", e)
-            }
         }
     }
 
     /** Moves the legacy On Repeat playlist into the mix store and drops it from Playlists. */
     private suspend fun migrateOnRepeatPlaylist() {
-        val (newPlaylists, newMixes) = migrateOnRepeatPlaylistToMix(_playlists.value, _mixes.value)
-        val playlistsChanged = newPlaylists != _playlists.value
-        val mixesChanged = newMixes != _mixes.value
-        if (!playlistsChanged && !mixesChanged) return
-
-        _playlists.value = newPlaylists
-        _mixes.value = newMixes
-        if (playlistsChanged) {
-            playlistsMutex.withLock { saveToFile(FILE_PLAYLISTS, newPlaylists) }
+        synchronized(this) {
+            val (newPlaylists, newMixes) = migrateOnRepeatPlaylistToMix(_playlists.value, _mixes.value)
+            if (newPlaylists == _playlists.value && newMixes == _mixes.value) return
+            _playlists.value = newPlaylists
+            _mixes.value = newMixes
         }
-        if (mixesChanged) {
-            mixesMutex.withLock { saveToFile(FILE_MIXES, newMixes) }
-        }
+        // The mix first: a stop between the two leaves the playlist to be moved again.
+        savedMixes.now()
+        savedPlaylists.now()
         // Force a fresh mix build so the new genre mixes appear immediately.
         putPrefLong(PREF_KEY_MIXES_LAST_BUILD, 0L)
         Log.i(TAG, "Migrated legacy On Repeat playlist to the mix store")
@@ -1695,22 +1584,11 @@ class MusicRepository(
         runCatching { prefs.edit().putLong(key, value).apply() }
     }
 
-    private suspend fun loadPlaylistPlayStats() = withContext(Dispatchers.IO) {
-        val dir = baseFilesDir ?: return@withContext
-        playlistPlayStatsMutex.withLock {
-            try {
-                val file = File(dir, FILE_PLAYLIST_STATS)
-                if (file.exists() || DurableJsonFile.backupOf(file).exists()) {
-                    val type = object : TypeToken<List<PlaylistPlayStat>>() {}.type
-                    val list: List<PlaylistPlayStat>? = readDurable(file, type)
-                    if (list != null) {
-                        synchronized(this@MusicRepository) { _playlistPlayStats.value = list }
-                    }
-                    Log.i(TAG, "Loaded ${_playlistPlayStats.value.size} playlist stats")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error loading playlist stats", e)
-            }
+    private suspend fun loadPlaylistPlayStats() = savedPlaylistStats.read { saved, now ->
+        val early = now.associateBy { it.playlistId }
+        joined(saved, now) { it.playlistId }.map { stat ->
+            val before = if (stat.playlistId in early) saved.firstOrNull { it.playlistId == stat.playlistId } else null
+            if (before == null) stat else stat.copy(playCount = stat.playCount + before.playCount)
         }
     }
 
@@ -1741,12 +1619,7 @@ class MusicRepository(
             }
         }
         if (playlistModified) {
-            val snapshot = _playlists.value
-            repositoryScope.launch {
-                playlistsMutex.withLock {
-                    saveToFile(FILE_PLAYLISTS, snapshot)
-                }
-            }
+            savedPlaylists.later()
         }
         return playlistModified
     }
@@ -1992,15 +1865,10 @@ class MusicRepository(
                 }
             }
             _followedArtists.value = updated
-            repositoryScope.launch {
-                followedArtistsMutex.withLock {
-                    val ok = persistFollowedArtists(updated)
-                    if (!ok) {
-                        synchronized(this@MusicRepository) { _followedArtists.value = previous }
-                        Log.w(TAG, "Follow persistence failed; rolled back (key=${artist.artistKey})")
-                    }
-                }
-            }
+            savedFollowedArtists.later(onFailure = {
+                synchronized(this) { if (_followedArtists.value === updated) _followedArtists.value = previous }
+                Log.w(TAG, "Follow persistence failed; rolled back (key=${artist.artistKey})")
+            })
             return nowFollowing
         }
     }
@@ -2008,11 +1876,6 @@ class MusicRepository(
     // ==========================================
     // Playlist Mix (transitions between the songs of a playlist)
     // ==========================================
-
-    private val _playlistMixes = MutableStateFlow<Map<String, PlaylistMix>>(emptyMap())
-
-    /** Mix settings by playlist id; a playlist without an entry is not mixed. */
-    val playlistMixes: StateFlow<Map<String, PlaylistMix>> = _playlistMixes.asStateFlow()
 
     fun playlistMix(playlistId: String): PlaylistMix = _playlistMixes.value[playlistId] ?: PlaylistMix()
 
@@ -2053,91 +1916,17 @@ class MusicRepository(
     }
 
     private fun updatePlaylistMix(playlistId: String, change: (PlaylistMix) -> PlaylistMix) {
-        val updated = synchronized(this) {
+        synchronized(this) {
             val current = _playlistMixes.value
             val next = change(current[playlistId] ?: PlaylistMix())
-            val map = if (!next.enabled && next.transitions.isEmpty()) current - playlistId else current + (playlistId to next)
-            _playlistMixes.value = map
-            map
+            _playlistMixes.value = if (!next.enabled && next.transitions.isEmpty()) current - playlistId else current + (playlistId to next)
         }
-        repositoryScope.launch { saveToFile(FILE_PLAYLIST_MIXES, updated) }
+        savedPlaylistMixes.later()
     }
-
-    private suspend fun loadPlaylistMixes() = withContext(Dispatchers.IO) {
-        val dir = baseFilesDir ?: return@withContext
-        try {
-            val file = File(dir, FILE_PLAYLIST_MIXES)
-            if (file.exists() || DurableJsonFile.backupOf(file).exists()) {
-                val type = object : TypeToken<Map<String, PlaylistMix>>() {}.type
-                val map: Map<String, PlaylistMix>? = readDurable(file, type)
-                // Gson leaves fields it did not find null even when Kotlin says they cannot be: repair them.
-                val clean = map.orEmpty().mapValues { (_, mix) ->
-                    @Suppress("SENSELESS_COMPARISON", "UNNECESSARY_SAFE_CALL")
-                    PlaylistMix(
-                        enabled = mix.enabled,
-                        transitions = (mix.transitions ?: emptyMap())
-                            .filterValues { it != null && it.preset != null }
-                            .mapValues { (_, t) -> t.copy(custom = t.custom?.repaired()) }
-                    )
-                }
-                synchronized(this@MusicRepository) { _playlistMixes.value = clean }
-                Log.i(TAG, "Loaded Mix settings for ${clean.size} playlists")
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error loading playlist mixes", e)
-        }
-    }
-
-    private suspend fun loadFollowedArtists() = withContext(Dispatchers.IO) {
-        val dir = baseFilesDir ?: return@withContext
-        followedArtistsMutex.withLock {
-            try {
-                val file = File(dir, FILE_FOLLOWED_ARTISTS)
-                if (file.exists() || DurableJsonFile.backupOf(file).exists()) {
-                    val type = object : TypeToken<List<FollowedArtist>>() {}.type
-                    val list: List<FollowedArtist>? = readDurable(file, type)
-                    if (list != null) {
-                        synchronized(this@MusicRepository) { _followedArtists.value = list }
-                    }
-                    Log.i(TAG, "Loaded ${_followedArtists.value.size} followed artists")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error loading followed artists", e)
-            }
-        }
-    }
-
-    private fun persistFollowedArtists(list: List<FollowedArtist>): Boolean = try {
-        val dir = baseFilesDir ?: return false
-        if (!dir.exists()) dir.mkdirs()
-        DurableJsonFile.write(File(dir, FILE_FOLLOWED_ARTISTS), gson.toJson(list))
-        true
-    } catch (e: Exception) {
-        Log.e(TAG, "Failed writing $FILE_FOLLOWED_ARTISTS", e)
-        false
-    }
-
-    // ==========================================
-    // File I/O Helpers
-    // ==========================================
 
     private fun cleanForMatch(s: String): String =
         s.lowercase()
             .replace(Regex("[^a-z0-9 ]"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
-
-
-    private suspend fun <T> saveToFile(fileName: String, data: T) = withContext(Dispatchers.IO) {
-        val dir = baseFilesDir ?: return@withContext
-        try {
-            if (!dir.exists()) dir.mkdirs()
-            DurableJsonFile.write(File(dir, fileName), gson.toJson(data))
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed writing $fileName to internal storage", e)
-        }
-    }
-
-    private fun <T> readDurable(file: File, type: Type): T? =
-        DurableJsonFile.read(file) { json -> gson.fromJson<T>(json, type) }
 }

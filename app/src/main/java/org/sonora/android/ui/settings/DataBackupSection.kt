@@ -24,7 +24,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.sonora.android.R
 import org.sonora.android.data.BackupManager
 import java.text.SimpleDateFormat
@@ -67,13 +69,17 @@ internal fun DataBackupSection() {
                     pendingImport = null
                     busy = true
                     scope.launch {
-                        val result = runCatching { BackupManager.import(context, uri) }
-                        busy = false
-                        if (result.isSuccess) {
-                            Toast.makeText(context, R.string.backup_import_done, Toast.LENGTH_SHORT).show()
-                            BackupManager.restart(context)
-                        } else {
-                            Toast.makeText(context, R.string.backup_not_lfly, Toast.LENGTH_LONG).show()
+                        // To the end even if the listener leaves this page: a backup read is put in
+                        // place at the next start, which must be now.
+                        withContext(NonCancellable) {
+                            val result = runCatching { BackupManager.import(context, uri) }
+                            busy = false
+                            if (result.isSuccess) {
+                                Toast.makeText(context, R.string.backup_import_done, Toast.LENGTH_SHORT).show()
+                                BackupManager.restart(context)
+                            } else {
+                                Toast.makeText(context, R.string.backup_not_lfly, Toast.LENGTH_LONG).show()
+                            }
                         }
                     }
                 }) { Text(stringResource(R.string.backup_import_action), color = SettingsDestructive) }

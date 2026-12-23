@@ -48,12 +48,14 @@ internal object DurableJsonFile {
     /**
      * Returns the parsed content of [target], or of its backup when [target] is unreadable.
      * [parse] must return null or throw when the text is not valid. Returns null when neither
-     * file holds usable data.
+     * file holds usable data. [onDamage] is told that [target] is there but unreadable, before
+     * anything takes its place.
      */
-    fun <T> read(target: File, parse: (String) -> T?): T? {
+    fun <T> read(target: File, onDamage: () -> Unit, parse: (String) -> T?): T? {
         if (target.exists()) {
             val parsed = parseOrNull(target, parse)
             if (parsed != null) return parsed
+            onDamage()
             quarantine(target)
         }
 
@@ -67,6 +69,8 @@ internal object DurableJsonFile {
         }
         return recovered
     }
+
+    fun <T> read(target: File, parse: (String) -> T?): T? = read(target, {}, parse)
 
     private fun <T> parseOrNull(file: File, parse: (String) -> T?): T? = try {
         parse(file.readText())

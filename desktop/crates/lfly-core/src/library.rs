@@ -105,8 +105,9 @@ fn read(dir: &Path, name: &str) -> Result<Vec<Value>, String> {
     };
     let copy: Option<Vec<Value>> = std::fs::read(path.with_extension("json.bak")).ok().and_then(|b| serde_json::from_slice(&b).ok());
     log::error!("{name} does not read ({damage}): {}", if copy.is_some() { "back to its last copy" } else { "starting over" });
-    std::fs::rename(&path, path.with_extension("json.damaged")).map_err(|e| format!("{name}: {e}"))?;
+    // First, or a stop halfway would leave a shorter library under the id of the whole one.
     renew(dir, "");
+    std::fs::rename(&path, path.with_extension("json.damaged")).map_err(|e| format!("{name}: {e}"))?;
     let list = copy.unwrap_or_default();
     write(dir, name, &list)?;
     Ok(list)
@@ -234,11 +235,11 @@ pub fn import_backup(backup: &Path, dir: &Path) -> Result<ImportSummary, String>
     let count = |n: &str| found.iter().find(|(f, _)| *f == n).and_then(|(_, v)| v.as_array()).map_or(0, Vec::len);
     let summary = ImportSummary { favorites: count(FAVORITES), playlists: count(PLAYLISTS), history: count(HISTORY) };
     let _one = exclusive();
+    // Not the library the other devices know: what it lacks was not deleted.
+    renew(dir, "");
     for (name, value) in &found {
         write(dir, name, value.as_array().map_or(&[], Vec::as_slice))?;
     }
-    // Not the library the other devices know: what it lacks was not deleted.
-    renew(dir, "");
     if let Some(mix_val) = mixes {
         let p = crate::playlist_mix::path(dir);
         let tmp = p.with_extension("json.tmp");

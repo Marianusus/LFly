@@ -73,6 +73,8 @@ class SonoraApp : Application(), coil.ImageLoaderFactory {
             .build()
 
     override fun attachBaseContext(base: android.content.Context) {
+        // Before anything reads the files it replaces.
+        org.sonora.android.data.BackupManager.finishImport(base)
         super.attachBaseContext(AppLanguage.wrap(base))
     }
 

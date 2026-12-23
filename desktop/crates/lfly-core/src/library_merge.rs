@@ -94,7 +94,6 @@ fn ids(list: &[Value]) -> HashSet<&str> {
 fn merge_list(base: &[String], local: &[Value], remote: &[Value], newer: impl Fn(&Value, &Value) -> bool) -> Vec<Value> {
     let base: HashSet<&str> = base.iter().map(String::as_str).collect();
     let theirs: HashMap<&str, &Value> = remote.iter().filter_map(|v| Some((id_of(v)?, v))).collect();
-    let mine = ids(local);
     let mut kept: Vec<(&str, &Value)> = Vec::new();
     let mut seen = HashSet::new();
     for v in local {
@@ -121,7 +120,7 @@ fn merge_list(base: &[String], local: &[Value], remote: &[Value], newer: impl Fn
             start = start.or(Some(id));
             place = Some(id);
         // In the base but gone here: deleted here.
-        } else if !mine.contains(id) && !base.contains(id) && seen.insert(id) {
+        } else if !base.contains(id) && seen.insert(id) {
             match place {
                 Some(p) => after.entry(p).or_default().push(v),
                 None => first.push(v),

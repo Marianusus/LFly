@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Everything is backed up as before, except credentials: the YouTube Music session (encrypted with
-     a key that never leaves the device) and the in-app browser's Google cookies. -->
+     a key that never leaves the device) and the in-app browser's Google cookies. Nor what tells this
+     phone from another: its LFly Connect id and pairings, and the id of its library, which a phone
+     restored from the backup must not share with the one it came from. -->
 <full-backup-content>
     <exclude domain="sharedpref" path="lfly_credentials.xml" />
     <exclude domain="sharedpref" path="lfly_e2e.xml" />
+    <exclude domain="sharedpref" path="lfly_connect.xml" />
+    <exclude domain="file" path="library-id" />
     <exclude domain="root" path="app_webview/" />
 </full-backup-content>
