@@ -301,6 +301,7 @@ class PhoneLink(context: Context, private val scope: CoroutineScope) :
                 if (!map.getBoolean(P.KEY_HAS_TRACK)) {
                     _nowPlaying.value = null
                     _artwork.value = null
+                    _tint.value = null
                     artTrack = null
                     return
                 }

@@ -11,6 +11,8 @@
 
     <!-- Updates sent from the phone's Settings (WatchInstaller). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Wear OS 4 and later: without asking again on the watch what was asked for on the phone. -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <!-- The watch as the speaker: plays on with the screen off (speaker.WatchPlaybackService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

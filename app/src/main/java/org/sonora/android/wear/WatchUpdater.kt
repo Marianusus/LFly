@@ -9,6 +9,7 @@ import com.google.android.gms.wearable.DataClient
 import com.google.android.gms.wearable.DataEvent
 import com.google.android.gms.wearable.DataMapItem
 import com.google.android.gms.wearable.Wearable
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,6 +48,9 @@ data class WatchState(
 class WatchUpdater private constructor(context: Context) : DataClient.OnDataChangedListener {
     companion object {
         private const val TAG = "LFlyWear"
+
+        /** Over Bluetooth alone the watch app can take several minutes. */
+        private const val SEND_LIMIT_MS = 10 * 60_000L
 
         @Volatile private var instance: WatchUpdater? = null
 
@@ -98,37 +102,39 @@ class WatchUpdater private constructor(context: Context) : DataClient.OnDataChan
         if (_state.value.sending) return
         scope.launch {
             _state.update { it.copy(sending = true, sent = false, failed = false) }
+            val file = File(app.cacheDir, P.ASSET_WATCH_APK)
             val ok = runCatching {
-                val file = File(app.cacheDir, P.ASSET_WATCH_APK)
                 app.assets.open(P.ASSET_WATCH_APK).use { input -> file.outputStream().use { input.copyTo(it) } }
-                val channels = Wearable.getChannelClient(app)
-                val channel = Tasks.await(channels.openChannel(node, P.PATH_WATCH_APK))
-                Tasks.await(channels.sendFile(channel, Uri.fromFile(file)))
-                // sendFile returns once the transfer has started; wait for the watch to close it.
-                withTimeoutOrNull(120_000) { awaitClosed(channels, channel) } ?: error("The watch did not take the file")
-                true
-            }.getOrElse {
-                Log.w(TAG, "Watch install failed: ${it.message}")
-                false
-            }
+                send(node, file)
+            }.onFailure { Log.w(TAG, "Watch install failed: ${it.message}") }.isSuccess
+            file.delete()
             _state.update { it.copy(sending = false, sent = ok, failed = !ok) }
         }
     }
 
-    private suspend fun awaitClosed(channels: ChannelClient, channel: ChannelClient.Channel) {
-        val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+    /** Returns once the watch has the whole [file], and fails if the link drops before that. */
+    private suspend fun send(node: String, file: File) {
+        val channels = Wearable.getChannelClient(app)
+        val channel = Tasks.await(channels.openChannel(node, P.PATH_WATCH_APK))
+        val closed = CompletableDeferred<Int>()
         val callback = object : ChannelClient.ChannelCallback() {
             override fun onOutputClosed(c: ChannelClient.Channel, closeReason: Int, appSpecificErrorCode: Int) {
-                if (c == channel) done.complete(Unit)
+                if (c == channel) closed.complete(closeReason)
             }
 
             override fun onChannelClosed(c: ChannelClient.Channel, closeReason: Int, appSpecificErrorCode: Int) {
-                if (c == channel) done.complete(Unit)
+                if (c == channel) closed.complete(closeReason)
             }
         }
         Tasks.await(channels.registerChannelCallback(channel, callback))
         try {
-            done.await()
+            // It returns when the transfer has started, not when it has ended.
+            Tasks.await(channels.sendFile(channel, Uri.fromFile(file)))
+            val reason = withTimeoutOrNull(SEND_LIMIT_MS) { closed.await() }
+            if (reason != ChannelClient.ChannelCallback.CLOSE_REASON_NORMAL) {
+                channels.close(channel)
+                error("the watch does not have the whole file (reason $reason)")
+            }
         } finally {
             channels.unregisterChannelCallback(channel, callback)
         }
@@ -155,12 +161,15 @@ class WatchUpdater private constructor(context: Context) : DataClient.OnDataChan
     }
 
     private fun readVersion(map: com.google.android.gms.wearable.DataMap) {
+        val code = map.getLong(P.KEY_VERSION_CODE)
         _state.update {
             it.copy(
                 installed = true,
                 checking = false,
                 watchVersion = map.getString(P.KEY_VERSION_NAME),
-                watchVersionCode = map.getLong(P.KEY_VERSION_CODE)
+                watchVersionCode = code,
+                // Installed: nothing left to confirm on the watch.
+                sent = it.sent && code < phoneVersionCode
             )
         }
     }

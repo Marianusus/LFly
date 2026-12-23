@@ -28,4 +28,6 @@
     <string name="wear_now_playing_on">Se ascultă pe</string>
     <string name="wear_select_device">Selectează un dispozitiv</string>
     <string name="wear_next_up">Urmează</string>
+    <string name="wear_update_title">Actualizare LFly</string>
+    <string name="wear_update_text">Atinge ca să o instalezi</string>
 </resources>

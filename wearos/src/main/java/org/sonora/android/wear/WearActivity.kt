@@ -59,10 +59,12 @@ class WearActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         link.start()
+        WatchInstaller.opened(this)
     }
 
     override fun onStop() {
         link.stop()
+        WatchInstaller.closed()
         super.onStop()
     }
 }

@@ -28,4 +28,6 @@
     <string name="wear_now_playing_on">In ascolto su</string>
     <string name="wear_select_device">Seleziona un dispositivo</string>
     <string name="wear_next_up">Prossimi</string>
+    <string name="wear_update_title">Aggiornamento di LFly</string>
+    <string name="wear_update_text">Tocca per installarlo</string>
 </resources>

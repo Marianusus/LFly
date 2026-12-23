@@ -28,4 +28,6 @@
     <string name="wear_now_playing_on">Listening on</string>
     <string name="wear_select_device">Select a device</string>
     <string name="wear_next_up">Next up</string>
+    <string name="wear_update_title">LFly update</string>
+    <string name="wear_update_text">Tap to install it</string>
 </resources>
