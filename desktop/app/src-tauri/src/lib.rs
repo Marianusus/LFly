@@ -104,6 +104,13 @@ async fn connect_disconnect(core: State<'_, Core>) -> Result<(), String> {
     Ok(())
 }
 
+/// Lets go of the device just picked, not of the one controlled.
+#[tauri::command]
+async fn connect_cancel(core: State<'_, Core>) -> Result<(), String> {
+    core.controller.cancel();
+    Ok(())
+}
+
 #[tauri::command]
 async fn connect_command(core: State<'_, Core>, action: String, value: i64) -> Result<(), String> {
     core.controller.command(&action, value);
@@ -263,8 +270,8 @@ async fn connect_play_here(core: State<'_, Core>) -> Result<(), String> {
         return Ok(());
     }
     local(&core)?;
-    // The device answers with everything needed to play on (see the HandOver event).
-    core.controller.command(lfly_connect::protocol::CMD_RELEASE, 0);
+    // A HandOver event follows, with everything needed to play on.
+    core.controller.take_back();
     Ok(())
 }
 
@@ -297,7 +304,9 @@ fn on_controller(app: &tauri::AppHandle, event: ControllerEvent) {
             }
             ControllerEvent::HandOver { transfer } => {
                 core.controller.disconnect();
-                local.play_queue(transfer.queue, transfer.index, transfer.position_ms, transfer.playing);
+                if !transfer.queue.is_empty() {
+                    local.play_queue(transfer.queue, transfer.index, transfer.position_ms, transfer.playing);
+                }
             }
             _ => {}
         }
@@ -443,6 +452,7 @@ pub fn run() {
             connect_following,
             connect_follow,
             connect_disconnect,
+            connect_cancel,
             connect_command,
             connect_edit,
             store_get,

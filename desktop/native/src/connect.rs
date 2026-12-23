@@ -299,6 +299,9 @@ impl ConnectModel {
                 self.connecting = None;
                 Toasts::say(crate::i18n::trf("{0} non ha accettato questo computer.", &[&device_name]), cx);
             }
+            ControllerEvent::NoAnswer { device_name } => {
+                Toasts::say(crate::i18n::trf("{0} non risponde: controlla che LFly sia aperto lì.", &[&device_name]), cx);
+            }
             ControllerEvent::Following { device } => {
                 self.pairing = None;
                 self.connecting = None;
@@ -313,6 +316,8 @@ impl ConnectModel {
                 let position = self.controller.position_now();
                 self.model.update(cx, |m, cx| m.apply_remote(state, position, cx));
             }
+            // It comes here: the music arrives by itself.
+            ControllerEvent::HandedTo { device_id } if device_id == self.me.id => self.disconnect(cx),
             ControllerEvent::HandedTo { device_id } => match self.devices.iter().find(|d| d.id == device_id).cloned() {
                 Some(next) => self.follow(next, cx),
                 None => {
@@ -324,7 +329,9 @@ impl ConnectModel {
             ControllerEvent::HandOver { transfer } => {
                 self.controller.disconnect();
                 self.set_following(None, cx);
-                self.core.player.play_queue(transfer.queue, transfer.index, transfer.position_ms, transfer.playing);
+                if !transfer.queue.is_empty() {
+                    self.core.player.play_queue(transfer.queue, transfer.index, transfer.position_ms, transfer.playing);
+                }
             }
         }
     }
@@ -368,12 +375,16 @@ impl ConnectModel {
         cx.notify();
     }
 
-    /// The music comes back here, from where it was (the device answers with a HandOver).
+    /// Lets go of the device just picked, not of the one controlled: "Annulla" while its owner decides.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.controller.cancel();
+        cx.notify();
+    }
+
+    /// The music comes back here, from where it was (a HandOver follows).
     pub fn play_here(&mut self, cx: &mut Context<Self>) {
-        if self.following.is_none() {
-            return;
-        }
-        self.controller.command(protocol::CMD_RELEASE, 0);
+        let c = self.controller.clone();
+        runtime().spawn(async move { c.take_back() });
         cx.notify();
     }
 

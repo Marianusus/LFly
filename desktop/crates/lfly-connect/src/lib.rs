@@ -7,7 +7,7 @@ pub mod host;
 pub mod library;
 pub mod protocol;
 
-pub use controller::{Controller, ControllerEvent};
+pub use controller::{Controller, ControllerEvent, Waits};
 pub use discovery::{ConnectDevice, Discovery};
 pub use host::{Host, HostEvent, HostPlayer};
 pub use protocol::{Device, Message, State, TrackRef, Transfer};

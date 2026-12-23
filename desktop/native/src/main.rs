@@ -1196,7 +1196,7 @@ impl Lfly {
                 .child(btn("pair-no", crate::i18n::tr("Rifiuta"), false).on_click(move |_, _, cx| c1.update(cx, |c, cx| c.answer(false, cx))))
                 .child(btn("pair-yes", crate::i18n::tr("Accetta"), true).on_click(move |_, _, cx| c2.update(cx, |c, cx| c.answer(true, cx))))
         } else {
-            div().flex().justify_center().w_full().child(btn("pair-cancel", crate::i18n::tr("Annulla"), false).on_click(move |_, _, cx| c3.update(cx, |c, cx| c.disconnect(cx))))
+            div().flex().justify_center().w_full().child(btn("pair-cancel", crate::i18n::tr("Annulla"), false).on_click(move |_, _, cx| c3.update(cx, |c, cx| c.cancel(cx))))
         };
         Some(
             crate::motion::scrim_in(div()

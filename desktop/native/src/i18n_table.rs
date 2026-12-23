@@ -253,6 +253,7 @@ pub const ROWS: &[(&str, &str, &str)] = &[
     ("Predefinita del sistema", "System default", "Implicit sistem"),
     ("{0} ora può controllare questo computer", "{0} can now control this computer", "{0} poate controla acum acest computer"),
     ("{0} non ha accettato questo computer.", "{0} did not accept this computer.", "{0} nu a acceptat acest computer."),
+    ("{0} non risponde: controlla che LFly sia aperto lì.", "{0} is not answering: check that LFly is open there.", "{0} nu răspunde: verifică dacă LFly este deschis acolo."),
     ("Collegamento con {0} perso.", "Lost the connection with {0}.", "Conexiunea cu {0} s-a pierdut."),
     ("La musica è passata a un altro dispositivo.", "The music moved to another device.", "Muzica s-a mutat pe alt dispozitiv."),
     ("Dispositivi abbinati dimenticati", "Paired devices forgotten", "Dispozitivele asociate au fost uitate"),

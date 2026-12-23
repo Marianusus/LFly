@@ -45,6 +45,7 @@ type ControllerEvent =
   | { kind: "connecting"; deviceId: string | null }
   | { kind: "pairing"; deviceName: string; code: string }
   | { kind: "refused"; deviceName: string }
+  | { kind: "noAnswer"; deviceName: string }
   | { kind: "following"; device: ConnectDevice | null }
   | { kind: "state"; state: RemoteState; receivedAt: number }
   | { kind: "handedTo"; deviceId: string };
@@ -113,6 +114,9 @@ class Connect {
         this.pairing = null;
         this.say(`${e.deviceName} non ha accettato questo computer.`);
         break;
+      case "noAnswer":
+        this.say(`${e.deviceName} non risponde: controlla che LFly sia aperto lì.`);
+        break;
       case "following":
         this.pairing = null;
         if (!e.device && this.following) this.say(`Collegamento con ${this.following.name} perso.`);
@@ -174,6 +178,13 @@ class Connect {
       this.connecting = null;
       this.say(String(err));
     });
+  }
+
+  /** Lets go of the device just picked, not of the one controlled. */
+  cancel() {
+    this.pairing = null;
+    this.connecting = null;
+    invoke("connect_cancel");
   }
 
   disconnect() {

@@ -1,7 +1,8 @@
 //! This computer as a remote for another LFly device, like `ConnectManager.RemoteLink` on the phone.
 //!
 //! Following a device means: its state is shown here as if it played here, and every transport
-//! button, queue tap and edit goes to it.
+//! button, queue tap and edit goes to it. A device just picked takes the place of the one followed
+//! once it lets this computer in: until then, and if it refuses or never answers, nothing changes.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -9,10 +10,11 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite;
 
 use crate::discovery::ConnectDevice;
-use crate::protocol::{self, Device, Ephemeral, Message, State};
+use crate::protocol::{self, Device, Ephemeral, Message, State, Transfer};
 
 /// What the remote shows.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -24,14 +26,17 @@ pub enum ControllerEvent {
     Pairing { device_name: String, code: String },
     /// The host's owner refused.
     Refused { device_name: String },
+    /// The device picked never answered: it left the network, or its app is closed.
+    NoAnswer { device_name: String },
     /// The device followed now, or none.
     Following { device: Option<ConnectDevice> },
     /// The followed device's state; `received_at` is this computer's clock in ms.
     State { state: State, received_at: i64 },
     /// The followed device handed the music to another one (its id).
     HandedTo { device_id: String },
-    /// The followed device gave the music back to this computer (after a `release`).
-    HandOver { transfer: crate::protocol::Transfer },
+    /// The music comes back to this computer (after [Controller::take_back]); an empty queue when
+    /// nothing was playing there.
+    HandOver { transfer: Transfer },
     /// A host accepted this computer with a code: remember this secret (hex) for that host id
     /// and give it back with [Controller::set_paired] next time.
     Paired { host_id: String, secret: String },
@@ -42,22 +47,86 @@ type Listener = Arc<dyn Fn(ControllerEvent) + Send + Sync>;
 /// Who this device is and the key of its account; changes when the account does.
 type Ident = Arc<std::sync::RwLock<(Device, Option<[u8; 32]>)>>;
 
+/// How long this remote waits; the tests shorten it.
+#[derive(Debug, Clone, Copy)]
+pub struct Waits {
+    /// For a device just picked to say anything: one that left, or whose app is frozen, never will.
+    pub answer: Duration,
+    /// Before a lost device is tried again; longer each time.
+    pub retry: Duration,
+    /// For any word from an open link, the answer to a ping included: then it counts as lost.
+    pub silent: Duration,
+    /// For a device to give the music back.
+    pub hand_over: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        Self {
+            answer: Duration::from_secs(6),
+            retry: Duration::from_millis(1_500),
+            silent: Duration::from_secs(45),
+            hand_over: Duration::from_millis(2_500),
+        }
+    }
+}
+
 pub struct Controller {
     ident: Ident,
     listener: Listener,
     inner: Arc<Mutex<Inner>>,
+    waits: Waits,
 }
 
 #[derive(Default)]
 struct Inner {
-    /// Bumped on every new link: events of an older one are ignored.
-    generation: u64,
-    link: Option<mpsc::UnboundedSender<Out>>,
+    /// The number of the last link made: each has its own, so what an old one says is told apart.
+    links: u64,
+    /// The link to the followed device.
+    link: Option<Link>,
+    /// The link to the device just picked, until it lets this computer in.
+    opening: Option<Link>,
     following: Option<ConnectDevice>,
     last_state: Option<State>,
     received_at: i64,
     /// Hosts that accepted this device with a code, and the secret shared with each.
     paired: HashMap<String, [u8; 32]>,
+}
+
+struct Link {
+    number: u64,
+    device_id: String,
+    out: mpsc::UnboundedSender<Out>,
+}
+
+impl Inner {
+    fn new_link(&mut self, device: &ConnectDevice) -> (Link, mpsc::UnboundedReceiver<Out>) {
+        let (out, rx) = mpsc::unbounded_channel();
+        self.links += 1;
+        (Link { number: self.links, device_id: device.id.clone(), out }, rx)
+    }
+
+    fn position_now(&self) -> i64 {
+        let Some(state) = &self.last_state else { return 0 };
+        if !state.playing {
+            return state.position_ms;
+        }
+        let now = state.position_ms + (now_ms() - self.received_at).max(0);
+        // A device not heard from for a while does not play past the end of its song.
+        if state.duration_ms > 0 { now.min(state.duration_ms.max(state.position_ms)) } else { now }
+    }
+
+    /// What the followed device plays, to play on elsewhere from where it is now.
+    fn hand_over(&self) -> Option<Transfer> {
+        let state = self.last_state.as_ref().filter(|s| !s.queue.is_empty())?;
+        Some(Transfer {
+            queue: state.queue.clone(),
+            index: state.index.max(0),
+            position_ms: self.position_now(),
+            playing: state.playing,
+            from_device_id: state.device_id.clone(),
+        })
+    }
 }
 
 enum Out {
@@ -81,7 +150,12 @@ impl Controller {
             ident: Arc::new(std::sync::RwLock::new((me, account_secret.map(protocol::account_key)))),
             listener: Arc::new(listener),
             inner: Arc::default(),
+            waits: Waits::default(),
         }
+    }
+
+    pub fn with_waits(self, waits: Waits) -> Self {
+        Self { waits, ..self }
     }
 
     /// The account changed: the next links present the new identity and prove the new account.
@@ -100,31 +174,91 @@ impl Controller {
 
     /// Where the followed device's playhead is now, by this computer's clock.
     pub fn position_now(&self) -> i64 {
-        let inner = self.inner.lock().unwrap();
-        let Some(state) = &inner.last_state else { return 0 };
-        state.position_ms + if state.playing { (now_ms() - inner.received_at).max(0) } else { 0 }
+        self.inner.lock().unwrap().position_now()
     }
 
-    /// Takes control of [device]. The picker shows a spinner until it answers.
+    /// Takes control of [device], and moves there what the device followed until now plays. The
+    /// picker shows a spinner until it answers.
     pub fn follow(&self, device: ConnectDevice) {
-        if self.following().map(|d| d.id) == Some(device.id.clone()) {
-            return;
+        {
+            let inner = self.inner.lock().unwrap();
+            let followed = inner.following.as_ref().is_some_and(|d| d.id == device.id);
+            if followed || inner.opening.as_ref().is_some_and(|l| l.device_id == device.id) {
+                return;
+            }
         }
-        self.close_link();
+        self.cancel();
         (self.listener)(ControllerEvent::Connecting { device_id: Some(device.id.clone()) });
-        self.open(device, 0);
+        let (number, out) = {
+            let mut inner = self.inner.lock().unwrap();
+            let (link, out) = inner.new_link(&device);
+            let number = link.number;
+            inner.opening = Some(link);
+            (number, out)
+        };
+        let ctx = LinkContext {
+            ident: self.ident.clone(),
+            listener: self.listener.clone(),
+            inner: self.inner.clone(),
+            waits: self.waits,
+            number,
+            device,
+        };
+        tokio::spawn(async move {
+            match run_link(&ctx, out).await {
+                LinkEnd::Quiet => {}
+                LinkEnd::Lost => get_back(ctx).await,
+                LinkEnd::Refused => not_opened(&ctx, ControllerEvent::Refused { device_name: ctx.device.name.clone() }),
+                LinkEnd::NotReady => not_opened(&ctx, ControllerEvent::NoAnswer { device_name: ctx.device.name.clone() }),
+            }
+        });
+    }
+
+    /// Lets go of the device just picked, if it has not answered yet; the one followed stays.
+    pub fn cancel(&self) {
+        let link = self.inner.lock().unwrap().opening.take();
+        if let Some(link) = link {
+            let _ = link.out.send(Out::Close);
+            (self.listener)(ControllerEvent::Connecting { device_id: None });
+        }
     }
 
     /// Stops controlling the followed device; the music keeps playing there.
     pub fn disconnect(&self) {
-        self.close_link();
-        let mut inner = self.inner.lock().unwrap();
-        let was = inner.following.take();
-        inner.last_state = None;
-        drop(inner);
+        self.cancel();
+        let was = {
+            let mut inner = self.inner.lock().unwrap();
+            if let Some(link) = inner.link.take() {
+                let _ = link.out.send(Out::Close);
+            }
+            inner.last_state = None;
+            inner.following.take()
+        };
         if was.is_some() {
             (self.listener)(ControllerEvent::Following { device: None });
         }
+    }
+
+    /// Asks for the music to play on here: a [ControllerEvent::HandOver] follows, from the device or,
+    /// when it is out of reach, from what it last said it was playing.
+    pub fn take_back(&self) {
+        self.cancel();
+        let Some(device) = self.following() else { return };
+        self.send(Message::command(protocol::CMD_RELEASE, 0));
+        let (inner, listener, wait) = (self.inner.clone(), self.listener.clone(), self.waits.hand_over);
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            let transfer = {
+                let inner = inner.lock().unwrap();
+                // It answered, or something else was picked.
+                if inner.following.as_ref().is_none_or(|d| d.id != device.id) {
+                    return;
+                }
+                inner.hand_over()
+            };
+            let transfer = transfer.unwrap_or(Transfer { queue: vec![], index: 0, position_ms: 0, playing: false, from_device_id: device.id });
+            listener(ControllerEvent::HandOver { transfer });
+        });
     }
 
     /// A transport command; shown at once, as Spotify does, and confirmed by the device's next state.
@@ -165,98 +299,8 @@ impl Controller {
     /// Any other message for the followed device (a queue edit, a transfer).
     pub fn send(&self, message: Message) {
         if let Some(link) = &self.inner.lock().unwrap().link {
-            let _ = link.send(Out::Send(message));
+            let _ = link.out.send(Out::Send(message));
         }
-    }
-
-    fn close_link(&self) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.generation += 1;
-        if let Some(link) = inner.link.take() {
-            let _ = link.send(Out::Close);
-        }
-    }
-
-    fn open(&self, device: ConnectDevice, attempt: u32) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let generation = {
-            let mut inner = self.inner.lock().unwrap();
-            inner.generation += 1;
-            inner.link = Some(tx);
-            inner.generation
-        };
-        let ctx = LinkContext {
-            ident: self.ident.clone(),
-            listener: self.listener.clone(),
-            inner: self.inner.clone(),
-            generation,
-            device: device.clone(),
-        };
-        let controller = self.weak();
-        tokio::spawn(async move {
-            let end = run_link(&ctx, rx).await;
-            let current = ctx.inner.lock().unwrap().generation == generation;
-            if !current {
-                return;
-            }
-            match end {
-                LinkEnd::Lost if attempt < 4 => {
-                    // A Wi-Fi blip: try again a few times before giving the player back.
-                    tokio::time::sleep(Duration::from_millis(1_500 * u64::from(attempt + 1))).await;
-                    if ctx.inner.lock().unwrap().generation != generation {
-                        return;
-                    }
-                    log::info!("Reconnecting to '{}' ({})", device.name, attempt + 1);
-                    if let Some(controller) = controller.upgrade() {
-                        controller.open(device, attempt + 1);
-                    }
-                }
-                LinkEnd::Quiet => {}
-                LinkEnd::Refused => {
-                    (ctx.listener)(ControllerEvent::Refused { device_name: device.name.clone() });
-                    give_up(&ctx);
-                }
-                LinkEnd::NotReady if attempt > 0 => {
-                    // A reconnect that failed to open: keep trying like a lost link.
-                    if attempt < 4 {
-                        tokio::time::sleep(Duration::from_millis(1_500 * u64::from(attempt + 1))).await;
-                        if let Some(controller) = controller.upgrade() {
-                            if controller.inner.lock().unwrap().generation == generation {
-                                controller.open(device, attempt + 1);
-                            }
-                        }
-                    } else {
-                        give_up(&ctx);
-                    }
-                }
-                LinkEnd::NotReady | LinkEnd::Lost => give_up(&ctx),
-            }
-        });
-    }
-
-    fn weak(&self) -> WeakController {
-        WeakController {
-            ident: self.ident.clone(),
-            listener: self.listener.clone(),
-            inner: Arc::downgrade(&self.inner),
-        }
-    }
-}
-
-/// Lets a link task reopen itself without keeping the controller alive.
-struct WeakController {
-    ident: Ident,
-    listener: Listener,
-    inner: std::sync::Weak<Mutex<Inner>>,
-}
-
-impl WeakController {
-    fn upgrade(&self) -> Option<Controller> {
-        Some(Controller {
-            ident: self.ident.clone(),
-            listener: self.listener.clone(),
-            inner: self.inner.upgrade()?,
-        })
     }
 }
 
@@ -264,34 +308,117 @@ struct LinkContext {
     ident: Ident,
     listener: Listener,
     inner: Arc<Mutex<Inner>>,
-    generation: u64,
+    waits: Waits,
+    number: u64,
     device: ConnectDevice,
 }
 
+/// Which place a link just let in has.
+enum Place {
+    /// The device followed from now on, and the music to move there.
+    New(Option<Transfer>),
+    /// The device followed, found again.
+    Same,
+    /// None: something else was picked meanwhile.
+    Gone,
+}
+
 impl LinkContext {
+    /// Whether this link leads to the followed device, or to the one just picked.
     fn current(&self) -> bool {
-        self.inner.lock().unwrap().generation == self.generation
+        let inner = self.inner.lock().unwrap();
+        let mine = |l: &Option<Link>| l.as_ref().is_some_and(|l| l.number == self.number);
+        mine(&inner.link) || mine(&inner.opening)
+    }
+
+    /// The device let this computer in: if it was just picked, it is the one followed from now on.
+    /// The one before is let go, and what it plays comes along.
+    fn let_in(&self) -> Place {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.link.as_ref().is_some_and(|l| l.number == self.number) {
+            return Place::Same;
+        }
+        let Some(link) = inner.opening.take_if(|l| l.number == self.number) else { return Place::Gone };
+        let moving = inner.hand_over().filter(|t| t.playing);
+        if let Some(before) = inner.link.replace(link) {
+            if moving.is_some() {
+                let _ = before.out.send(Out::Send(Message::command(protocol::CMD_RELEASE, 0)));
+            }
+            let _ = before.out.send(Out::Close);
+        }
+        inner.following = Some(self.device.clone());
+        inner.last_state = None;
+        Place::New(moving)
+    }
+
+    /// Another link to the followed device in the place of this one, unless something else was picked.
+    fn again(&mut self) -> Option<mpsc::UnboundedReceiver<Out>> {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.link.as_ref()?.number != self.number {
+            return None;
+        }
+        let (link, out) = inner.new_link(&self.device);
+        self.number = link.number;
+        inner.link = Some(link);
+        Some(out)
     }
 }
 
-fn give_up(ctx: &LinkContext) {
-    let mut inner = ctx.inner.lock().unwrap();
-    inner.link = None;
-    inner.last_state = None;
-    let was = inner.following.take();
-    drop(inner);
+/// The device picked did not let this computer in: everything stays as it was.
+fn not_opened(ctx: &LinkContext, why: ControllerEvent) {
+    let still = {
+        let mut inner = ctx.inner.lock().unwrap();
+        if inner.opening.take_if(|l| l.number == ctx.number).is_none() {
+            return;
+        }
+        inner.last_state.clone().map(|state| (state, inner.received_at))
+    };
+    (ctx.listener)(why);
     (ctx.listener)(ControllerEvent::Connecting { device_id: None });
-    if was.is_some() {
-        log::info!("Lost '{}'", ctx.device.name);
-        (ctx.listener)(ControllerEvent::Following { device: None });
+    // The music may have moved on from the followed device to this one: it is paused there.
+    if let Some((state, received_at)) = still {
+        (ctx.listener)(ControllerEvent::State { state, received_at });
     }
+}
+
+/// The followed device went away. A Wi-Fi blip: it is tried again a few times before the player
+/// is given back.
+async fn get_back(mut ctx: LinkContext) {
+    let mut attempt = 0;
+    while attempt < 4 {
+        attempt += 1;
+        tokio::time::sleep(ctx.waits.retry * attempt).await;
+        let Some(out) = ctx.again() else { return };
+        log::info!("Reconnecting to '{}' ({attempt})", ctx.device.name);
+        let since = Instant::now();
+        match run_link(&ctx, out).await {
+            LinkEnd::Quiet => return,
+            // It was back for a while: this is another blip.
+            LinkEnd::Lost if since.elapsed() > ctx.waits.silent => attempt = 0,
+            LinkEnd::Lost | LinkEnd::NotReady => {}
+            LinkEnd::Refused => {
+                (ctx.listener)(ControllerEvent::Refused { device_name: ctx.device.name.clone() });
+                break;
+            }
+        }
+    }
+    {
+        let mut inner = ctx.inner.lock().unwrap();
+        if inner.link.take_if(|l| l.number == ctx.number).is_none() {
+            return;
+        }
+        inner.last_state = None;
+        inner.following = None;
+    }
+    log::info!("Lost '{}'", ctx.device.name);
+    (ctx.listener)(ControllerEvent::Following { device: None });
 }
 
 async fn run_link(ctx: &LinkContext, mut out: mpsc::UnboundedReceiver<Out>) -> LinkEnd {
     let device = &ctx.device;
     let host = if device.host.contains(':') { format!("[{}]", device.host) } else { device.host.clone() };
     let url = format!("ws://{host}:{}", device.port);
-    let connecting = tokio::time::timeout(Duration::from_secs(6), tokio_tungstenite::connect_async(&url)).await;
+    let connecting = tokio::time::timeout(ctx.waits.answer, tokio_tungstenite::connect_async(&url)).await;
     let mut socket = match connecting {
         Ok(Ok((socket, _))) => socket,
         Ok(Err(e)) => {
@@ -317,8 +444,22 @@ async fn run_link(ctx: &LinkContext, mut out: mpsc::UnboundedReceiver<Out>) -> L
     let mut host_proved = false;
     let mut sealer: Option<protocol::Sealer> = None;
     let mut opener: Option<protocol::Opener> = None;
+    // The last word from the other end, and whether there was any.
+    let mut heard = Instant::now();
+    let mut answers = false;
+    let every = ctx.waits.silent / 3;
+    let mut ping = tokio::time::interval_at(heard + every, every);
     loop {
         tokio::select! {
+            _ = tokio::time::sleep_until(heard + if answers { ctx.waits.silent } else { ctx.waits.answer }) => {
+                log::warn!("Link to '{}': silent", device.name);
+                break;
+            }
+            _ = ping.tick(), if answers => {
+                if socket.send(tungstenite::Message::Ping(Default::default())).await.is_err() {
+                    break;
+                }
+            }
             outgoing = out.recv() => match outgoing {
                 Some(Out::Send(message)) => {
                     // Nothing is sent before the link is open, and then only encrypted.
@@ -329,10 +470,14 @@ async fn run_link(ctx: &LinkContext, mut out: mpsc::UnboundedReceiver<Out>) -> L
                 }
                 Some(Out::Close) | None => {
                     let _ = socket.close(None).await;
+                    // Until the other end closes too: what was sent just before is read there.
+                    let _ = tokio::time::timeout(Duration::from_secs(1), async { while let Some(Ok(_)) = socket.next().await {} }).await;
                     return LinkEnd::Quiet;
                 }
             },
             incoming = socket.next() => {
+                heard = Instant::now();
+                answers = true;
                 let text = match incoming {
                     Some(Ok(tungstenite::Message::Text(text))) => text,
                     Some(Ok(tungstenite::Message::Close(_))) | None | Some(Err(_)) => break,
@@ -407,7 +552,16 @@ async fn run_link(ctx: &LinkContext, mut out: mpsc::UnboundedReceiver<Out>) -> L
                             let _ = socket.close(None).await;
                             return LinkEnd::Refused;
                         }
-                        let (s, o) = protocol::channel(&b, false);
+                        let place = ctx.let_in();
+                        if matches!(place, Place::Gone) {
+                            let _ = socket.close(None).await;
+                            return LinkEnd::Quiet;
+                        }
+                        let (mut s, o) = protocol::channel(&b, false);
+                        let first = match &place {
+                            Place::New(Some(music)) => Some(s.seal(&Message::Transfer(music.clone()).encode())),
+                            _ => None,
+                        };
                         sealer = Some(s);
                         opener = Some(o);
                         if pairing {
@@ -417,9 +571,19 @@ async fn run_link(ctx: &LinkContext, mut out: mpsc::UnboundedReceiver<Out>) -> L
                         }
                         ready = true;
                         log::info!("Now controlling '{}'", device.name);
-                        ctx.inner.lock().unwrap().following = Some(device.clone());
-                        (ctx.listener)(ControllerEvent::Connecting { device_id: None });
-                        (ctx.listener)(ControllerEvent::Following { device: Some(device.clone()) });
+                        // Found again, only a code shown meanwhile has to go.
+                        let new = matches!(place, Place::New(_));
+                        if new || pairing {
+                            (ctx.listener)(ControllerEvent::Connecting { device_id: None });
+                        }
+                        if new {
+                            (ctx.listener)(ControllerEvent::Following { device: Some(device.clone()) });
+                        }
+                        if let Some(first) = first {
+                            if socket.send(tungstenite::Message::text(first)).await.is_err() {
+                                break;
+                            }
+                        }
                     }
                     Message::State(state) if ready => on_state(ctx, state),
                     Message::Transfer(transfer) if ready => (ctx.listener)(ControllerEvent::HandOver { transfer }),
@@ -434,7 +598,16 @@ async fn run_link(ctx: &LinkContext, mut out: mpsc::UnboundedReceiver<Out>) -> L
 fn on_state(ctx: &LinkContext, state: State) {
     if !state.active {
         if let Some(to) = state.handed_to.clone() {
-            // The music moved on to another device: follow it there, or let the app decide.
+            // The music moved on to another device: follow it there, or let the app decide. Nothing
+            // plays here any more, so nothing is moved a second time.
+            {
+                let mut inner = ctx.inner.lock().unwrap();
+                let position = inner.position_now();
+                if let Some(last) = inner.last_state.as_mut() {
+                    last.position_ms = position;
+                    last.playing = false;
+                }
+            }
             (ctx.listener)(ControllerEvent::HandedTo { device_id: to });
             return;
         }

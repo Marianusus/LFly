@@ -294,7 +294,7 @@
           {#each connect.pairing.code.split("") as digit, i}<span style="animation-delay:{i * 50}ms">{digit}</span>{/each}
         </div>
         <div class="dialog-actions">
-          <button class="lfly-btn lfly-btn-secondary wide" use:focusOn onclick={() => connect.disconnect()}>Annulla</button>
+          <button class="lfly-btn lfly-btn-secondary wide" use:focusOn onclick={() => connect.cancel()}>Annulla</button>
         </div>
       </Glass>
     </div>
