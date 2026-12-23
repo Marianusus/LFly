@@ -226,6 +226,7 @@ private fun OutputsPage(
     val following by ConnectManager.following.collectAsStateWithLifecycle()
     val connecting by ConnectManager.connecting.collectAsStateWithLifecycle()
     val pairing by ConnectManager.pairing.collectAsStateWithLifecycle()
+    val failure by ConnectManager.failure.collectAsStateWithLifecycle()
     val remoteVolume by ConnectManager.remoteVolume.collectAsStateWithLifecycle()
     val nearbyWatch by WearBridge.watch.collectAsStateWithLifecycle()
     val watchSpeaking by WatchSpeaker.watch.collectAsStateWithLifecycle()
@@ -319,11 +320,13 @@ private fun OutputsPage(
         }
         devices.filter { it.id != playingOn?.id }.forEach { device ->
             val waitingCode = pairing?.takeIf { it.deviceName == device.name }?.code
+            val failed = failure?.takeIf { it.deviceId == device.id }
             DeviceRow(
                 icon = connectIconFor(device.kind),
                 title = device.name,
                 subtitle = when {
                     waitingCode != null -> stringResource(R.string.connect_pair_waiting, waitingCode)
+                    failed != null -> stringResource(if (failed.refused) R.string.connect_refused else R.string.connect_no_answer)
                     device.sameAccount -> stringResource(R.string.connect_your_account)
                     else -> stringResource(R.string.connect_lfly_connect)
                 },

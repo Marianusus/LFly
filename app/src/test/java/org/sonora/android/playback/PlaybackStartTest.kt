@@ -1,167 +1,34 @@
 package org.sonora.android.playback
 
-import android.content.Context
-import android.content.ContextWrapper
-import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
-import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Test
-import org.sonora.android.api.ApiHealthManager
-import org.sonora.android.api.AudioQuality
-import org.sonora.android.api.MonochromeApiClient
-import org.sonora.android.api.NoMatchException
-import org.sonora.android.api.StreamResolver
-import org.sonora.android.api.StreamSource
 import org.sonora.android.api.Track
 import org.sonora.android.api.YouTubeMusicClient
-import org.sonora.android.api.noHealthSweep
-import org.sonora.android.data.MusicRepository
-import java.io.File
+import org.sonora.android.playback.TestPlayback.Companion.setField
+import org.sonora.android.playback.TestPlayback.Companion.song
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
 
 /** What reaches the player while songs are being found: the real manager, a stand-in player, no network. */
-@OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackStartTest {
 
-    private val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-    private val files = File.createTempFile("lfly", "test").apply { delete(); mkdirs() }
-    private lateinit var manager: PlaybackManager
-    private lateinit var repository: MusicRepository
-
-    /** Songs whose stream takes until this is completed. */
-    private val slow = HashMap<String, CompletableDeferred<Unit>>()
-
-    private val resolver by lazy {
-        StreamResolver(
-            apiHealthManager = ApiHealthManager(scope = noHealthSweep()),
-            monochromeApiClient = object : MonochromeApiClient() {
-                override suspend fun resolveStream(title: String, artist: String, preferredQuality: AudioQuality, durationMs: Long?, isrc: String?) =
-                    Result.failure<StreamSource>(NoMatchException("no match"))
-            }
-        ).apply {
-            youTubeMusicResolverOverride = { track ->
-                slow[track.id]?.await()
-                StreamSource("https://example.invalid/${track.id}.m4a", "m4a", AudioQuality.HIGH, "YouTube Music")
-            }
-        }
-    }
-
-    /** Tells its listener of each change at once, as ExoPlayer does on its own thread. */
-    private inner class StandInPlayer {
-        val heard = CopyOnWriteArrayList<String>()
-        var item: MediaItem? = null
-        var position = 0L
-        var state = Player.STATE_IDLE
-        var playWhenReady = false
-        val playing get() = playWhenReady && state == Player.STATE_READY
-
-        private fun change(block: () -> Unit) {
-            val wasPlaying = playing
-            val wasReady = playWhenReady
-            val wasState = state
-            block()
-            val listener = listener()
-            if (state != wasState) listener.onPlaybackStateChanged(state)
-            if (playWhenReady != wasReady) listener.onPlayWhenReadyChanged(playWhenReady, 1)
-            if (playing != wasPlaying) {
-                if (playing) heard += "${item?.mediaId} at $position"
-                listener.onIsPlayingChanged(playing)
-            }
-        }
-
-        fun end() = change { state = Player.STATE_ENDED }
-
-        val proxy = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(ExoPlayer::class.java)) { _, method, args ->
-            when (method.name) {
-                "setMediaItem" -> change { item = args[0] as MediaItem; position = args.getOrNull(1) as? Long ?: 0L; state = Player.STATE_IDLE }
-                "prepare" -> change { state = Player.STATE_READY }
-                "play" -> change { playWhenReady = true }
-                "pause" -> change { playWhenReady = false }
-                "stop" -> change { state = Player.STATE_IDLE }
-                "clearMediaItems" -> item = null
-                "seekTo" -> position = args[0] as Long
-                "getCurrentMediaItem" -> return@newProxyInstance item
-                "getMediaItemCount" -> return@newProxyInstance if (item == null) 0 else 1
-                "getPlaybackState" -> return@newProxyInstance state
-                "getPlayWhenReady" -> return@newProxyInstance playWhenReady
-                "isPlaying" -> return@newProxyInstance playing
-                "getCurrentPosition" -> return@newProxyInstance position
-            }
-            when (method.returnType) {
-                Boolean::class.java -> false
-                Int::class.java -> 0
-                Long::class.java -> 0L
-                Float::class.java -> 0f
-                else -> null
-            }
-        } as ExoPlayer
-    }
-
-    private val player by lazy { StandInPlayer() }
-
-    private fun setField(target: Any?, owner: Class<*>, name: String, value: Any?) =
-        owner.getDeclaredField(name).apply { isAccessible = true }.set(target, value)
-
-    private fun listener() = PlaybackManager::class.java.getDeclaredField("playerListener")
-        .apply { isAccessible = true }.get(manager) as Player.Listener
-
-    @Before
-    fun setUp() {
-        Dispatchers.setMain(main)
-        val context = object : ContextWrapper(null) {
-            override fun getApplicationContext(): Context = this
-            override fun getFilesDir(): File = files
-            override fun getCacheDir(): File = files
-            override fun getExternalFilesDir(type: String?): File = files
-        }
-        repository = MusicRepository(context, storageDir = files)
-        setField(null, MusicRepository::class.java, "instance", repository)
-        setField(null, StreamResolver::class.java, "instance", resolver)
-        manager = PlaybackManager::class.java.getDeclaredConstructor(Context::class.java)
-            .apply { isAccessible = true }.newInstance(context)
-        manager.setAutoplayEnabled(false)
-        setField(manager, PlaybackManager::class.java, "player", player.proxy)
-    }
+    private val play = TestPlayback()
+    private val manager = play.manager
+    private val player = play.player
+    private val repository = play.repository
+    private val slow = play.slow
 
     @After
-    fun tearDown() {
-        Dispatchers.resetMain()
-        main.close()
-        setField(null, StreamResolver::class.java, "instance", null)
-        setField(null, MusicRepository::class.java, "instance", null)
-        files.deleteRecursively()
-    }
+    fun tearDown() = play.close()
 
-    private fun song(n: Int) = Track(
-        id = "yt_" + "Song%07d".format(n), title = "Song $n", artist = "Singer $n", album = "", durationMs = 200_000L,
-        coverUrl = null, streamUrl = null, provider = "YouTube"
-    )
+    private fun onMain(block: () -> Unit) = play.onMain(block)
 
-    private fun onMain(block: () -> Unit) = runBlocking { withContext(main) { block() } }
-
-    private fun waitUntil(what: String, condition: () -> Boolean) {
-        val end = System.currentTimeMillis() + 5_000
-        while (!condition()) {
-            assertTrue("never happened: $what (heard ${player.heard}, ${manager.playbackState.value})", System.currentTimeMillis() < end)
-            Thread.sleep(10)
-        }
-    }
+    private fun waitUntil(what: String, condition: () -> Boolean) = play.waitUntil(what, condition = condition)
 
     @Test
     fun `music moved here while paused gets ready and waits`() {
@@ -238,7 +105,7 @@ class PlaybackStartTest {
         onMain {
             player.position = 90_000L
             manager.seekTo(90_000L)
-            listener().onPlayerError(PlaybackException("expired", null, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS))
+            play.listener.onPlayerError(PlaybackException("expired", null, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS))
         }
         waitUntil("it goes on") { player.heard.size == 2 }
 
@@ -268,7 +135,7 @@ class PlaybackStartTest {
         manager.recommendationEngine = RecommendationEngine(object : YouTubeMusicClient() {
             override suspend fun searchTracks(query: String, limit: Int) = Result.success(emptyList<Track>())
             override suspend fun getYouTubeRadio(videoId: String, limit: Int) = Result.success(emptyList<Track>())
-        }, resolver)
+        }, play.resolver)
         onMain { manager.playQueue(listOf(song(1))) }
         waitUntil("the first plays") { player.heard.size == 1 }
         onMain { player.end() }
@@ -294,5 +161,28 @@ class PlaybackStartTest {
 
         assertEquals(listOf<RemoteEdit>(RemoteEdit.ClearUpcoming), sent)
         assertFalse(manager.playbackState.value.queue.isEmpty())
+    }
+
+    @Test
+    fun `stop at the end of this song pauses the device it controls`() {
+        val sent = CopyOnWriteArrayList<PartyTransportAction>()
+        val queue = listOf(song(1), song(2), song(3))
+        fun shows(index: Int, position: Long, songs: List<Track> = queue) =
+            onMain { manager.showRemoteState(songs, index, playing = true, positionMs = position, durationMs = 200_000L) }
+        manager.connectTransportHandler = { action, _ -> sent += action; true }
+        shows(0, 1_000L)
+        manager.setSleepTimerAtTrackEnd()
+
+        shows(0, 150_000L)
+        // Another queue started there, then a skip asked for from here: neither is the end of a song.
+        shows(1, 0L, listOf(song(8), song(9)))
+        onMain { manager.playNext() }
+        shows(0, 0L, listOf(song(8), song(9)))
+        assertEquals(listOf(PartyTransportAction.NEXT), sent)
+        assertEquals(SleepTimer.EndOfTrack, manager.sleepTimer.value)
+
+        shows(1, 0L, listOf(song(8), song(9)))
+        assertEquals(listOf(PartyTransportAction.NEXT, PartyTransportAction.PAUSE), sent)
+        assertEquals(SleepTimer.Off, manager.sleepTimer.value)
     }
 }

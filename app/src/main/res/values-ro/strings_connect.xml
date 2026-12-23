@@ -8,6 +8,8 @@
     <string name="connect_on_network">Pe aceeași rețea</string>
     <string name="connect_none_found">Niciun alt dispozitiv cu LFly pe acest Wi‑Fi.</string>
     <string name="connect_pair_waiting">Confirmă codul %1$s pe celălalt dispozitiv</string>
+    <string name="connect_no_answer">Nu răspunde: verifică dacă LFly este deschis acolo</string>
+    <string name="connect_refused">Nu a acceptat acest telefon</string>
     <string name="connect_request_title">%1$s vrea să controleze LFly</string>
     <string name="connect_request_body">Dacă celălalt dispozitiv arată același cod, acceptă. Va fi ținut minte data viitoare.</string>
     <string name="connect_request_accept">Acceptă</string>

@@ -357,11 +357,12 @@ class PlaybackManager private constructor(private val context: Context) {
         _sleepTimer.value = SleepTimer.Off
     }
 
-    /** Local only: a Party guest going to sleep must not pause the host. */
+    /** Wherever this listener's music plays, but not for a Party: a guest going to sleep must not pause the host. */
     private fun stopForSleep() {
         cancelCrossfade()
         player?.pause()
         externalSpeaker?.transport(PartyTransportAction.PAUSE, 0L)
+        connectTransportHandler?.invoke(PartyTransportAction.PAUSE, 0L)
     }
 
     /** Changes tempo, keeping the pitch. A Party guest stays at the host's normal speed. */
@@ -863,7 +864,10 @@ class PlaybackManager private constructor(private val context: Context) {
 
     private fun forwardToParty(action: PartyTransportAction, positionMs: Long = 0L): Boolean {
         if (partyApplyingRemote) return false
-        if (connectTransportHandler?.invoke(action, positionMs) == true) return true
+        if (connectTransportHandler?.invoke(action, positionMs) == true) {
+            if (action == PartyTransportAction.NEXT || action == PartyTransportAction.PREVIOUS) skippedThere = true
+            return true
+        }
         if (externalSpeaker?.transport(action, positionMs) == true) return true
         return partyTransportHandler?.invoke(action, positionMs) == true
     }
@@ -964,6 +968,13 @@ class PlaybackManager private constructor(private val context: Context) {
     /** True while the song shown is still being found: it starts by itself once its stream is known. */
     private fun isFindingCurrent(): Boolean =
         resolutionJob?.isActive == true && resolvingTrackId == _playbackState.value.currentTrack?.id
+
+    /** True while nothing sounds yet but it is about to: the song is still being found, or is loading. */
+    fun isAboutToPlay(): Boolean = when {
+        isFindingCurrent() -> startPausedRequest != playRequestCounter.get()
+        externalSpeaker != null -> false
+        else -> player?.let { it.playWhenReady && it.playbackState == Player.STATE_BUFFERING } == true
+    }
 
     /** Paused while the song is still being found: it gets ready but does not start. */
     private fun holdWhatIsStarting() {
@@ -1182,6 +1193,9 @@ class PlaybackManager private constructor(private val context: Context) {
     /** While this app controls another LFly, shuffle, repeat and queue edits go there. */
     var connectEditHandler: ((RemoteEdit) -> Boolean)? = null
 
+    /** The listener asked the other LFly for another song: the change to come is not the end of the one there. */
+    private var skippedThere = false
+
     /**
      * Shows what another device is playing, as if it played here, without touching the local
      * player (which stays paused while another device plays).
@@ -1196,6 +1210,11 @@ class PlaybackManager private constructor(private val context: Context) {
         repeat: RepeatMode = _playbackState.value.repeatMode
     ) {
         val track = queue.getOrNull(index)
+        val before = _playbackState.value
+        // The other device went on by itself to another song of the same queue.
+        val wentOn = track != null && before.currentTrack != null && track.id != before.currentTrack.id &&
+            queue.getOrNull(before.currentIndex)?.id == before.currentTrack.id && !skippedThere
+        if (track?.id != before.currentTrack?.id) skippedThere = false
         _playbackState.update {
             it.copy(
                 isShuffle = shuffle,
@@ -1211,6 +1230,10 @@ class PlaybackManager private constructor(private val context: Context) {
                 durationMs = if (durationMs > 0) durationMs else track?.durationMs ?: it.durationMs,
                 error = null
             )
+        }
+        if (wentOn && _sleepTimer.value == SleepTimer.EndOfTrack) {
+            _sleepTimer.value = SleepTimer.Off
+            stopForSleep()
         }
     }
 
@@ -2253,7 +2276,10 @@ class PlaybackManager private constructor(private val context: Context) {
     fun playFromQueueIndex(index: Int, resumePositionMs: Long = 0L, picked: Boolean = true) {
         val state = _playbackState.value
         if (index !in state.queue.indices) return
-        if (connectSkipHandler?.invoke(index) == true) return
+        if (connectSkipHandler?.invoke(index) == true) {
+            skippedThere = true
+            return
+        }
         cancelCrossfade()
 
         // A direct tap can jump anywhere in the queue: keep the shuffle cursor in sync so

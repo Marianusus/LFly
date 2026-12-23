@@ -8,6 +8,8 @@
     <string name="connect_on_network">On this network</string>
     <string name="connect_none_found">No other LFly device on this Wi‑Fi.</string>
     <string name="connect_pair_waiting">Confirm code %1$s on the other device</string>
+    <string name="connect_no_answer">Not answering: check that LFly is open there</string>
+    <string name="connect_refused">It did not accept this phone</string>
     <string name="connect_request_title">%1$s wants to control LFly</string>
     <string name="connect_request_body">If the other device shows the same code, accept. It will be remembered next time.</string>
     <string name="connect_request_accept">Accept</string>

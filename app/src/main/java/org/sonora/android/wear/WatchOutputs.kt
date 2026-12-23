@@ -68,14 +68,12 @@ internal object WatchOutputs {
         if (watchNodeId != null) asker = watchNodeId
         scope.launch(Dispatchers.IO) { put(app) }
         if (discoveryJob?.isActive == true) return
-        val startedHere = !ConnectManager.isDiscovering
         ConnectManager.startDiscovery()
         discoveryJob = scope.launch {
             withTimeoutOrNull(DISCOVERY_MS) {
                 ConnectManager.devices.drop(1).collect { withContext(Dispatchers.IO) { put(app) } }
             }
-            // The phone's own picker may be looking too: only stop a search started here.
-            if (startedHere) ConnectManager.stopDiscovery()
+            ConnectManager.stopDiscovery()
         }
     }
 

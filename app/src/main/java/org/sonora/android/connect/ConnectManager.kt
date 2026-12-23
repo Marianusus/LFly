@@ -6,10 +6,9 @@ import android.media.AudioManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -18,16 +17,24 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.java_websocket.WebSocket
 import org.java_websocket.client.WebSocketClient
+import org.java_websocket.drafts.Draft_6455
+import org.java_websocket.framing.CloseFrame
 import org.java_websocket.handshake.ClientHandshake
 import org.java_websocket.handshake.ServerHandshake
 import org.java_websocket.server.WebSocketServer
 import org.sonora.android.api.Track
+import org.sonora.android.auth.GoogleAccountStore
+import org.sonora.android.auth.YouTubeAccount
 import org.sonora.android.auth.YouTubeAuth
 import org.sonora.android.playback.PartyTransportAction
 import org.sonora.android.playback.PlaybackManager
@@ -40,6 +47,7 @@ import java.net.ServerSocket
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Another LFly on the network, as the device picker shows it. */
 data class ConnectDevice(
@@ -54,6 +62,9 @@ data class ConnectDevice(
 
 /** What the picker shows while this phone asks another device to accept it. */
 data class ConnectPairing(val deviceName: String, val code: String)
+
+/** The device picked last did not let this phone in: it said no ([refused]), or never answered. */
+data class ConnectFailure(val deviceId: String, val refused: Boolean)
 
 /** Another device asking to control this one; [accept] or [refuse] it. */
 class ConnectRequest(
@@ -87,14 +98,26 @@ object ConnectManager {
     /** How often a playing host repeats its state, so controllers stay in step. */
     private const val STATE_EVERY_MS = 3_000L
 
-    private val main = Handler(Looper.getMainLooper())
+    /** How long a search has to see again the devices an earlier one found: then they count as gone. */
+    private const val SEEN_AGAIN_MS = 10_000L
+
+    /** How long a followed device may stay silent before the link counts as lost, in seconds. */
+    private const val SILENT_SECONDS = 20
+
+    /** How long a device has to answer: one that left the network, or whose app is frozen, never will. */
+    @Volatile internal var answerMs = 6_000L
+
+    /** The wait before a lost device is tried again; longer each time. */
+    @Volatile internal var retryMs = 1_500L
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var app: Context
     private lateinit var playback: PlaybackManager
     @Volatile private var started = false
 
-    private lateinit var self: C.Device
-    private var server: HostServer? = null
+    @Volatile private lateinit var self: C.Device
+    @Volatile private var server: HostServer? = null
+    private var port = 0
     private var nsd: NsdManager? = null
     private var registration: NsdManager.RegistrationListener? = null
     private var discovery: NsdManager.DiscoveryListener? = null
@@ -118,11 +141,19 @@ object ConnectManager {
     private val _connecting = MutableStateFlow<String?>(null)
     val connecting: StateFlow<String?> = _connecting.asStateFlow()
 
+    /** The last pick that did not work, for the line under that device. */
+    private val _failure = MutableStateFlow<ConnectFailure?>(null)
+    val failure: StateFlow<ConnectFailure?> = _failure.asStateFlow()
+
     /** The followed device's volume, 0..100, or -1 while this phone plays. */
     private val _remoteVolume = MutableStateFlow(-1)
     val remoteVolume: StateFlow<Int> = _remoteVolume.asStateFlow()
 
-    private var remote: RemoteLink? = null
+    /** The link to the device this phone controls. It changes on the main thread only, as [opening] does. */
+    @Volatile private var remote: RemoteLink? = null
+
+    /** The link to the device just picked: the music stays where it is until that one lets this phone in. */
+    @Volatile private var opening: RemoteLink? = null
     private var stateJob: Job? = null
     private var progressJob: Job? = null
     private const val KEY_LAST_DEVICE = "last_device"
@@ -142,6 +173,9 @@ object ConnectManager {
         scope.launch {
             runCatching { startServer() }.onFailure { Log.w(TAG, "Connect server did not start: ${it.message}") }
         }
+        scope.launch {
+            GoogleAccountStore.getInstance(app).state.map { secretOf(it.active) }.distinctUntilChanged().collect(::onAccount)
+        }
         // While this phone plays, controllers hear about every change, and a heartbeat while it plays.
         scope.launch {
             playback.playbackState.collect { if (_following.value == null && changed(it)) server?.broadcastState(stateOf(it)) }
@@ -151,11 +185,15 @@ object ConnectManager {
         prefs().getString(KEY_LAST_DEVICE, null)?.let { last ->
             scope.launch {
                 delay(1_500)
-                main.post { startDiscovery() }
-                val found = withTimeoutOrNullCompat(15_000) { devices.first { list -> list.any { it.id == last } } }
-                    ?.firstOrNull { it.id == last }
-                if (found != null && _following.value == null) resume(found) else forgetLastDevice()
-                main.post { stopDiscovery() }
+                val found = findDevice(last)
+                onMain {
+                    when {
+                        // Another one was picked meanwhile: that is the one to find next time.
+                        remote != null || opening != null -> Unit
+                        found != null -> resume(found)
+                        else -> forgetLastDevice()
+                    }
+                }
             }
         }
         stateJob = scope.launch {
@@ -167,23 +205,44 @@ object ConnectManager {
         }
     }
 
+    /** Runs [block] on the main thread, after what was asked there before it. */
+    private fun onMain(block: () -> Unit) {
+        scope.launch(Dispatchers.Main) { block() }
+    }
+
     private fun startServer() {
-        val port = ServerSocket(0).use { it.localPort }
-        val host = HostServer(port)
+        val free = ServerSocket(0).use { it.localPort }
+        val host = HostServer(free)
         host.isReuseAddr = true
         host.start()
         server = host
-        register(port)
-        Log.i(TAG, "Serving as '${self.name}' on port $port")
+        port = free
+        announce()
+        Log.i(TAG, "Serving as '${self.name}' on port $free")
+    }
+
+    /** Signed in, out or as someone else: the other devices hear it now, not at the next start of the app. */
+    private fun onAccount(secret: String?) {
+        val owner = secret?.let(C::ownerTag)
+        if (owner == self.owner) return
+        self = self.copy(owner = owner)
+        _devices.update { list -> list.map { it.copy(sameAccount = owner != null && owners[it.id] == owner) } }
+        // Devices let in for the old account go with it.
+        server?.closeAccountLinks()
+        announce()
     }
 
     // ==========================================
     // Network discovery (NSD = DNS-SD)
     // ==========================================
 
-    private fun register(port: Int) {
+    /** Announces this phone; called again (with a new account's tag) it replaces the announcement before. */
+    @Synchronized
+    private fun announce() {
+        if (port == 0) return
         val manager = app.getSystemService(NsdManager::class.java) ?: return
         nsd = manager
+        registration?.let { old -> runCatching { manager.unregisterService(old) } }
         val info = NsdServiceInfo().apply {
             serviceName = "LFly ${self.name}"
             serviceType = C.SERVICE_TYPE
@@ -203,8 +262,25 @@ object ConnectManager {
         manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
     }
 
-    /** Looks for other LFly devices; the picker calls this when it opens. */
+    /** How many want devices looked for (the picker, the watch's list, a device searched by its id). */
+    private var searches = 0
+
+    /** Each service found, by its name on the network (which may differ from the device's), and its device's id. */
+    private val names = ConcurrentHashMap<String, String>()
+
+    /** When each device was last found. */
+    private val seen = ConcurrentHashMap<String, Long>()
+
+    /** Each device's public account tag, to tell again who shares the account when ours changes. */
+    private val owners = ConcurrentHashMap<String, String>()
+
+    /**
+     * Looks for other LFly devices, until [stopDiscovery] is called as many times as this was: the
+     * picker calls this when it opens, and a search of someone else's never ends its own.
+     */
+    @Synchronized
     fun startDiscovery() {
+        if (searches++ == 0) _failure.value = null
         if (!started || discovery != null) return
         val manager = nsd ?: app.getSystemService(NsdManager::class.java) ?: return
         val listener = object : NsdManager.DiscoveryListener {
@@ -212,27 +288,46 @@ object ConnectManager {
             override fun onDiscoveryStopped(serviceType: String) = Unit
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 Log.w(TAG, "Discovery failed: $errorCode")
-                discovery = null
+                synchronized(ConnectManager) { if (discovery === this) discovery = null }
             }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
-            override fun onServiceFound(info: NsdServiceInfo) = resolve(manager, info)
+            override fun onServiceFound(info: NsdServiceInfo) {
+                names[info.serviceName]?.let { seen[it] = System.currentTimeMillis() }
+                resolve(manager, info)
+            }
             override fun onServiceLost(info: NsdServiceInfo) {
-                val name = info.serviceName
-                _devices.update { list -> list.filterNot { "LFly ${it.name}" == name } }
+                val id = names.remove(info.serviceName) ?: return
+                // Renamed, it is there under its new name.
+                if (id !in names.values) _devices.update { list -> list.filterNot { it.id == id } }
             }
         }
         discovery = listener
         manager.discoverServices(C.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+        // Nobody tells of the devices that left while nothing was looking: they just do not show up again.
+        val since = System.currentTimeMillis()
+        scope.launch {
+            delay(SEEN_AGAIN_MS)
+            if (discovery === listener) _devices.update { list -> list.filter { (seen[it.id] ?: since) >= since } }
+        }
     }
 
-    /** True while looking for devices, so a short search for the watch never ends the picker's. */
-    val isDiscovering: Boolean
-        get() = discovery != null
-
+    @Synchronized
     fun stopDiscovery() {
+        searches = (searches - 1).coerceAtLeast(0)
+        if (searches > 0) return
         val listener = discovery ?: return
         discovery = null
         runCatching { nsd?.stopServiceDiscovery(listener) }
+    }
+
+    /** The device with this id, looked for a while unless it is in the list already. */
+    private suspend fun findDevice(id: String): ConnectDevice? {
+        startDiscovery()
+        try {
+            return withTimeoutOrNull(15_000) { devices.mapNotNull { list -> list.firstOrNull { it.id == id } }.first() }
+        } finally {
+            stopDiscovery()
+        }
     }
 
     /**
@@ -278,14 +373,14 @@ object ConnectManager {
         manager.resolveService(next, object : NsdManager.ResolveListener {
             override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = resolveNext(manager)
             override fun onServiceResolved(info: NsdServiceInfo) {
-                onResolved(info)
+                onResolved(next.serviceName, info)
                 resolveNext(manager)
             }
         })
     }
 
     @Suppress("DEPRECATION")
-    private fun onResolved(info: NsdServiceInfo) {
+    private fun onResolved(serviceName: String, info: NsdServiceInfo) {
         val attrs = info.attributes
         fun attr(key: String) = attrs[key]?.decodeToString()
         val id = attr(C.TXT_ID) ?: return
@@ -296,11 +391,15 @@ object ConnectManager {
         val usable = addresses.filterNot { it.isLoopbackAddress || it.isLinkLocalAddress }
         val host = (usable.firstOrNull { it is java.net.Inet4Address } ?: usable.firstOrNull() ?: addresses.firstOrNull())
             ?.hostAddress?.substringBefore('%') ?: return
+        names[serviceName] = id
+        seen[id] = System.currentTimeMillis()
+        val owner = attr(C.TXT_OWNER)
+        if (owner != null) owners[id] = owner else owners.remove(id)
         val device = ConnectDevice(
             id = id,
             name = attr(C.TXT_NAME) ?: info.serviceName.removePrefix("LFly "),
             kind = attr(C.TXT_KIND) ?: C.KIND_PHONE,
-            sameAccount = self.owner != null && attr(C.TXT_OWNER) == self.owner,
+            sameAccount = self.owner != null && owner == self.owner,
             host = host,
             port = info.port
         )
@@ -314,32 +413,66 @@ object ConnectManager {
 
     /** Moves the music to [device] and controls it from here, like picking a speaker in Spotify. */
     fun playOn(device: ConnectDevice) {
-        if (_following.value?.id == device.id) return
-        _connecting.value = device.id
-        // What moves: the music playing here, or on the device this phone controls now.
-        val previous = remote
-        val wasFollowing = _following.value != null
-        val moving: C.Transfer? = if (wasFollowing) {
-            previous?.lastState?.takeIf { it.queue.isNotEmpty() }?.let { s ->
-                C.Transfer(s.queue, s.index.coerceAtLeast(0), positionNow(previous), s.playing, s.deviceId)
+        scope.launch(Dispatchers.Main.immediate) {
+            if (_following.value?.id == device.id || opening?.device?.id == device.id) return@launch
+            _failure.value = null
+            _connecting.value = device.id
+            open(device, failed = { link ->
+                _connecting.value = null
+                _failure.value = ConnectFailure(device.id, link.refused)
+            }) { link ->
+                _connecting.value = null
+                // What moves is what plays by now (its owner may have taken a while to say yes): the
+                // music here, or on the device this phone controls.
+                val previous = remote
+                val moving = if (previous != null) {
+                    previous.lastState?.takeIf { it.queue.isNotEmpty() }?.let { s ->
+                        C.Transfer(s.queue, s.index.coerceAtLeast(0), positionNow(previous), s.playing, s.deviceId)
+                    }
+                } else {
+                    handOver(playback.playbackState.value)
+                }
+                if (previous != null) {
+                    previous.send(C.Command(C.CMD_RELEASE))
+                    previous.closeQuietly()
+                } else if (moving != null) {
+                    playback.pause()
+                    // Whoever controls this phone sees it stop.
+                    server?.broadcastState(stateOf(playback.playbackState.value).copy(playing = false))
+                }
+                moving?.let(link::send)
+                follow(link)
             }
-        } else {
-            handOver(playback.playbackState.value)
         }
-        val link = RemoteLink(device) { ready ->
-            _connecting.value = null
-            if (!ready) return@RemoteLink
-            if (wasFollowing) {
-                previous?.send(C.Command(C.CMD_RELEASE))
-                previous?.closeQuietly()
-            } else if (moving != null) {
-                main.post { playback.pause() }
+    }
+
+    /**
+     * Opens a link to [device], and gives it to [ready] once the device lets this phone in. Until
+     * then, and when it refuses or does not answer ([failed]), everything stays as it was. A newer
+     * pick takes the place of one still being opened. All on the main thread.
+     */
+    private fun open(device: ConnectDevice, failed: (RemoteLink) -> Unit, ready: (RemoteLink) -> Unit) {
+        opening?.closeQuietly()
+        val link = RemoteLink(device) { answered, accepted ->
+            onMain {
+                if (opening !== answered) return@onMain answered.closeQuietly()
+                opening = null
+                if (accepted && answered.isOpen) ready(answered) else failed(answered)
             }
-            moving?.let { remote?.send(it) }
-            follow(device)
         }
-        remote = link
+        opening = link
         link.connect()
+        scope.launch {
+            delay(answerMs)
+            link.giveUpUnlessHeard()
+        }
+    }
+
+    private fun cancelOpening() {
+        val link = opening ?: return
+        opening = null
+        _connecting.value = null
+        link.closeQuietly()
     }
 
     /** Everything another device needs to play on from here: queue, position and the playing stream. */
@@ -352,85 +485,114 @@ object ConnectManager {
                 val playing = s.currentTrack?.takeIf { i == current && it.id == track.id && !it.streamUrl.isNullOrBlank() }
                 (playing ?: track).toRef(withStream = i == current)
             },
-            current, s.positionMs, s.isPlaying, self.id
+            // A song still being found or loaded here plays there.
+            current, s.positionMs, s.isPlaying || playback.isAboutToPlay(), self.id
         )
     }
 
     /** Where the followed device's playhead is now, by this phone's clock. */
-    private fun positionNow(link: RemoteLink?): Long {
-        val state = link?.lastState ?: return 0
-        return state.positionMs + if (state.playing) (System.currentTimeMillis() - link.receivedAt).coerceAtLeast(0) else 0
+    private fun positionNow(link: RemoteLink): Long {
+        val state = link.lastState ?: return 0
+        if (!state.playing) return state.positionMs
+        val now = state.positionMs + (System.currentTimeMillis() - link.receivedAt).coerceAtLeast(0)
+        // A device not heard from for a while does not play past the end of its song.
+        return if (state.durationMs > 0) now.coerceAtMost(maxOf(state.durationMs, state.positionMs)) else now
     }
 
     /** Takes control of [device] again without moving anything (the app was reopened). */
     private fun resume(device: ConnectDevice) {
-        val link = RemoteLink(device) { ready -> if (!ready) forgetLastDevice() }
-        // Only if the music is still there: a device that plays nothing gives the player back.
-        link.onFirstState = { state ->
-            if (state.queue.isNotEmpty() && state.active) {
-                follow(device)
-                onRemoteState(device, state)
-            } else {
-                Log.i(TAG, "'${device.name}' has nothing playing: staying here")
-                forgetLastDevice()
-                link.closeQuietly()
-                if (remote === link) remote = null
+        open(device, failed = { forgetLastDevice() }) { link ->
+            link.onFirstState = { state ->
+                when {
+                    // Another one was picked, or music was started here, while this one was found.
+                    remote != null || opening != null -> link.closeQuietly()
+                    playback.playbackState.value.isPlaying || playback.isAboutToPlay() -> {
+                        forgetLastDevice()
+                        link.closeQuietly()
+                    }
+                    // Only if the music is still there: a device that plays nothing gives the player back.
+                    state.queue.isNotEmpty() && state.active -> follow(link)
+                    else -> {
+                        Log.i(TAG, "'${device.name}' has nothing playing: staying here")
+                        forgetLastDevice()
+                        link.closeQuietly()
+                    }
+                }
+            }
+            link.lastState?.let { onRemoteState(link, it) }
+        }
+    }
+
+    /** The followed device passed its music on to another one: this phone goes on controlling it there. */
+    private fun followMusicTo(id: String) {
+        val from = remote ?: return
+        scope.launch {
+            val next = findDevice(id)
+            onMain {
+                // Something else was picked meanwhile.
+                if (remote !== from || opening != null) return@onMain
+                if (next == null) return@onMain giveUp(from.device, from, positionNow(from))
+                open(next, failed = { giveUp(from.device, from, positionNow(from)) }) { link ->
+                    // It plays there already: nothing to move.
+                    remote?.closeQuietly()
+                    follow(link)
+                }
             }
         }
-        remote = link
-        link.connect()
     }
 
     /** Brings the music back to this phone from the device it plays on, from where it was. */
     fun playHere() {
-        val link = remote ?: return
-        val state = link.lastState
-        val position = positionNow(link)
-        unfollow()
-        remote = null
-        scope.launch {
-            val handed = kotlinx.coroutines.CompletableDeferred<C.Transfer>()
+        scope.launch(Dispatchers.Main.immediate) {
+            val link = remote ?: return@launch
+            cancelOpening()
+            val state = link.lastState
+            val position = positionNow(link)
+            unfollow()
+            val handed = CompletableDeferred<C.Transfer>()
             link.onHandOver = { handed.complete(it) }
             link.send(C.Command(C.CMD_RELEASE))
-            val transfer = withTimeoutOrNullCompat(2_500) { handed.await() }
+            val transfer = if (link.isOpen) withTimeoutOrNull(2_500) { handed.await() } else null
             link.closeQuietly()
+            // Another device was picked and is playing it by now.
+            if (remote != null) return@launch
             when {
-                transfer != null -> main.post { receiveTransfer(transfer) }
+                transfer != null -> receiveTransfer(transfer)
                 state != null && state.queue.isNotEmpty() ->
-                    main.post { playback.playHandedOver(state.queue.map { it.toTrack() }, state.index, position, state.playing) }
+                    playback.playHandedOver(state.queue.map { it.toTrack() }, state.index, position, state.playing)
             }
         }
     }
 
-    private fun follow(device: ConnectDevice) {
+    /** From now on this phone controls the device at the other end of [link]. On the main thread. */
+    private fun follow(link: RemoteLink) {
+        val device = link.device
         Log.i(TAG, "Now controlling '${device.name}'")
+        remote = link
         _following.value = device
-        main.post {
-            playback.connectTransportHandler = { action, value -> sendTransport(action, value) }
-            playback.connectPlayHandler = { tracks, index ->
-                remote?.send(C.Transfer(tracks.map { it.toRef() }, index, 0, true, self.id))
-                true
-            }
-            playback.connectSkipHandler = { index ->
-                remote?.send(C.Command(C.CMD_SKIP_TO, index.toLong()))
-                true
-            }
-            playback.connectEditHandler = { edit -> sendEdit(edit) }
+        playback.connectTransportHandler = { action, value -> sendTransport(action, value) }
+        playback.connectPlayHandler = { tracks, index ->
+            remote?.send(C.Transfer(tracks.map { it.toRef() }, index, 0, true, self.id))
+            true
         }
+        playback.connectSkipHandler = { index ->
+            remote?.send(C.Command(C.CMD_SKIP_TO, index.toLong()))
+            true
+        }
+        playback.connectEditHandler = { edit -> sendEdit(edit) }
         prefs().edit().putString(KEY_LAST_DEVICE, device.id).apply()
         // The progress bar runs smoothly between the device's updates.
         progressJob?.cancel()
-        progressJob = scope.launch {
+        progressJob = scope.launch(Dispatchers.Main) {
             while (isActive) {
                 delay(500)
-                val link = remote ?: continue
-                val state = link.lastState ?: continue
-                if (state.playing) {
-                    val position = positionNow(link)
-                    main.post { playback.showRemoteState(playback.playbackState.value.queue, state.index, true, position, state.durationMs) }
-                }
+                val now = remote ?: continue
+                val state = now.lastState ?: continue
+                if (state.playing) playback.showRemoteState(playback.playbackState.value.queue, state.index, true, positionNow(now), state.durationMs)
             }
         }
+        // It may have said what it plays already.
+        link.lastState?.let { onRemoteState(link, it) }
     }
 
     private fun forgetLastDevice() = prefs().edit().remove(KEY_LAST_DEVICE).apply()
@@ -478,17 +640,17 @@ object ConnectManager {
         return true
     }
 
+    /** The player is this phone's own again. On the main thread, before anything is played here. */
     private fun unfollow() {
+        remote = null
         _following.value = null
         _remoteVolume.value = -1
         progressJob?.cancel()
         forgetLastDevice()
-        main.post {
-            playback.connectTransportHandler = null
-            playback.connectPlayHandler = null
-            playback.connectSkipHandler = null
-            playback.connectEditHandler = null
-        }
+        playback.connectTransportHandler = null
+        playback.connectPlayHandler = null
+        playback.connectSkipHandler = null
+        playback.connectEditHandler = null
     }
 
     private fun sendTransport(action: PartyTransportAction, value: Long): Boolean {
@@ -516,8 +678,8 @@ object ConnectManager {
             if (optimistic != null) {
                 link.lastState = optimistic
                 link.receivedAt = now
-                main.post {
-                    playback.showRemoteState(
+                onMain {
+                    if (remote === link) playback.showRemoteState(
                         playback.playbackState.value.queue, optimistic.index, optimistic.playing,
                         optimistic.positionMs, optimistic.durationMs
                     )
@@ -527,58 +689,67 @@ object ConnectManager {
         return true
     }
 
-    /** The followed device's state, shown in the player as if it played here. */
-    private fun onRemoteState(device: ConnectDevice, state: C.State) {
-        if (_following.value?.id != device.id) return
+    /** The followed device's state, shown in the player as if it played here. On the main thread. */
+    private fun onRemoteState(link: RemoteLink, state: C.State) {
+        link.onFirstState?.let { first ->
+            link.onFirstState = null
+            return first(state)
+        }
+        if (remote !== link) return
         if (!state.active && state.handedTo != null) {
             // The music moved on: to this phone (a Transfer is on its way) or to a third device.
             if (state.handedTo == self.id) {
                 unfollow()
-                remote?.closeQuietly()
-                remote = null
+                link.closeQuietly()
             } else {
-                _devices.value.firstOrNull { it.id == state.handedTo }?.let { playOn(it) }
+                followMusicTo(state.handedTo)
             }
             return
         }
         if (state.volume >= 0) _remoteVolume.value = state.volume
-        val position = state.positionMs
         val repeat = when (state.repeat) {
             "one" -> RepeatMode.ONE
             "all" -> RepeatMode.ALL
             else -> RepeatMode.OFF
         }
-        main.post {
-            playback.showRemoteState(state.queue.map { it.toTrack() }, state.index, state.playing, position, state.durationMs, state.shuffle, repeat)
-        }
+        playback.showRemoteState(state.queue.map { it.toTrack() }, state.index, state.playing, state.positionMs, state.durationMs, state.shuffle, repeat)
     }
 
-    /** The followed device went away. */
-    private fun onRemoteLost(device: ConnectDevice) {
-        if (_following.value?.id != device.id) return
-        // A Wi-Fi blip: try again a few times before handing the player back.
-        scope.launch {
+    /** The followed device went away: a Wi-Fi blip is tried again a few times before the player comes back here. */
+    private fun onRemoteLost(lost: RemoteLink) {
+        if (remote !== lost) return
+        val device = lost.device
+        val position = positionNow(lost)
+        scope.launch(Dispatchers.Main) {
             repeat(4) { attempt ->
-                delay(1_500L * (attempt + 1))
-                if (_following.value?.id != device.id) return@launch
+                val before = remote
+                delay(retryMs * (attempt + 1))
+                // Something else was picked meanwhile.
+                if (before == null || remote !== before) return@launch
                 Log.i(TAG, "Reconnecting to '${device.name}' (${attempt + 1})")
-                val again = kotlinx.coroutines.CompletableDeferred<Boolean>()
-                val link = RemoteLink(device) { again.complete(it) }
+                val again = CompletableDeferred<Boolean>()
+                val link = RemoteLink(device) { _, accepted -> again.complete(accepted) }
+                // What it was playing stays known: "this phone" goes on from there meanwhile.
+                link.lastState = lost.lastState
+                link.receivedAt = lost.receivedAt
                 remote = link
                 link.connect()
-                if (withTimeoutOrNullCompat(6_000) { again.await() } == true) return@launch
+                if (withTimeoutOrNull(answerMs) { again.await() } == true) return@launch
                 link.closeQuietly()
+                if (remote !== link) return@launch
             }
-            giveUp(device)
+            giveUp(device, lost, position)
         }
     }
 
-    private fun giveUp(device: ConnectDevice) {
-        if (_following.value?.id == device.id) {
-            Log.i(TAG, "Lost '${device.name}'")
-            unfollow()
-            main.post { playback.showRemoteState(playback.playbackState.value.queue, playback.playbackState.value.currentIndex, false, playback.playbackState.value.positionMs, 0) }
-        }
+    /** What [device] was playing stays here, paused where it was: play goes on with it on this phone. */
+    private fun giveUp(device: ConnectDevice, last: RemoteLink, positionMs: Long) {
+        Log.i(TAG, "Lost '${device.name}'")
+        val link = remote
+        unfollow()
+        link?.closeQuietly()
+        val state = last.lastState?.takeIf { it.queue.isNotEmpty() } ?: return
+        playback.playHandedOver(state.queue.map { it.toTrack() }, state.index, positionMs, play = false)
     }
 
     // ==========================================
@@ -689,17 +860,17 @@ object ConnectManager {
                     if (message.action == C.CMD_RELEASE) {
                         // The music goes back to that device: hand it everything, the stream included,
                         // so it starts at once.
-                        main.post {
+                        onMain {
                             handOver(playback.playbackState.value)?.let { session.send(conn, it) }
                             runCommand(message)
                         }
                     } else {
-                        main.post { runCommand(message) }
+                        onMain { runCommand(message) }
                     }
                 }
                 is C.QueueEdit -> if (open) {
                     Log.i(TAG, "Queue edit from '${session.device?.name}': ${message.op}")
-                    main.post { runEdit(message) }
+                    onMain { runEdit(message) }
                 }
                 is C.Library -> if (open && session.sameAccount && !message.reply) {
                     val offered = message.library ?: return
@@ -714,7 +885,7 @@ object ConnectManager {
                 }
                 is C.Transfer -> if (open) {
                     Log.i(TAG, "Music moved here from '${session.device?.name}': ${message.queue.size} tracks, #${message.index} at ${message.positionMs} ms")
-                    main.post { receiveTransfer(message) }
+                    onMain { receiveTransfer(message) }
                 }
                 else -> Unit
             }
@@ -739,6 +910,8 @@ object ConnectManager {
         fun broadcastState(state: C.State) {
             sessions.forEach { (conn, session) -> session.send(conn, state) }
         }
+
+        fun closeAccountLinks() = sessions.forEach { (conn, session) -> if (session.sameAccount) conn.close() }
     }
 
     /** A controller's command, run on this phone's player. */
@@ -792,10 +965,10 @@ object ConnectManager {
 
     /** The music moves to this phone. If it was controlling another device, it stops doing so. */
     private fun receiveTransfer(transfer: C.Transfer) {
-        if (_following.value != null) {
+        remote?.let { link ->
+            // First: still following, the player would send this back to the device it comes from.
             unfollow()
-            remote?.closeQuietly()
-            remote = null
+            link.closeQuietly()
         }
         playback.playHandedOver(transfer.queue.map { it.toTrack() }, transfer.index, transfer.positionMs, transfer.playing)
     }
@@ -844,20 +1017,35 @@ object ConnectManager {
     // This phone as a controller
     // ==========================================
 
-    private class RemoteLink(val device: ConnectDevice, private val onReady: (Boolean) -> Unit) :
-        WebSocketClient(URI("ws://${if (':' in device.host) "[${device.host}]" else device.host}:${device.port}")) {
+    private class RemoteLink(val device: ConnectDevice, private val onReady: (RemoteLink, Boolean) -> Unit) :
+        WebSocketClient(
+            URI("ws://${if (':' in device.host) "[${device.host}]" else device.host}:${device.port}"),
+            Draft_6455(), null, answerMs.toInt()
+        ) {
+        init {
+            connectionLostTimeout = SILENT_SECONDS
+        }
+
         @Volatile var lastState: C.State? = null
 
         /** This phone's clock when [lastState] arrived: positions are extrapolated from it. */
         @Volatile var receivedAt = 0L
         @Volatile private var quiet = false
 
-        /** Called once with the first state, before it is shown (resuming after a restart). */
+        /** Called once with the first state, instead of showing it (resuming after a restart). */
         @Volatile var onFirstState: ((C.State) -> Unit)? = null
+
+        /** The device said no, or is not the one it claims to be. */
+        @Volatile var refused = false
+            private set
 
         /** Set while this phone takes the music back: the host answers with a hand-over. */
         @Volatile var onHandOver: ((C.Transfer) -> Unit)? = null
-        private var answered = false
+        private val answered = AtomicBoolean()
+
+        /** It spoke: from here on it may just be waiting for its owner's yes. */
+        @Volatile private var heard = false
+        private var shownPairing: ConnectPairing? = null
         private val mine = C.Ephemeral()
         private var base: ByteArray? = null
         private var hostId: String? = null
@@ -874,11 +1062,30 @@ object ConnectManager {
             close()
         }
 
+        /** Nothing came back: the device left, or its app is frozen (the system still takes the call for it). */
+        fun giveUpUnlessHeard() {
+            if (heard) return
+            Log.i(TAG, "'${device.name}' does not answer")
+            quiet = true
+            // Not close(), which waits for the other end.
+            closeConnection(CloseFrame.ABNORMAL_CLOSE, "no answer")
+            ready(false)
+        }
+
+        private fun refuse() {
+            refused = true
+            closeQuietly()
+            ready(false)
+        }
+
         override fun onOpen(handshake: ServerHandshake) {
+            // Let go while it was still connecting, when close() has nothing to close yet.
+            if (quiet) return close()
             send(C.encode(C.Hello(self, C.VERSION, mine.public)))
         }
 
         override fun onMessage(text: String) {
+            heard = true
             val decoded = C.decode(text)
             val open = opener
             // An open link only takes encrypted messages, in order; anything else ends it.
@@ -892,15 +1099,12 @@ object ConnectManager {
                     // The device picked, under the id it announced (a debug-added one has none).
                     if (message.device.id != device.id && !device.id.startsWith("manual-")) {
                         Log.w(TAG, "'${device.name}' answered as another device: link closed")
-                        closeQuietly()
-                        ready(false)
-                        return
+                        return refuse()
                     }
                     val agreed = mine.agree(message.epk, message.device.id, self.id, false)
                     if (agreed == null) {
                         Log.i(TAG, "'${device.name}' uses an older LFly Connect")
-                        close()
-                        return
+                        return refuse()
                     }
                     base = agreed
                     hostId = message.device.id
@@ -918,21 +1122,19 @@ object ConnectManager {
                     // middle has a different exchange with each end, so the two screens differ.
                     val code = C.pairingCode(agreed)
                     if (code != message.code) Log.w(TAG, "Pairing code from '${device.name}' does not match this link")
-                    _pairing.value = ConnectPairing(device.name, code)
+                    _pairing.value = ConnectPairing(device.name, code).also { shownPairing = it }
                 }
                 is C.Welcome -> {
                     if (open != null) return
-                    _pairing.value = null
+                    hidePairing()
                     val agreed = base
                     if (!message.accepted || agreed == null) {
-                        closeQuietly()
-                        ready(false)
+                        refuse()
                     } else if (!hostProved && !pairing) {
                         // Accepted without proving itself and without a pairing on its screen:
                         // not the device it claims to be.
                         Log.w(TAG, "'${device.name}' did not prove itself: link closed")
-                        closeQuietly()
-                        ready(false)
+                        refuse()
                     } else {
                         val (s, o) = C.channel(agreed, iAmHost = false)
                         opener = o
@@ -947,22 +1149,21 @@ object ConnectManager {
                     if (open == null) return
                     receivedAt = System.currentTimeMillis()
                     lastState = message
-                    onFirstState?.let { first ->
-                        onFirstState = null
-                        first(message)
-                        return
-                    }
-                    onRemoteState(device, message)
+                    onMain { onRemoteState(this, message) }
                 }
                 else -> Unit
             }
         }
 
         override fun onClose(code: Int, reason: String?, remote: Boolean) {
-            _pairing.value = null
-            val wasOpen = admitted
+            hidePairing()
             ready(false)
-            if (!quiet && wasOpen && ConnectManager.remote === this) onRemoteLost(device)
+            if (!quiet && admitted) onMain { onRemoteLost(this) }
+        }
+
+        /** Only this link's own code: a newer pick may be showing its. */
+        private fun hidePairing() {
+            shownPairing?.let { _pairing.compareAndSet(it, null) }
         }
 
         override fun onError(ex: Exception) {
@@ -976,9 +1177,7 @@ object ConnectManager {
         }
 
         private fun ready(ok: Boolean) {
-            if (answered) return
-            answered = true
-            onReady(ok)
+            if (answered.compareAndSet(false, true)) onReady(this, ok)
         }
     }
 
@@ -987,7 +1186,9 @@ object ConnectManager {
     // ==========================================
 
     /** The signed-in Google account's sync id: the same on every device of that account. */
-    private fun accountSecret(): String? = YouTubeAuth.active?.dataSyncId?.substringBefore("||")?.takeIf { it.isNotBlank() }
+    private fun accountSecret(): String? = secretOf(YouTubeAuth.active)
+
+    private fun secretOf(account: YouTubeAccount?): String? = account?.dataSyncId?.substringBefore("||")?.takeIf { it.isNotBlank() }
 
     private fun prefs() = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -1052,6 +1253,3 @@ object ConnectManager {
         streamUrl = streamUrl?.takeIf { it.startsWith("https://") }
     )
 }
-
-private suspend fun <T> withTimeoutOrNullCompat(ms: Long, block: suspend () -> T): T? =
-    kotlinx.coroutines.withTimeoutOrNull(ms) { block() }
