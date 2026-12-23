@@ -74,9 +74,12 @@ class WatchUpdater private constructor(context: Context) : DataClient.OnDataChan
                 Tasks.await(Wearable.getNodeClient(app).connectedNodes).firstOrNull { it.isNearby }
                     ?: Tasks.await(Wearable.getNodeClient(app).connectedNodes).firstOrNull()
             }.getOrNull()
+            val another = node?.id != watchNode
             watchNode = node?.id
+            // What was read from the last watch says nothing about this one.
+            if (another) _state.update { it.copy(installed = false, watchVersion = null, watchVersionCode = 0, sent = false, failed = false) }
             if (node == null) {
-                _state.update { it.copy(checking = false, watchName = null, installed = false) }
+                _state.update { it.copy(checking = false, watchName = null) }
                 return@launch
             }
             _state.update { it.copy(watchName = node.displayName) }

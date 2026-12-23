@@ -22,6 +22,11 @@ val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) FileInputStream(keystorePropertiesFile).use { load(it) }
 }
 
+// The watch app travels inside the phone app and is the same release: it takes the phone's version,
+// which the phone compares with the one the watch reports to say whether it is up to date.
+evaluationDependsOn(":app")
+val phoneApp = project(":app").extensions.getByType<com.android.build.api.dsl.ApplicationExtension>().defaultConfig
+
 android {
     namespace = "org.sonora.android.wear"
     compileSdk = 35
@@ -31,8 +36,8 @@ android {
         // Wear OS 3, the oldest a Galaxy Watch 4 shipped with.
         minSdk = 30
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.8"
+        versionCode = phoneApp.versionCode
+        versionName = phoneApp.versionName
     }
 
     sourceSets {
