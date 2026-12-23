@@ -20,16 +20,15 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 /**
- * Accent-insensitive, punctuation-insensitive normalization used only for matching a Spotify entry
- * against a YouTube Music candidate. NFD decomposition + combining-mark removal + lowercase(ROOT).
+ * A title or a name for comparisons: lowercase words without accents and punctuation. The letters
+ * of every script count: without them all Greek or Japanese titles would be the same empty text.
  */
 internal fun normalizeMatchText(input: String): String {
     val decomposed = java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFD)
     return decomposed
         .replace(Regex("\\p{M}+"), "")
         .lowercase(java.util.Locale.ROOT)
-        .replace(Regex("[^a-z0-9 ]"), " ")
-        .replace(Regex("\\s+"), " ")
+        .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
         .trim()
 }
 

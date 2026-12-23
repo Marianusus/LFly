@@ -20,7 +20,6 @@ import org.sonora.android.api.ArtistCredit
 import org.sonora.android.api.ArtistCredits
 import org.sonora.android.api.Track
 import java.io.File
-import java.text.Normalizer
 import java.time.Instant
 import java.time.YearMonth
 import java.time.ZoneId
@@ -113,32 +112,8 @@ internal fun MonthListening.countedFromDay(zone: ZoneId = ZoneId.systemDefault()
 /** Placeholder artist assigned by [MusicRepository] to untagged local files. */
 internal const val UNKNOWN_LOCAL_ARTIST = "Scaricato (yt-dlp)"
 
-private fun hasDroppedScript(text: String): Boolean {
-    val lowered = text.lowercase()
-        .replace("ș", "s")
-        .replace("ț", "t")
-        .replace("ă", "a")
-        .replace("â", "a")
-        .replace("î", "i")
-    val nfd = Normalizer.normalize(lowered, Normalizer.Form.NFD)
-    for (c in nfd) {
-        if (Character.isLetter(c) && c !in 'a'..'z') return true
-    }
-    return false
-}
-
-/**
- * [songKey] keeps only Latin letters: when title or artist contains letters in another script
- * (even mixed with Latin letters or digits), keep them distinct by their lowercased text.
- */
-internal fun songIdentity(track: Track): String {
-    if (hasDroppedScript(track.title) || hasDroppedScript(track.artist)) {
-        val title = track.title.trim().lowercase()
-        val artist = track.artist.trim().lowercase()
-        return if (title.isNotEmpty()) "raw:$title|$artist" else track.id
-    }
-    return songKey(track).takeUnless { it.startsWith("|") } ?: track.id
-}
+/** [songKey], or the id when nothing is left of the title ("???", "(Intro)"). */
+internal fun songIdentity(track: Track): String = songKey(track).takeUnless { it.startsWith("|") } ?: track.id
 
 /** The artist's name for comparisons, whatever script it is in. */
 internal fun artistIdentity(name: String): String =

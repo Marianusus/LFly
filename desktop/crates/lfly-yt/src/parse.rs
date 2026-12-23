@@ -188,7 +188,7 @@ fn parse_track_count(value: &str) -> Option<i32> {
 }
 
 fn normalized_name_key(value: &str) -> String {
-    value.to_lowercase().chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).collect()
+    value.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
 fn first_meaningful_segment(segments: &[String]) -> Option<String> {

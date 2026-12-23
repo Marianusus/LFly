@@ -34,6 +34,7 @@ import android.media.MediaMetadataRetriever
 import java.io.File
 import java.io.IOException
 import java.lang.reflect.Type
+import java.text.Normalizer
 import java.util.UUID
 
 /** Favourites, playlists and history as they are at one moment: what the library sync carries. */
@@ -1782,12 +1783,12 @@ class MusicRepository(
         null
     }
 
-    fun findLocalTrack(queryTitle: String, queryArtist: String): Track? {
+    fun findLocalTrack(queryTitle: String, queryArtist: String, among: List<Track> = _localTracks.value): Track? {
         val cleanQTitle = cleanForMatch(queryTitle)
         val cleanQArtist = cleanForMatch(queryArtist)
         if (cleanQTitle.isBlank()) return null
 
-        return _localTracks.value.firstOrNull { local ->
+        return among.firstOrNull { local ->
             val localCleanTitle = cleanForMatch(local.title)
             val localCleanArtist = cleanForMatch(local.artist)
             val localCleanFile = cleanForMatch(File(local.streamUrl ?: "").nameWithoutExtension)
@@ -1925,8 +1926,8 @@ class MusicRepository(
     }
 
     private fun cleanForMatch(s: String): String =
-        s.lowercase()
-            .replace(Regex("[^a-z0-9 ]"), "")
+        Normalizer.normalize(s, Normalizer.Form.NFD).lowercase()
+            .replace(Regex("[^\\p{L}\\p{N} ]"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
 }

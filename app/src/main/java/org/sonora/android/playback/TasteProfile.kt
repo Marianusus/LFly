@@ -1,5 +1,6 @@
 package org.sonora.android.playback
 
+import org.sonora.android.api.ArtistCredits
 import org.sonora.android.data.PlayStat
 
 import org.sonora.android.api.Track
@@ -161,7 +162,6 @@ data class TasteProfile(
         private fun normalizeArtist(artist: String): String =
             artist.lowercase()
                 .split(",", "&", "feat.", "ft.", "featuring")[0]
-                .replace(Regex("[^a-z0-9]"), "")
-                .trim()
+                .let(ArtistCredits::normalize)
     }
 }

@@ -103,6 +103,33 @@ class RecommendationEngineTest {
     }
 
     @Test
+    fun aRadioInAnotherScriptKeepsItsSongs() = runBlocking {
+        val seed = ytTrack("dQw4w9WgXcQ", "Группа крови", "Кино")
+        fakeClient.radioTracks = listOf(
+            seed,
+            ytTrack("aaaaaaaaaaa", "Звезда по имени Солнце", "Кино"),
+            ytTrack("bbbbbbbbbbb", "Судно", "Молчат Дома"),
+            ytTrack("ccccccccccc", "Знак", "Молчат Дома")
+        )
+
+        val recommendations = engine.getRecommendedTracks(seed, count = 5)
+
+        assertEquals(setOf("yt_aaaaaaaaaaa", "yt_bbbbbbbbbbb", "yt_ccccccccccc"), recommendations.map { it.id }.toSet())
+    }
+
+    @Test
+    fun aDislikedArtistHidesTitlesThatNameThemNotThoseThatContainTheLetters() = runBlocking {
+        fakeClient.radioTracks = listOf(
+            ytTrack("aaaaaaaaaaa", "Animals", "Martin Garrix"),
+            ytTrack("bbbbbbbbbbb", "Superman (feat. Ani)", "Another One")
+        )
+
+        val recommendations = engine.getRecommendedTracks(seedTrack, count = 5, dislikedArtists = setOf("ani"))
+
+        assertEquals(listOf("yt_aaaaaaaaaaa"), recommendations.map { it.id })
+    }
+
+    @Test
     fun testArtistDiversityConstraint() = runBlocking {
         val abba = (1..10).map { i -> ytTrack("abba${i}0000000", "ABBA Song $i", "ABBA", "Album", 200_000L) }
         val others = listOf(

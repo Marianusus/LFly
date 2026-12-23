@@ -67,8 +67,7 @@ internal fun normalizedMatchKey(title: String, artist: String): String {
             .replace(Regex("\\[.*?\\]"), " ")
             .replace(Regex("\\b(feat\\.?|featuring|ft\\.?)"), " ")
             .replace(Regex("\\b(remix|remaster(ed)?|deluxe|version|edit|live)\\b"), " ")
-            .replace(Regex("[^a-z0-9 ]"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
             .trim()
     }
 

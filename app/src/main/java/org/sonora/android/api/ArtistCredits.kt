@@ -291,14 +291,14 @@ object ArtistCredits {
         return out.values.toList().takeIf { it.isNotEmpty() }
     }
 
-    /** Lowercase, accent-free, punctuation-free key used for dedup. */
+    /** Lowercase, accent-free, punctuation-free key used for dedup, in any script. */
     fun normalize(value: String?): String {
         val decomposed = Normalizer.normalize(value.orEmpty().trim(), Normalizer.Form.NFD)
         return decomposed
             .replace(Regex("\\p{Mn}+"), "")
             .lowercase(Locale.ROOT)
             .replace("&", " and ")
-            .replace(Regex("[^a-z0-9]+"), " ")
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
             .trim()
     }
 

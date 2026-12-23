@@ -146,4 +146,14 @@ class ListeningRankingTest {
         assertFalse(shouldRefreshOnRepeat(now - ON_REPEAT_REFRESH_INTERVAL_MS + 1L, now))
         assertTrue(shouldRefreshOnRepeat(now - ON_REPEAT_REFRESH_INTERVAL_MS, now))
     }
+
+    @Test
+    fun `songs of one artist in another script are not one song`() {
+        val first = track("yt_1", "봄날 (Spring Day)", "BTS")
+        val second = track("yt_2", "피 땀 눈물 (Blood Sweat & Tears)", "BTS")
+
+        val ranked = rankTopTracks(listOf(stat(first, plays = 3), stat(second, plays = 2)))
+
+        assertEquals(listOf("yt_1" to 3, "yt_2" to 2), ranked.map { it.track.id to it.playCount })
+    }
 }

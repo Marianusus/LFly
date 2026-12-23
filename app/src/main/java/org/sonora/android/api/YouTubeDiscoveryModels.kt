@@ -39,6 +39,7 @@ internal fun normalizeArtistNameForKey(name: String): String =
     name.lowercase()
         .replace(Regex("[^a-z0-9]+"), "_")
         .trim('_')
+        .ifBlank { ArtistCredits.normalize(name).replace(' ', '_') }
         .ifBlank { "unknown" }
 
 /**

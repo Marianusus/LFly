@@ -7,6 +7,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import org.sonora.android.api.ArtistCredits
 import org.sonora.android.api.DeezerClient
 import org.sonora.android.api.YouTubeMusicClient
 import org.sonora.android.api.StreamResolver
@@ -435,7 +436,8 @@ class RecommendationEngine(
                 continue
             }
 
-            if (dislikedArtistsNorm.any { disliked -> candidate.title.contains(disliked, ignoreCase = true) }) {
+            val titleWords = " ${ArtistCredits.normalize(candidate.title)} "
+            if (dislikedArtistsNorm.any { disliked -> " $disliked " in titleWords }) {
                 continue
             }
 
@@ -647,14 +649,12 @@ class RecommendationEngine(
             .replace(Regex("\\s+[-–]\\s+.*\\b(live|edit|version|remaster(ed)?|mono|stereo)\\b.*$", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\s*\\(deluxe.*?\\)", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\s*\\[deluxe.*?\\]", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("[^a-z0-9]"), "")
-            .trim()
+            .let(ArtistCredits::normalize)
     }
 
     private fun normalizeArtist(artist: String): String {
         return artist.lowercase()
             .split(",", "&", "feat.", "ft.", "featuring")[0]
-            .replace(Regex("[^a-z0-9]"), "")
-            .trim()
+            .let(ArtistCredits::normalize)
     }
 }

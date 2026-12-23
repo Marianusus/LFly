@@ -70,6 +70,7 @@ class FollowedArtistStoreTest {
     @Test
     fun testArtistKeyFallsBackToNormalizedName() {
         assertEquals("yt_name_the_weeknd", youTubeArtistKey(null, null, "The Weeknd"))
+        assertEquals("yt_name_молчат_дома", youTubeArtistKey(null, null, "Молчат Дома"))
     }
 
     // ==========================================

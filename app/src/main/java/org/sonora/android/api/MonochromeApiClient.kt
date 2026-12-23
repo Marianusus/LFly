@@ -384,7 +384,7 @@ open class MonochromeApiClient(
             .lowercase()
             .replace(Regex("\\b(feat|featuring|ft)\\.?\\s+.*", RegexOption.IGNORE_CASE), "")
             .replace(Regex("[\\[\\(].*?[\\]\\)]"), "")
-            .replace(Regex("[^a-z0-9]"), "")
+            .replace(Regex("[^\\p{L}\\p{N}]"), "")
             .trim()
     }
 
@@ -392,7 +392,7 @@ open class MonochromeApiClient(
         return Normalizer.normalize(str, Normalizer.Form.NFD)
             .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
             .lowercase()
-            .replace(Regex("[^a-z0-9]"), "")
+            .replace(Regex("[^\\p{L}\\p{N}]"), "")
             .trim()
     }
 

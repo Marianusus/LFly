@@ -136,7 +136,7 @@ fn clean_artist(artist: &str) -> String {
 
 /// Lowercase letters and digits only, accents dropped.
 fn alnum(text: &str) -> String {
-    text.nfd().filter(|c| !unicode_normalization::char::is_combining_mark(*c)).flat_map(char::to_lowercase).filter(|c| c.is_ascii_alphanumeric()).collect()
+    text.nfd().filter(|c| !unicode_normalization::char::is_combining_mark(*c)).flat_map(char::to_lowercase).filter(|c| c.is_alphanumeric()).collect()
 }
 
 fn has_version(title: &str) -> bool {

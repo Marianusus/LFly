@@ -13,7 +13,7 @@ static DURATION_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,2}:)?
 static STREAM_COUNT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(\d[\d.,]*)\s*([KMB])?\s*(plays|views)").unwrap());
 static TOPIC_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(.+?)\s+-\s+topic$").unwrap());
-static NON_ALNUM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^a-z0-9]+").unwrap());
+static NON_ALNUM_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}]+").unwrap());
 static SPACES_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
 /// Split markers in free-form artist text. A comma never splits ("Tyler, The
@@ -42,7 +42,8 @@ const KIND_WORDS: &[&str] = &[
 ];
 const FEATURE_WORDS: &[&str] = &["feat", "featuring", "ft", "with", "prod", "produced", "producer"];
 
-/// Lowercase, accent-free, punctuation-free key used for de-duplication.
+/// Lowercase, accent-free, punctuation-free key used for de-duplication, in any script: without
+/// their letters all Greek or Japanese names would be the same empty key.
 pub fn normalize(value: &str) -> String {
     let stripped: String = value.trim().nfd().filter(|c| !is_combining_mark(*c)).collect();
     let lowered = stripped.to_lowercase().replace('&', " and ");
@@ -252,5 +253,6 @@ mod tests {
     #[test]
     fn normalizes_accents() {
         assert_eq!(normalize("Beyoncé & JAY-Z"), "beyonce and jay z");
+        assert_eq!(normalize("Молчат Дома!"), "молчат дома");
     }
 }

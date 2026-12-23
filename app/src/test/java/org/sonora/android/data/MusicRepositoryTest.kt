@@ -60,6 +60,19 @@ class MusicRepositoryTest {
     }
 
     @Test
+    fun testASongInAnotherScriptIsNotTakenForAnotherFile() {
+        val files = listOf(
+            track1.copy(id = "local_1", title = "Звезда по имени Солнце", artist = "Кино", streamUrl = "/music/1.mp3"),
+            track1.copy(id = "local_2", title = "Группа крови", artist = "Кино", streamUrl = "/music/2.mp3"),
+            track1.copy(id = "local_3", title = "Don't Stop", artist = "Artist A", streamUrl = "/music/3.mp3")
+        )
+
+        assertEquals("local_2", repository.findLocalTrack("Группа крови", "Кино", files)?.id)
+        assertEquals("local_3", repository.findLocalTrack("Dont Stop", "Artist A", files)?.id)
+        assertNull(repository.findLocalTrack("Последний герой", "Кино", files))
+    }
+
+    @Test
     fun testCoversOfDeletedLocalFilesAreHealed() {
         val online = track1.copy(id = "129632340", title = "Let Me Love You", artist = "DJ Snake")
         val wiped = online.copy(

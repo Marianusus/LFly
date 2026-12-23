@@ -1998,7 +1998,7 @@ open class YouTubeMusicClient(
         fun clean(value: String?): String = value.orEmpty()
             .lowercase()
             .replace(Regex("\\(.*?\\)|\\[.*?]"), " ")
-            .replace(Regex("[^a-z0-9]+"), " ")
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
             .trim()
         val left = clean(a)
         val right = clean(b)
@@ -3169,7 +3169,7 @@ open class YouTubeMusicClient(
     }
 
     private fun normalizedNameKey(value: String): String =
-        value.lowercase().replace(Regex("[^a-z0-9]"), "")
+        value.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
 
     private val KIND_WORDS = setOf(
         "song", "songs", "video", "videos", "album", "albums", "single", "singles",

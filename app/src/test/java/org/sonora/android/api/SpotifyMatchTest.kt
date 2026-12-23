@@ -194,4 +194,19 @@ class SpotifyMatchTest {
         assertTrue(sameSongTitle("Distraction - From the film", "Distraction", listOf("Kehlani")))
         assertFalse(sameSongTitle("Of", "Of ce dor", listOf("Florin Salam")))
     }
+
+    @Test
+    fun songsInAnotherScriptAreMatchedAndToldApart() {
+        fun matches(candidateTitle: String) = youtubeCandidateMatches(
+            wantTitle = "Группа крови",
+            wantArtist = normalizeMatchText("Кино"),
+            wantDurationMs = 285_000L,
+            candidateId = "yt_abcdefghijk",
+            candidateTitle = candidateTitle,
+            candidateArtist = "Кино",
+            candidateDurationMs = 286_000L
+        )
+        assertTrue(matches("Группа крови (Official Audio)"))
+        assertFalse(matches("Звезда по имени Солнце"))
+    }
 }
