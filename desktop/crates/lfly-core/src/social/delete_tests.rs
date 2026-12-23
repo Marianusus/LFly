@@ -207,11 +207,16 @@ impl Cloud {
 fn serve(stream: TcpStream, cloud: &Mutex<Cloud>) -> std::io::Result<()> {
     let mut r = BufReader::new(stream.try_clone()?);
     let mut first = String::new();
-    r.read_line(&mut first)?;
+    // A connection given up before its request (one of several sent together had failed).
+    if r.read_line(&mut first)? == 0 {
+        return Ok(());
+    }
     let mut length = 0;
     loop {
         let mut h = String::new();
-        r.read_line(&mut h)?;
+        if r.read_line(&mut h)? == 0 {
+            return Ok(());
+        }
         if h.trim().is_empty() {
             break;
         }

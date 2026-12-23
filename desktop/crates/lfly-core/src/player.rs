@@ -71,6 +71,11 @@ fn mix_span(duration_ms: i64, position_ms: i64, plan: Option<(i64, i64, bool)>, 
 
 /// How long a resolved stream URL is trusted when YouTube does not say (they last ~6 h).
 const URL_LIFETIME: Duration = Duration::from_secs(4 * 3600);
+/// How many songs in a row it may skip because they cannot play (the phone's rule): with no
+/// network it would run through the whole queue, and a repeated one forever.
+const MAX_SKIPS: u32 = 3;
+/// A song failing again this close to where it was asked again has the same trouble there.
+const SAME_PLACE_MS: i64 = 10_000;
 /// How often a playing host repeats its state to the devices controlling it.
 const STATE_EVERY: Duration = Duration::from_secs(3);
 
@@ -94,10 +99,15 @@ struct Now {
     /// The load whose stream is still being resolved: until it reaches the engine, whatever the
     /// engine reports is about the song before (its end or gapless switch must not move the queue).
     loading: Option<u64>,
+    /// The song ended and what comes next is not known yet (songs like it are being looked up, or
+    /// a Jam's host has not said): a seek or another song calls that off.
+    ended: bool,
     /// The queue index of the preloaded song, to follow a gapless switch.
     preloaded: Option<i32>,
-    /// One retry with a fresh URL before giving up on a song.
-    retried: bool,
+    /// Where the song was last asked again with a fresh URL: failing there once more, it is given up.
+    retried_at: Option<i64>,
+    /// Songs in a row that could not play, until one does.
+    failures: u32,
     /// True when the current stream came from Monochrome (so a stall/error falls back to YouTube).
     current_monochrome: bool,
     /// True when the preloaded next track came from Monochrome.
@@ -119,6 +129,10 @@ struct Now {
 
 impl Now {
     fn position(&mut self, engine: Option<u64>) -> i64 {
+        // The engine is still on the song before.
+        if self.loading.is_some() {
+            return self.position_ms;
+        }
         if let Some((target, since)) = self.seeking {
             let reached = engine.is_some_and(|p| (p as i64 - target).abs() < 1_500);
             if !reached && since.elapsed() < Duration::from_secs(3) {
@@ -147,6 +161,8 @@ pub struct LocalPlayer {
     mix_point: Mutex<Option<MixPoint>>,
     /// The DJ plays: its songs always mix (Automix on whatever the switch says).
     dj_mixing: std::sync::atomic::AtomicBool,
+    /// The guest of a Jam: see [LocalPlayer::set_guest].
+    guest: std::sync::atomic::AtomicBool,
     /// The mixed playlists' pairs, and the playing pair with its transition (None: not mixed).
     mix_index: Mutex<crate::playlist_mix::Index>,
     pair: Mutex<Option<PlayingPair>>,
@@ -191,6 +207,7 @@ impl LocalPlayer {
             automix: Arc::default(),
             mix_point: Mutex::default(),
             dj_mixing: Default::default(),
+            guest: Default::default(),
             mix_index: Mutex::new(crate::playlist_mix::Index::new(None)),
             pair: Mutex::default(),
             host: OnceLock::new(),
@@ -513,6 +530,33 @@ impl LocalPlayer {
         self.now.lock().unwrap().wants_play
     }
 
+    /// The guest of a Jam plays what the host plays: it does not go on to the next song by itself
+    /// (it would run ahead of the host and be brought back), nor starts others when the queue ends.
+    pub fn set_guest(&self, on: bool) {
+        if self.guest.swap(on, std::sync::atomic::Ordering::Relaxed) == on {
+            return;
+        }
+        // Out of the Jam with its song just ended: on from here as usual.
+        if !on && std::mem::take(&mut self.now.lock().unwrap().ended) {
+            self.on_event(PlayerEvent::Ended);
+        } else {
+            self.preload_next();
+        }
+    }
+
+    fn is_guest(&self) -> bool {
+        self.guest.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The song or the place asked for is not heard yet: its stream is being looked up, opened or
+    /// sought. Asked again now it would only start over, on a slow line forever.
+    pub fn settling(&self) -> bool {
+        let engine = self.audio.position_ms();
+        let mut now = self.now.lock().unwrap();
+        let _ = now.position(engine);
+        now.loading.is_some() || now.seeking.is_some() || (engine.is_none() && now.wants_play && now.queue.current().is_some())
+    }
+
     /// The song asked for waits for an output device: it starts by itself once there is one.
     pub fn waiting_for_output(&self) -> bool {
         let wanted = {
@@ -531,12 +575,17 @@ impl LocalPlayer {
 
     fn play(&self) {
         let loaded = self.audio.position_ms().is_some();
-        let has = self.now.lock().unwrap().queue.index >= 0;
-        if !has {
-            return;
-        }
-        self.now.lock().unwrap().wants_play = true;
-        if loaded {
+        let loading = {
+            let mut now = self.now.lock().unwrap();
+            if now.queue.index < 0 {
+                return;
+            }
+            now.wants_play = true;
+            now.loading.is_some() || now.ended
+        };
+        if loading {
+            // It starts once it is known; what the engine has now is the song before.
+        } else if loaded {
             self.audio.play();
             if self.audio.no_output() {
                 self.say_no_output();
@@ -556,14 +605,24 @@ impl LocalPlayer {
 
     fn seek(&self, ms: i64) {
         let ms = ms.max(0);
-        {
+        let (loading, again) = {
             let mut now = self.now.lock().unwrap();
             now.position_ms = ms;
-            now.seeking = Some((ms, Instant::now()));
+            let again = std::mem::take(&mut now.ended).then_some(now.wants_play);
+            let loading = now.loading.is_some();
+            now.seeking = (!loading).then(|| (ms, Instant::now()));
+            (loading, again)
+        };
+        // It had ended, and the engine stopped there: again from this place.
+        if let Some(play) = again {
+            return self.load_current(ms, play);
         }
-        self.audio.seek(ms as u64);
-        // The engine dropped its plan: planned again from where the song is now.
-        self.automix.lock().unwrap().sent = None;
+        // One still loading starts from there: what the engine has now is the song before.
+        if !loading {
+            self.audio.seek(ms as u64);
+            // The engine dropped its plan: planned again from where the song is now.
+            self.automix.lock().unwrap().sent = None;
+        }
         self.changed(true);
     }
 
@@ -587,6 +646,10 @@ impl LocalPlayer {
         let (track, seq) = {
             let mut now = self.now.lock().unwrap();
             let Some(track) = now.queue.current().cloned() else {
+                // One removed while it was loading must not arrive after all.
+                now.load_seq += 1;
+                now.loading = None;
+                now.ended = false;
                 now.wants_play = false;
                 drop(now);
                 self.audio.stop();
@@ -595,22 +658,29 @@ impl LocalPlayer {
             };
             now.load_seq += 1;
             now.loading = Some(now.load_seq);
+            now.ended = false;
             now.position_ms = position_ms;
             now.seeking = None;
             now.duration_ms = track.duration_ms;
             now.wants_play = autoplay;
             now.preloaded = None;
-            now.retried = false;
+            now.retried_at = None;
             now.current_monochrome = false;
             now.next_monochrome = false;
             (track, now.load_seq)
         };
         self.changed(true);
+        self.resolve(track, seq, false, false);
+    }
+
+    /// Looks up [track]'s stream for load [seq] (see [LocalPlayer::source_for]) and gives it to
+    /// the engine, from where the song is by then.
+    fn resolve(&self, track: TrackRef, seq: u64, fresh: bool, force_youtube: bool) {
         let Some(me) = self.me.upgrade() else { return };
         self.rt.spawn(async move {
-            match me.source_for(&track, false, false).await {
+            match me.source_for(&track, fresh, force_youtube).await {
                 Ok((source, is_mono)) => {
-                    let play = {
+                    let (play, start) = {
                         let mut now = me.now.lock().unwrap();
                         if now.load_seq != seq {
                             return;
@@ -618,14 +688,18 @@ impl LocalPlayer {
                         now.loading = None;
                         now.current_source = Some(source.clone());
                         now.current_monochrome = is_mono;
-                        now.wants_play
+                        // Where it was asked to start, or a seek made meanwhile; shown until the
+                        // engine is there.
+                        let start = now.position_ms;
+                        now.seeking = Some((start, Instant::now()));
+                        (now.wants_play, start)
                     };
                     {
                         let mut a = me.automix.lock().unwrap();
                         a.cancel();
                         a.sent = None;
                     }
-                    me.audio.load(source, position_ms.max(0) as u64, play);
+                    me.audio.load(source, start.max(0) as u64, play);
                     me.preload_next();
                 }
                 Err(e) => {
@@ -643,10 +717,19 @@ impl LocalPlayer {
         });
     }
 
-    /// The next song after one that could not play; stops at the end of the queue, and stays on
-    /// the song when the listener paused meanwhile.
+    /// The next song after one that could not play; stops at the end of the queue or after
+    /// [MAX_SKIPS], and stays on the song when the listener paused meanwhile, or when a Jam's host
+    /// has the next one.
     fn skip_failed(&self, title: &str) {
-        if !self.now.lock().unwrap().wants_play {
+        let stay = {
+            let mut now = self.now.lock().unwrap();
+            now.failures += 1;
+            if now.failures > MAX_SKIPS && !self.is_guest() {
+                now.wants_play = false;
+            }
+            self.is_guest() || !now.wants_play
+        };
+        if stay {
             self.say(&crate::lang::pick("Impossibile riprodurre “{}”", "Can't play “{}”", "Nu pot reda „{}”").replacen("{}", title, 1));
             self.changed(true);
             return;
@@ -726,13 +809,20 @@ impl LocalPlayer {
             (next.and_then(|i| now.queue.tracks.get(i as usize).cloned().map(|t| (i, t))), now.load_seq)
         };
         self.audio.cancel_preload();
-        self.now.lock().unwrap().preloaded = None;
+        {
+            let mut now = self.now.lock().unwrap();
+            now.preloaded = None;
+            if self.is_guest() {
+                now.next_source = None;
+            }
+        }
         let Some((index, track)) = next else { return };
         let Some(me) = self.me.upgrade() else { return };
         self.rt.spawn(async move {
+            // A Jam's guest only has its address ready: with the song itself the engine would go on.
             if let Ok((source, is_mono)) = me.source_for(&track, false, false).await {
                 let mut now = me.now.lock().unwrap();
-                if now.load_seq != seq || now.queue.tracks.get(index as usize).map(|t| &t.id) != Some(&track.id) {
+                if me.is_guest() || now.load_seq != seq || now.queue.tracks.get(index as usize).map(|t| &t.id) != Some(&track.id) {
                     return;
                 }
                 now.preloaded = Some(index);
@@ -747,6 +837,7 @@ impl LocalPlayer {
     fn stop_at_end(&self) {
         {
             let mut now = self.now.lock().unwrap();
+            now.ended = false;
             now.wants_play = false;
             now.playing = false;
             now.position_ms = 0;
@@ -757,32 +848,44 @@ impl LocalPlayer {
     /// The queue ended: on with songs like the last one (YouTube Music's radio), as the phone does.
     fn play_on_with_similar(&self) {
         let Some(me) = self.me.upgrade() else { return };
-        let last = self.now.lock().unwrap().queue.current().cloned();
+        let (last, seq) = {
+            let mut now = self.now.lock().unwrap();
+            now.ended = true;
+            (now.queue.current().cloned(), now.load_seq)
+        };
         let Some(last) = last else { return self.stop_at_end() };
         self.rt.spawn(async move {
             let found = me.yt.up_next(&last.id).await.unwrap_or_default();
-            let tracks: Vec<TrackRef> = {
-                let now = me.now.lock().unwrap();
-                found
-                    .into_iter()
-                    .filter_map(|t| serde_json::to_value(&t).ok().and_then(|v| serde_json::from_value::<TrackRef>(v).ok()))
-                    .filter(|t| !now.queue.tracks.iter().any(|q| q.id == t.id))
-                    .take(25)
-                    .collect()
-            };
-            if tracks.is_empty() {
-                return me.stop_at_end();
-            }
-            let next = {
-                let mut now = me.now.lock().unwrap();
-                let next = now.queue.tracks.len() as i32;
-                now.queue.add(tracks);
-                now.queue.index = next;
-                next
-            };
-            log::info!("Queue ended: on with similar songs from #{next}");
-            me.load_current(0, true);
+            let found = found.into_iter().filter_map(|t| serde_json::to_value(&t).ok().and_then(|v| serde_json::from_value::<TrackRef>(v).ok()));
+            me.go_on_with(found, seq);
         });
+    }
+
+    /// The queue ended at load [seq] and [found] are songs like its last one. The search took a
+    /// moment: a song picked (or played again) meanwhile plays on, one added to the queue comes
+    /// first, and a pause stays one.
+    fn go_on_with(&self, found: impl Iterator<Item = TrackRef>, seq: u64) {
+        let play = {
+            let mut now = self.now.lock().unwrap();
+            if now.load_seq != seq || !now.ended {
+                return;
+            }
+            let next = now.queue.after_end().or_else(|| {
+                let next = now.queue.tracks.len() as i32;
+                let more: Vec<TrackRef> = found.filter(|t| !now.queue.tracks.iter().any(|q| q.id == t.id)).take(25).collect();
+                now.queue.add(more);
+                (now.queue.tracks.len() as i32 > next).then_some(next)
+            });
+            next.map(|i| {
+                log::info!("Queue ended: on with #{i}");
+                now.queue.index = i;
+                now.wants_play
+            })
+        };
+        match play {
+            Some(play) => self.load_current(0, play),
+            None => self.stop_at_end(),
+        }
     }
 
     fn on_event(&self, event: PlayerEvent) {
@@ -830,7 +933,7 @@ impl LocalPlayer {
                     let mut now = self.now.lock().unwrap();
                     now.playing = true;
                     now.wants_play = true;
-                    now.retried = false;
+                    now.failures = 0;
                 }
                 self.changed(true);
             }
@@ -879,6 +982,11 @@ impl LocalPlayer {
             PlayerEvent::Ended => {
                 let next = self.now.lock().unwrap().queue.after_end();
                 match next {
+                    // The host's next song is about to come.
+                    _ if self.is_guest() => {
+                        self.now.lock().unwrap().ended = true;
+                        self.changed(true);
+                    }
                     Some(i) => {
                         self.now.lock().unwrap().queue.index = i;
                         self.load_current(0, true);
@@ -888,9 +996,15 @@ impl LocalPlayer {
                 }
             }
             PlayerEvent::Error { message } => {
-                let (track, retried, was_mono, position) = {
-                    let now = self.now.lock().unwrap();
-                    (now.queue.current().cloned(), now.retried, now.current_monochrome, now.position_ms)
+                let (track, position, retried, was_mono) = {
+                    let mut now = self.now.lock().unwrap();
+                    // A seek the song failed on counts as its place.
+                    if let Some((target, _)) = now.seeking.take() {
+                        now.position_ms = target;
+                    }
+                    let at = now.position_ms.max(0);
+                    let retried = now.retried_at.is_some_and(|r| (at - r).abs() < SAME_PLACE_MS);
+                    (now.queue.current().cloned(), at, retried, now.current_monochrome)
                 };
                 let Some(track) = track else { return };
                 log::warn!("Playback of '{}' failed (monochrome={was_mono}): {message}", track.title);
@@ -904,34 +1018,17 @@ impl LocalPlayer {
                     let mut now = self.now.lock().unwrap();
                     now.current_monochrome = false;
                     if !was_mono {
-                        now.retried = true;
+                        now.retried_at = Some(position);
                     }
                     now.load_seq += 1;
+                    now.loading = Some(now.load_seq);
                     now.load_seq
                 };
                 self.urls.lock().unwrap().remove(&track.id);
-                let Some(me) = self.me.upgrade() else { return };
-                self.rt.spawn(async move {
-                    if was_mono {
-                        log::info!("Monochrome failed for '{}': falling back to YouTube Music at {} ms", track.title, position.max(0));
-                    }
-                    match me.source_for(&track, true, was_mono).await {
-                        Ok((source, is_mono)) if me.now.lock().unwrap().load_seq == seq => {
-                            {
-                                let mut now = me.now.lock().unwrap();
-                                now.current_source = Some(source.clone());
-                                now.current_monochrome = is_mono;
-                            }
-                            let play = me.now.lock().unwrap().wants_play;
-                            me.audio.load(source, position.max(0) as u64, play);
-                            me.preload_next();
-                        }
-                        Ok(_) => {}
-                        Err(_) if me.now.lock().unwrap().load_seq == seq => me.skip_failed(&track.title),
-                        // Another song was asked for meanwhile.
-                        Err(_) => {}
-                    }
-                });
+                if was_mono {
+                    log::info!("Monochrome failed for '{}': falling back to YouTube Music at {position} ms", track.title);
+                }
+                self.resolve(track, seq, true, was_mono);
             }
             PlayerEvent::Buffering(_) | PlayerEvent::Loading | PlayerEvent::NoOutput { .. } | PlayerEvent::DeviceChanged { .. } => {}
         }
@@ -1141,7 +1238,197 @@ fn now_secs() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::mix_span;
+    use super::*;
+
+    /// A window that notes the messages; no song is downloaded.
+    #[derive(Default)]
+    struct Quiet(Mutex<Vec<String>>);
+
+    impl PlayerHost for Quiet {
+        fn state(&self, _state: &State, _received_at: i64) {}
+        fn position(&self, _position_ms: i64, _received_at: i64) {}
+        fn notice(&self, text: &str) {
+            self.0.lock().unwrap().push(text.to_string());
+        }
+    }
+
+    /// A player whose runtime never runs: every song asked for stays "loading" and nothing is
+    /// fetched or heard, so what it decides can be looked at one step at a time.
+    fn still(name: &str) -> (Arc<LocalPlayer>, Arc<Quiet>, tokio::runtime::Runtime) {
+        let dir = std::env::temp_dir().join(format!("lfly-core-test-player-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let window = Arc::new(Quiet::default());
+        let player = LocalPlayer::new(window.clone(), rt.handle().clone(), YtMusic::new().unwrap(), "me".into(), dir).unwrap();
+        (player, window, rt)
+    }
+
+    fn songs(ids: &[&str]) -> Vec<TrackRef> {
+        ids.iter().map(|id| serde_json::from_value(serde_json::json!({ "id": id, "title": id, "durationMs": 200_000 })).unwrap()).collect()
+    }
+
+    fn queue(p: &LocalPlayer) -> (Vec<String>, i32) {
+        let now = p.now.lock().unwrap();
+        (now.queue.tracks.iter().map(|t| t.id.clone()).collect(), now.queue.index)
+    }
+
+    /// The engine has the current song, playing or paused as asked.
+    fn arrived(p: &LocalPlayer) {
+        let playing = {
+            let mut now = p.now.lock().unwrap();
+            now.loading = None;
+            now.wants_play
+        };
+        p.on_event(if playing { PlayerEvent::Playing } else { PlayerEvent::Paused });
+    }
+
+    #[test]
+    fn similar_songs_wait_for_what_the_listener_did_meanwhile() {
+        let (p, _, _rt) = still("similar");
+        let ended = |p: &LocalPlayer| {
+            p.play_queue(songs(&["a", "b"]), 1, 0, true);
+            arrived(p);
+            p.on_event(PlayerEvent::Ended);
+            p.now.lock().unwrap().load_seq
+        };
+        let found = || songs(&["b", "x", "y"]).into_iter();
+
+        // Nothing done: on with them, without the ones already in the queue.
+        let seq = ended(&p);
+        p.go_on_with(found(), seq);
+        assert_eq!(queue(&p), (vec!["a".into(), "b".into(), "x".into(), "y".into()], 2));
+        assert!(p.is_playing());
+
+        // Another song was picked: it stays.
+        let seq = ended(&p);
+        p.play_queue(songs(&["c"]), 0, 0, true);
+        p.go_on_with(found(), seq);
+        assert_eq!(queue(&p), (vec!["c".into()], 0));
+        assert!(p.is_playing());
+
+        // The same one was sent back: it plays from there.
+        let seq = ended(&p);
+        p.run(protocol::CMD_SEEK, 30_000);
+        p.go_on_with(found(), seq);
+        assert_eq!(queue(&p), (vec!["a".into(), "b".into()], 1));
+        assert!(p.is_playing() && p.state().position_ms == 30_000);
+
+        // One was added to the queue: it comes first.
+        let seq = ended(&p);
+        p.edit_queue(protocol::EDIT_ADD, songs(&["d"]), -1, -1);
+        p.go_on_with(found(), seq);
+        assert_eq!(queue(&p), (vec!["a".into(), "b".into(), "d".into()], 2));
+
+        // Paused: ready on the next one, silent.
+        let seq = ended(&p);
+        p.run(protocol::CMD_PAUSE, 0);
+        p.go_on_with(found(), seq);
+        assert_eq!(queue(&p).1, 2);
+        assert!(!p.is_playing());
+
+        // None found: it stops there.
+        let seq = ended(&p);
+        p.go_on_with(songs(&["a"]).into_iter(), seq);
+        assert_eq!(queue(&p), (vec!["a".into(), "b".into()], 1));
+        assert!(!p.is_playing());
+    }
+
+    #[test]
+    fn songs_that_cannot_play_do_not_use_up_the_queue() {
+        let (p, window, _rt) = still("skips");
+        let ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        p.play_queue(songs(&ids), 0, 0, true);
+        p.run(protocol::CMD_REPEAT, protocol::REPEAT_ALL);
+        for _ in 0..20 {
+            if !p.is_playing() {
+                break;
+            }
+            p.skip_failed("a song");
+        }
+        assert_eq!(queue(&p).1, MAX_SKIPS as i32);
+        assert!(!p.is_playing());
+        assert_eq!(window.0.lock().unwrap().len(), MAX_SKIPS as usize + 1);
+
+        // Asked again it tries that song, and goes no further while nothing plays.
+        p.run(protocol::CMD_PLAY, 0);
+        p.skip_failed("a song");
+        assert_eq!(queue(&p).1, MAX_SKIPS as i32);
+
+        // One that plays starts the count over.
+        p.run(protocol::CMD_PLAY, 0);
+        arrived(&p);
+        p.skip_failed("a song");
+        assert_eq!(queue(&p).1, MAX_SKIPS as i32 + 1);
+        assert!(p.is_playing());
+    }
+
+    #[test]
+    fn a_song_is_asked_again_once_per_place() {
+        let (p, _, _rt) = still("retry");
+        let broken = || PlayerEvent::Error { message: "cut".into() };
+        p.play_queue(songs(&["a", "b"]), 0, 0, true);
+        arrived(&p);
+        p.on_event(PlayerEvent::Position { ms: 60_000 });
+        p.now.lock().unwrap().seeking = None;
+        p.on_event(broken());
+        // Asked again, from there; it starts, and breaks at the same place: given up.
+        assert_eq!((queue(&p).1, p.state().position_ms), (0, 60_000));
+        assert!(p.now.lock().unwrap().loading.is_some());
+        arrived(&p);
+        p.now.lock().unwrap().position_ms = 61_000;
+        p.on_event(broken());
+        assert_eq!(queue(&p).1, 1);
+
+        // Further on (a link that expired hours later) it is asked again.
+        p.play_queue(songs(&["a", "b"]), 0, 0, true);
+        for at in [20_000, 90_000, 150_000] {
+            arrived(&p);
+            p.now.lock().unwrap().position_ms = at;
+            p.on_event(broken());
+            assert_eq!((queue(&p).1, p.state().position_ms), (0, at));
+        }
+    }
+
+    #[test]
+    fn a_jam_guest_waits_for_its_host() {
+        let (p, _, _rt) = still("guest");
+        p.set_guest(true);
+        p.play_queue(songs(&["a", "b"]), 0, 0, true);
+        assert!(p.settling());
+        arrived(&p);
+        p.on_event(PlayerEvent::Ended);
+        assert_eq!(queue(&p).1, 0, "went on by itself");
+        p.skip_failed("a");
+        assert_eq!(queue(&p).1, 0, "skipped by itself");
+        // The host is still in this song: back into it.
+        p.run(protocol::CMD_SEEK, 199_000);
+        assert_eq!((queue(&p).1, p.state().position_ms, p.is_playing()), (0, 199_000, true));
+        // Out of the Jam with the song ended: the next one, as usual.
+        arrived(&p);
+        p.on_event(PlayerEvent::Ended);
+        p.set_guest(false);
+        assert_eq!(queue(&p).1, 1);
+        assert!(p.is_playing());
+    }
+
+    #[test]
+    fn a_song_still_loading_takes_the_commands() {
+        let (p, _, _rt) = still("loading");
+        p.play_queue(songs(&["a", "b"]), 0, 5_000, true);
+        assert_eq!(p.state().position_ms, 5_000);
+        p.run(protocol::CMD_SEEK, 70_000);
+        p.run(protocol::CMD_PAUSE, 0);
+        assert_eq!((p.state().position_ms, p.is_playing()), (70_000, false));
+        p.run(protocol::CMD_PLAY, 0);
+        assert_eq!((p.state().position_ms, p.is_playing(), queue(&p).1), (70_000, true, 0));
+        // Removed with nothing after it: it must not arrive any more.
+        let seq = p.now.lock().unwrap().load_seq;
+        p.edit_queue(protocol::EDIT_REMOVE, Vec::new(), 1, -1);
+        p.edit_queue(protocol::EDIT_REMOVE, Vec::new(), 0, -1);
+        let now = p.now.lock().unwrap();
+        assert!(now.load_seq != seq && now.loading.is_none() && !now.wants_play);
+    }
 
     #[test]
     fn mix_span_is_the_plan_then_the_engine_fade() {
