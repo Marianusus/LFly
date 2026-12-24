@@ -23,18 +23,8 @@ pub fn load() -> Saved {
 
 pub fn save(saved: &Saved) -> Result<(), String> {
     let path = path().ok_or("Nessuna cartella di configurazione")?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let bytes = serde_json::to_vec_pretty(saved).map_err(|e| e.to_string())?;
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-    // The cookies are a login: only this user may read them.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    // The cookies are a login: only this user may read them, from the first moment.
+    crate::social::secret_store::write_private(&path, &serde_json::to_string_pretty(saved).map_err(|e| e.to_string())?)
 }
 
 /// Forgets the account.

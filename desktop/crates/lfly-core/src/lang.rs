@@ -34,3 +34,15 @@ pub fn pick(it: &'static str, en: &'static str, ro: &'static str) -> &'static st
         _ => it,
     }
 }
+
+/// What to tell a person when a server did not do what was asked. What went wrong (addresses,
+/// codes) goes to the log.
+pub fn no_answer(error: impl std::fmt::Display) -> String {
+    log::warn!("{error}");
+    pick(
+        "Non riuscito. Controlla la connessione e riprova.",
+        "It didn't work. Check your connection and try again.",
+        "Nu a reușit. Verifică conexiunea și încearcă din nou.",
+    )
+    .into()
+}

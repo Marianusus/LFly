@@ -162,8 +162,21 @@ fn item(m: &MediaItem) -> Option<Item> {
     }
 }
 
+/// What to tell a person about a page that did not come.
 fn err(e: lfly_yt::Error) -> String {
-    e.to_string()
+    use lfly_yt::Error;
+    match e {
+        Error::Http(_) | Error::Timeout(_) => crate::lang::no_answer(e),
+        _ => {
+            log::warn!("YouTube Music: {e}");
+            crate::lang::pick(
+                "YouTube Music non ha risposto come doveva. Riprova tra poco.",
+                "YouTube Music did not answer as it should. Try again in a moment.",
+                "YouTube Music nu a răspuns cum trebuie. Încearcă din nou peste puțin timp.",
+            )
+            .into()
+        }
+    }
 }
 
 pub async fn home(yt: &YtMusic) -> Result<Vec<Shelf>, String> {

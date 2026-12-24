@@ -123,6 +123,9 @@ struct Draft {
 
 /// The page's margins, and the space between its columns.
 const PAGE_PAD: f32 = 20.;
+/// Over the page: the search and the window's buttons, and the player bar.
+pub(crate) const TOP_ROOM: f32 = 64.;
+pub(crate) const BAR_ROOM: f32 = 114.;
 const COLUMN_GAP: f32 = 14.;
 /// The friends' list: as wide as it likes to be, and as narrow as it can get.
 const LIST_W: f32 = 326.;
@@ -203,9 +206,15 @@ pub struct ChatPage {
     pub(crate) expanded_time_id: Option<String>,
     pub(crate) drawer: Option<Drawer>,
     pub(crate) modal: Option<Modal>,
+    /// The note being written, while its song is being chosen: its song and who is tagged.
+    pub(crate) note_draft: (Option<TrackRef>, Vec<NoteTag>),
+    /// A friend's code was sent and its answer is awaited.
+    adding: bool,
     pub(crate) editing_nick: bool,
     pub(crate) song_results: Vec<TrackRef>,
     pub(crate) song_searching: bool,
+    /// What there is to say about a search that found no songs.
+    pub(crate) song_none: Option<String>,
     pub(crate) song_search_seq: u64,
     /// The messages of the open chat and when each arrived while it was open (None: there when
     /// it opened), so only new ones come in.
@@ -246,6 +255,7 @@ impl ChatPage {
             cx.observe(&library, |_, _, cx| cx.notify()),
             cx.observe_in(&SocialModel::entity(cx), window, |this: &mut Self, _, window, cx| {
                 this.follow_chat(window, cx);
+                this.friend_added(window, cx);
                 cx.notify();
             }),
             cx.observe(&msg_input, |_, _, cx| cx.notify()),
@@ -269,14 +279,14 @@ impl ChatPage {
                 _ => {}
             }
         }));
-        subs.push(cx.subscribe_in(&code_input, window, |this, _, ev: &InputEvent, window, cx| {
+        subs.push(cx.subscribe_in(&code_input, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.submit_add_friend(window, cx);
+                this.submit_add_friend(cx);
             }
         }));
-        subs.push(cx.subscribe_in(&nick_input, window, |this, _, ev: &InputEvent, window, cx| {
+        subs.push(cx.subscribe_in(&nick_input, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.submit_add_friend(window, cx);
+                this.submit_add_friend(cx);
             }
         }));
         subs.push(cx.subscribe_in(&song_search_input, window, |this, state, ev: &InputEvent, _, cx| {
@@ -331,9 +341,12 @@ impl ChatPage {
             expanded_time_id: None,
             drawer: None,
             modal: None,
+            note_draft: Default::default(),
+            adding: false,
             editing_nick: false,
             song_results: Vec::new(),
             song_searching: false,
+            song_none: None,
             song_search_seq: 0,
             msg_seen: Default::default(),
             msg_seen_chat: None,
@@ -346,13 +359,15 @@ impl ChatPage {
     fn follow_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let social = SocialModel::entity(cx);
         let open = social.read(cx).active_chat_id.clone();
-        if open == self.draft_of {
-            return;
-        }
         // Signed out: nothing of that account stays.
         if social.read(cx).user.is_none() {
             self.drafts.clear();
             self.draft_of = None;
+            self.drawer = None;
+            self.modal = None;
+        }
+        if open == self.draft_of {
+            return;
         }
         let draft = Draft {
             text: self.msg_input.read(cx).value(),
@@ -371,6 +386,57 @@ impl ChatPage {
         self.draft_of = open;
         (self.reply_to, self.attach_track, self.attach_playlist, self.attach_image) = (next.reply_to, next.track, next.playlist, next.image);
         self.msg_input.update(cx, |i, cx| i.set_value(next.text, window, cx));
+        // The details shown are those of the conversation beside them.
+        if matches!(self.drawer, Some(Drawer::ChatInfo { .. })) {
+            let friend = social.read(cx).threads.iter().find(|t| self.draft_of.as_ref() == Some(&t.friend.chat_id)).map(|t| (t.friend.chat_id.clone(), t.friend.uid.clone()));
+            match friend {
+                Some((chat, uid)) => self.open_chat_info(chat, uid, cx),
+                None => self.drawer = None,
+            }
+        }
+    }
+
+    /// Closes the dialog; the one for a note's song goes back to its note.
+    pub(crate) fn close_modal(&mut self, cx: &mut Context<Self>) {
+        self.modal = match self.modal.take() {
+            Some(Modal::SongPicker { target: SongPickTarget::NoteTrack }) => {
+                let (track, tags) = std::mem::take(&mut self.note_draft);
+                Some(Modal::MyNote { track, tags })
+            }
+            _ => None,
+        };
+        cx.notify();
+    }
+
+    /// Esc: the dialog, or the panel, or the answer being written. Whether there was any.
+    pub(crate) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.modal.is_some() {
+            self.close_modal(cx);
+            return true;
+        }
+        let any = self.drawer.take().is_some() || self.reply_to.take().is_some();
+        if any {
+            cx.notify();
+        }
+        any
+    }
+
+    /// The friend's code was accepted: its form is done with. Refused (a wrong letter, no
+    /// connection), what was typed stays there to be corrected.
+    fn friend_added(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (busy, refused) = {
+            let s = SocialModel::entity(cx).read(cx);
+            (s.busy_add, s.error.is_some())
+        };
+        if !self.adding || busy {
+            return;
+        }
+        self.adding = false;
+        if !refused {
+            self.code_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+            self.nick_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+            self.add_open = false;
+        }
     }
 
     pub(crate) fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -397,16 +463,14 @@ impl ChatPage {
         cx.notify();
     }
 
-    pub(crate) fn submit_add_friend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn submit_add_friend(&mut self, cx: &mut Context<Self>) {
         let code = self.code_input.read(cx).value().trim().to_string();
         let nick = self.nick_input.read(cx).value().trim().to_string();
         if code.is_empty() {
             return;
         }
+        self.adding = true;
         SocialModel::entity(cx).update(cx, |s, cx| s.add_friend(nick, code, cx));
-        self.code_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
-        self.nick_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
-        self.add_open = false;
         cx.notify();
     }
 
@@ -471,6 +535,8 @@ impl ChatPage {
         self.song_search_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.song_results.clear();
         self.song_searching = false;
+        self.song_none = None;
+        self.song_search_seq += 1;
         self.modal = Some(Modal::SongPicker { target });
         cx.notify();
     }
@@ -479,24 +545,23 @@ impl ChatPage {
         self.song_search_seq += 1;
         let mine = self.song_search_seq;
         self.song_searching = true;
+        self.song_none = None;
         cx.notify();
         let core = self.core.clone();
         cx.spawn(async move |this, cx| {
+            let asked = query.clone();
             let res = runtime()
-                .spawn(async move { lfly_core::pages::search(&core.yt, query).await })
-                .await;
-            let tracks: Vec<TrackRef> = match res {
-                Ok(Ok(page)) => page
-                    .songs
-                    .iter()
-                    .filter_map(crate::core::track_ref)
-                    .take(16)
-                    .collect(),
-                _ => Vec::new(),
+                .spawn(async move { lfly_core::pages::search(&core.yt, asked).await })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let (tracks, failed): (Vec<TrackRef>, _) = match res {
+                Ok(page) => (page.songs.iter().filter_map(crate::core::track_ref).take(16).collect(), None),
+                Err(e) => (Vec::new(), Some(e)),
             };
             let _ = this.update(cx, |this, cx| {
                 if this.song_search_seq == mine {
                     this.song_searching = false;
+                    this.song_none = tracks.is_empty().then(|| failed.unwrap_or_else(|| trf("Nessun risultato per “{0}”", &[&query])));
                     this.song_results = tracks;
                     cx.notify();
                 }
@@ -713,9 +778,9 @@ pub(crate) fn fmt_ago(ms: i64, now: i64) -> String {
     } else if d < 86_400_000 {
         format!("{} h", d / 3_600_000)
     } else if d < 7 * 86_400_000 {
-        format!("{} g", d / 86_400_000)
+        trf("{0} g", &[&(d / 86_400_000)])
     } else {
-        format!("{} sett", d / (7 * 86_400_000))
+        trf("{0} sett", &[&(d / (7 * 86_400_000))])
     }
 }
 
@@ -941,8 +1006,8 @@ impl Render for ChatPage {
             .child(
                 div()
                     .size_full()
-                    .pt(px(64.))
-                    .pb(px(114.))
+                    .pt(px(TOP_ROOM))
+                    .pb(px(BAR_ROOM))
                     .px(px(PAGE_PAD))
                     .flex()
                     .gap(px(COLUMN_GAP))
@@ -976,8 +1041,8 @@ impl ChatPage {
 
         div()
             .size_full()
-            .pt(px(64.))
-            .pb(px(114.))
+            .pt(px(TOP_ROOM))
+            .pb(px(BAR_ROOM))
             .px(px(24.))
             .flex()
             .items_center()
@@ -1239,7 +1304,7 @@ impl ChatPage {
             } else if let Some(ref nl) = t.listening.as_ref().filter(|n| n.is_live(now)) {
                 format!("♪ {} · {}", nl.track.title, nl.track.artist)
             } else if let Some(ref last) = t.last_message {
-                let prefix = if last.from_me { "Tu: " } else { "" };
+                let prefix = if last.from_me { format!("{}: ", tr("Tu")) } else { String::new() };
                 if !last.text.is_empty() {
                     format!("{prefix}{}", last.text)
                 } else if let Some(ref trk) = last.track {
@@ -1482,9 +1547,12 @@ impl ChatPage {
                                             .justify_center()
                                             .cursor_pointer()
                                             .hover(|s| s.opacity(0.88))
-                                            .on_click(move |_, _, cx| {
+                                            .on_click(move |_, window, cx| {
                                                 let _ = me_ent.update(cx, |this, cx| {
                                                     this.add_open = !this.add_open;
+                                                    if this.add_open {
+                                                        this.code_input.update(cx, |i, cx| i.focus(window, cx));
+                                                    }
                                                     cx.notify();
                                                 });
                                             })
@@ -1551,10 +1619,8 @@ impl ChatPage {
                                                 .when(!busy_add, |d| {
                                                     d.cursor_pointer()
                                                         .hover(|s| s.opacity(0.9))
-                                                        .on_click(move |_, window, cx| {
-                                                            let _ = me_ent_add.update(cx, |this, cx| {
-                                                                this.submit_add_friend(window, cx);
-                                                            });
+                                                        .on_click(move |_, _, cx| {
+                                                            let _ = me_ent_add.update(cx, |this, cx| this.submit_add_friend(cx));
                                                         })
                                                 })
                                                 .child(tr("Aggiungi amico")),
@@ -2637,6 +2703,7 @@ impl ChatPage {
                         .relative()
                         .w_full()
                         .h(px(200.))
+                        .rounded_t(px(19.))
                         .bg(black().opacity(0.25))
                         .when_some(art, |d, a| d.child(img(a).size_full().object_fit(ObjectFit::Cover).rounded_t(px(20.))))
                         .child(

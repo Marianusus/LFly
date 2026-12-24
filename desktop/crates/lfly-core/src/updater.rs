@@ -15,6 +15,8 @@ use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::lang::{no_answer, pick};
+
 const RELEASES_URL: &str = "https://api.github.com/repos/Marianusus/LFly/releases?per_page=30";
 const STORE_LAST_CHECK: &str = "updater-last-check";
 pub const CHECK_EVERY_SECS: u64 = 5 * 60;
@@ -233,8 +235,8 @@ async fn fetch(client: &reqwest::Client, update: &AppUpdate, dest: &Path, pause:
 }
 
 async fn fetch_rest(client: &reqwest::Client, update: &AppUpdate, part: &Path, on_progress: &(impl Fn(f32) + Send + Sync)) -> Result<(), Failed> {
-    let dropped = |e: reqwest::Error| Failed::ForNow(e.to_string());
-    let disk = |e: std::io::Error| Failed::ForGood(e.to_string());
+    let dropped = |e: reqwest::Error| Failed::ForNow(no_answer(e));
+    let disk = |e: std::io::Error| Failed::ForGood(format!("{}: {e}", pick("Non riesco a scrivere il file", "Can't write the file", "Nu pot scrie fișierul")));
     let have = size_of(part);
     let mut request = client.get(&update.asset_url);
     if have > 0 {
@@ -245,7 +247,7 @@ async fn fetch_rest(client: &reqwest::Client, update: &AppUpdate, part: &Path, o
     // 416: nothing after what is here, which is looked at below.
     if status != 416 {
         if !answer.status().is_success() {
-            let why = format!("Download HTTP {status}");
+            let why = no_answer(format_args!("Download HTTP {status}"));
             return Err(if (400..500).contains(&status) && ![408, 429].contains(&status) { Failed::ForGood(why) } else { Failed::ForNow(why) });
         }
         // A server that ignores the range sends everything again.
@@ -264,7 +266,7 @@ async fn fetch_rest(client: &reqwest::Client, update: &AppUpdate, part: &Path, o
     if is_whole(part, update) {
         return Ok(());
     }
-    let why = "Incomplete download".to_string();
+    let why = no_answer("Incomplete download");
     if size_of(part) >= update.asset_size {
         // Not the file it should be, or its beginning was another's.
         let _ = std::fs::remove_file(part);
@@ -564,7 +566,7 @@ mod tests {
         // Taken down: no point in asking again.
         std::fs::remove_file(&dest).unwrap();
         let (url, asked) = serve(content.clone(), vec![Reply::Says(404), Reply::Hangs(usize::MAX)]);
-        assert_eq!(get(&package_of(url, &content), &dest).await.unwrap_err(), "Download HTTP 404");
+        assert!(get(&package_of(url, &content), &dest).await.is_err());
         assert_eq!(asked.lock().unwrap().len(), 1);
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -432,11 +432,11 @@ impl Lfly {
                 })
             },
         ];
-        // Esc closes the full player.
+        // Esc closes the full player, and what is open over the chat.
         let esc_nav = nav.clone();
         // The keyboard (App.svelte onKey). Intercepted, not observed: a focused field or gpui-kit
         // may take a key first.
-        let (esc_menu, keys_model, keys_search) = (menu.clone(), model.clone(), search.clone());
+        let (esc_menu, esc_chat, keys_model, keys_search) = (menu.clone(), chat.clone(), model.clone(), search.clone());
         cx.intercept_keystrokes(move |e, window, cx| {
             let k = &e.keystroke;
             let m = k.modifiers;
@@ -456,6 +456,9 @@ impl Lfly {
                     crate::standby::close(window, cx);
                 } else if esc_nav.read(cx).route == Route::NowPlaying {
                     NowPlaying::close(&esc_nav, cx);
+                } else if esc_nav.read(cx).route == Route::Chat && esc_chat.update(cx, |c, cx| c.escape(cx)) {
+                    // The chat's dialog, or its panel.
+                    stop(cx);
                 }
                 return;
             }

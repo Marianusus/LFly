@@ -153,7 +153,7 @@ pub fn export_backup(library: &Entity<LibraryModel>, cx: &mut App) {
 }
 
 /// Artwork.svelte: a collection without a cover of its own, a symbol on the theme's colours.
-pub fn artwork(name: &'static str, tone: Option<(u32, u32)>, size: f32, s: &Scheme) -> Div {
+pub fn artwork(name: &'static str, tone: Option<(u32, u32)>, size: f32, radius: f32, s: &Scheme) -> Div {
     let (a, b) = match tone {
         Some((a, b)) => (Rgb::hex(a).hsla(1.), Rgb::hex(b).hsla(1.)),
         None => (mix(s.accent, Rgb::hex(0xffffff), 0.08).hsla(1.), mix(s.accent, Rgb::hex(0x2a1650), 0.55).hsla(1.)),
@@ -161,13 +161,12 @@ pub fn artwork(name: &'static str, tone: Option<(u32, u32)>, size: f32, s: &Sche
     div()
         .relative()
         .size(px(size))
-        .rounded(px(12.))
-        .overflow_hidden()
+        .rounded(px(radius))
         .flex()
         .items_center()
         .justify_center()
         .bg(linear_gradient(140., linear_color_stop(a, 0.), linear_color_stop(b, 1.)))
-        .child(div().absolute().inset_0().bg(linear_gradient(180., linear_color_stop(white().opacity(0.18), 0.), linear_color_stop(black().opacity(0.12), 1.))))
+        .child(div().absolute().inset_0().rounded(px(radius)).bg(linear_gradient(180., linear_color_stop(white().opacity(0.18), 0.), linear_color_stop(black().opacity(0.12), 1.))))
         .child(icon(name, (size * 0.36).round(), white()))
 }
 
@@ -198,7 +197,7 @@ pub fn library_item(
     let art_size = if list { 52. } else { width - 20. };
     let radius = if list { 10. } else { 12. };
     let art_el = match art {
-        Art::Icon(name, tone) => artwork(name, tone, art_size, s).rounded(px(radius)),
+        Art::Icon(name, tone) => artwork(name, tone, art_size, radius, s),
         Art::Cover(img_) => div()
             .size(px(art_size))
             .rounded(px(radius))

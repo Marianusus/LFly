@@ -107,12 +107,12 @@ pub async fn import(yt: &YtMusic, link: &str, progress: impl Fn(usize, usize) + 
         .header("User-Agent", UA)
         .send()
         .await
-        .map_err(|e| format!("{}: {e}", crate::lang::pick("Spotify non risponde", "Spotify does not answer", "Spotify nu răspunde")))?
+        .map_err(crate::lang::no_answer)?
         .error_for_status()
         .map_err(|_| crate::lang::pick("Spotify non mostra questo link: è privato o non esiste?", "Spotify won't show this link: is it private or gone?", "Spotify nu afișează acest link: e privat sau nu există?").to_string())?
         .text()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(crate::lang::no_answer)?;
     let entity = entity(&html).ok_or(crate::lang::pick("Spotify ha cambiato la sua pagina: non riesco a leggerla", "Spotify changed its page: I can't read it", "Spotify și-a schimbat pagina: nu o pot citi"))?;
     let name = entity.get("name").or_else(|| entity.get("title")).and_then(Value::as_str).unwrap_or("Da Spotify").to_string();
     let cover_url = entity

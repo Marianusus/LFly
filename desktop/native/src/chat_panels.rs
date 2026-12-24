@@ -10,7 +10,7 @@ use lfly_core::social::{ChatThread, NoteTag, PhotoChange, ProfileCard, SharedPla
 
 use crate::chat_page::{
     chat_pink, chat_purple, fmt_ago, fmt_clock, fmt_duration, jam_green, note_at, note_summary,
-    note_track, render_avatar, ChatPage, Drawer, Ink, Modal, SongPickTarget,
+    note_track, render_avatar, ChatPage, Drawer, Ink, Modal, SongPickTarget, BAR_ROOM, TOP_ROOM,
 };
 use crate::glass;
 use crate::i18n::{tr, trf};
@@ -19,6 +19,8 @@ use crate::nav::Route;
 use crate::social::{JamSession, SocialModel};
 use crate::toast::Toasts;
 
+/// The highest dialog (the profile's) is a little less.
+const TALLEST: f32 = 640.;
 const NOTE_MOODS: &[&str] = &["🎧", "🔥", "✨", "☕", "🌙", "🎸", "💀", "❤️"];
 const NOTE_QUICK_REPLIES: &[&str] = &["❤️", "😂", "🔥", "😮", "👏"];
 
@@ -114,7 +116,7 @@ impl ChatPage {
             thread
                 .map(|t| t.friend.name.clone())
                 .or_else(|| profile.as_ref().map(|p| p.name.clone()))
-                .unwrap_or_else(|| "Amico".into())
+                .unwrap_or_else(|| tr("Amico").into())
         };
         let username = profile
             .as_ref()
@@ -1024,6 +1026,8 @@ impl ChatPage {
                                                     m.text
                                                 } else if let Some(t) = m.track {
                                                     format!("♪ {}", t.title)
+                                                } else if let Some(p) = m.playlist {
+                                                    format!("▤ {}", p.name)
                                                 } else {
                                                     String::new()
                                                 }),
@@ -1523,6 +1527,8 @@ impl ChatPage {
             Modal::PhotoLightbox { .. } => 6,
             Modal::NewMoment { .. } => 7,
         };
+        // Between the search and the player bar, which stay on top.
+        let room = f32::from(window.viewport_size().height) - TOP_ROOM - BAR_ROOM;
         let content = match modal {
             Modal::EditProfile { photo_change, preview_photo } => {
                 self.modal_edit_profile(photo_change, preview_photo, ink, cx)
@@ -1535,7 +1541,7 @@ impl ChatPage {
                 self.modal_shared_playlist(playlist, from, ink, cx)
             }
             Modal::PhotoLightbox { image, caption, track, moment_id, own_moment } => {
-                self.modal_photo_lightbox(image, caption, track, moment_id, own_moment, ink, cx)
+                self.modal_photo_lightbox(room, image, caption, track, moment_id, own_moment, ink, cx)
             }
             Modal::NewMoment { image, include_track } => {
                 self.modal_new_moment(image, include_track, ink, cx)
@@ -1552,16 +1558,19 @@ impl ChatPage {
                 .flex()
                 .items_center()
                 .justify_center()
-                .p(px(24.))
+                .px(px(24.))
+                .pt(px(TOP_ROOM))
+                .pb(px(BAR_ROOM))
                 .on_click(move |_, _, cx| {
-                    let _ = me_bg.update(cx, |this, cx| {
-                        this.modal = None;
-                        cx.notify();
-                    });
+                    let _ = me_bg.update(cx, |this, cx| this.close_modal(cx));
                 })
                 .child(crate::motion::card_in(
                     div()
                         .id("chat-modal-card")
+                        .max_w_full()
+                        // A small window does not show a tall one whole: it scrolls (its buttons
+                        // were out of the window).
+                        .when(room < TALLEST, |d| d.max_h(px(room)).overflow_y_scroll())
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
@@ -1754,6 +1763,7 @@ impl ChatPage {
         let track_post = track.clone();
         let tags_post = tags.clone();
         let tags_clear = tags.clone();
+        let draft = (track.clone(), tags.clone());
 
         modal_shell(tr("La tua nota (24 ore)"), 430., ink, move |_, _, cx| {
             let _ = me_close.update(cx, |this, cx| {
@@ -1844,6 +1854,7 @@ impl ChatPage {
                 )
                 .child(small_pill("note-pick-trk", tr("Scegli"), ink, move |_, window, cx| {
                     let _ = me_pick_song.update(cx, |this, cx| {
+                        this.note_draft = draft.clone();
                         this.open_song_picker(SongPickTarget::NoteTrack, window, cx);
                     });
                 }))
@@ -2025,6 +2036,7 @@ impl ChatPage {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .p(px(12.))
                         .rounded(px(16.))
                         .bg(ink.fill)
@@ -2191,10 +2203,8 @@ impl ChatPage {
                                     this.modal = None;
                                 }
                                 SongPickTarget::NoteTrack => {
-                                    this.modal = Some(Modal::MyNote {
-                                        track: Some(t_pick.clone()),
-                                        tags: Vec::new(),
-                                    });
+                                    let (_, tags) = std::mem::take(&mut this.note_draft);
+                                    this.modal = Some(Modal::MyNote { track: Some(t_pick.clone()), tags });
                                 }
                             }
                             cx.notify();
@@ -2243,10 +2253,7 @@ impl ChatPage {
         }
 
         modal_shell(title, 460., ink, move |_, _, cx| {
-            let _ = me_close.update(cx, |this, cx| {
-                this.modal = None;
-                cx.notify();
-            });
+            let _ = me_close.update(cx, |this, cx| this.close_modal(cx));
         })
         .child(
             div()
@@ -2283,6 +2290,9 @@ impl ChatPage {
                 .gap(px(3.))
                 .when(searching, |d| {
                     d.child(div().py(px(24.)).text_center().text_size(px(12.5)).text_color(ink.text2).child(tr("Ricerca in corso…")))
+                })
+                .when_some(self.song_none.clone().filter(|_| !searching), |d, none| {
+                    d.child(div().py(px(24.)).text_center().text_size(px(12.5)).text_color(ink.text2).child(none))
                 })
                 .children(rows),
         )
@@ -2518,8 +2528,10 @@ impl ChatPage {
         .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn modal_photo_lightbox(
         &mut self,
+        room: f32,
         image_uri: String,
         caption: Option<String>,
         track: Option<TrackRef>,
@@ -2532,6 +2544,9 @@ impl ChatPage {
         let me_close = cx.entity().downgrade();
         let me_play = cx.entity().downgrade();
         let me_del = cx.entity().downgrade();
+        // The picture gives way to what is under it.
+        let below = [caption.is_some(), track.is_some(), own_moment && moment_id.is_some()].iter().filter(|x| **x).count() as f32 * 48.;
+        let picture = (room - 34. - below).clamp(160., 460.);
 
         div()
             .w(px(580.))
@@ -2548,7 +2563,7 @@ impl ChatPage {
                 div()
                     .relative()
                     .w_full()
-                    .h(px(460.))
+                    .h(px(picture))
                     .rounded(px(16.))
                     .overflow_hidden()
                     .bg(black().opacity(0.4))
@@ -2737,6 +2752,7 @@ fn drawer_header(
         .child(
             div()
                 .id("drawer-close-btn")
+                .flex_none()
                 .size(px(28.))
                 .rounded_full()
                 .bg(ink.fill)
@@ -2783,6 +2799,7 @@ fn modal_shell(
                 .child(
                     div()
                         .id("modal-close-btn")
+                        .flex_none()
                         .size(px(28.))
                         .rounded_full()
                         .bg(ink.fill)

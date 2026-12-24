@@ -305,6 +305,11 @@ fn row() -> Div {
     div().flex().items_center().gap(px(12.)).min_h(px(44.)).px(px(14.)).py(px(10.))
 }
 
+/// The picture of an account, or its initial on a colour of its own.
+fn portrait(name: &str, picture: Option<Arc<Image>>, seed: &str) -> Div {
+    div().flex_none().child(crate::chat_page::render_avatar(name, picture, seed, 48., false, white()))
+}
+
 /// `.grow` with a bold title and a caption.
 fn label(title: &str, caption: Option<String>, i: &Ink) -> Div {
     div()
@@ -496,8 +501,8 @@ fn mode_card(mode: Mode, title: &str, sub: &str, active: bool, w: f32, accent: R
                 })
                 // Copertina dinamica: the playing cover, blurred, under a veil (no blur here: dimmed).
                 .when_some(cover_img.filter(|_| mode == Mode::DynamicCover), |d, im| {
-                    d.child(div().absolute().inset_0().child(img(im).size_full().object_fit(ObjectFit::Cover).opacity(0.75)))
-                        .child(div().absolute().inset_0().bg(linear_gradient(180., linear_color_stop(black().opacity(0.18), 0.), linear_color_stop(black().opacity(0.5), 1.))))
+                    d.child(div().absolute().inset_0().child(img(im).size_full().object_fit(ObjectFit::Cover).rounded(px(12.)).opacity(0.75)))
+                        .child(div().absolute().inset_0().rounded(px(12.)).bg(linear_gradient(180., linear_color_stop(black().opacity(0.18), 0.), linear_color_stop(black().opacity(0.5), 1.))))
                 })
                 .child(
                     div()
@@ -1804,14 +1809,7 @@ impl SettingsPage {
                 )
                 .child(list(
                     vec![row()
-                        .child(
-                            div()
-                                .size(px(48.))
-                                .flex_none()
-                                .rounded_full()
-                                .bg(i.fill)
-                                .children(avatar.map(|a| img(a).size_full().object_fit(ObjectFit::Cover).rounded_full())),
-                        )
+                        .child(portrait(&who.name, avatar, &who.name))
                         .child(label(&who.name, Some(if who.email.is_empty() { who.handle.clone() } else { who.email.clone() }), i))
                         .child(button("signout", if ask { tr("Sicuro? Esci") } else { tr("Esci") }, ask, false, i).on_click(move |_, _, cx| {
                             let account = account.clone();
@@ -1910,14 +1908,7 @@ impl SettingsPage {
                     )
                     .into_any_element();
                 let rows = vec![row()
-                    .child(
-                        div()
-                            .size(px(48.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(i.fill)
-                            .children(avatar.map(|a| img(a).size_full().object_fit(ObjectFit::Cover).rounded_full())),
-                    )
+                    .child(portrait(&who.display_name, avatar, &who.uid))
                     .child(label(&who.display_name, Some(sub), i))
                     .when(!code.is_empty(), |d| {
                         d.child(button("social-copy-code", tr("Copia codice"), false, false, i).on_click(move |_, _, cx| {
@@ -1990,14 +1981,7 @@ impl SettingsPage {
                 let me = cx.entity().downgrade();
                 let (m1, m2) = (model.clone(), model.clone());
                 row()
-                    .child(
-                        div()
-                            .size(px(48.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(i.fill)
-                            .children(avatar.map(|a| img(a).size_full().object_fit(ObjectFit::Cover).rounded_full())),
-                    )
+                    .child(portrait(&name, avatar, &name))
                     .child(label(&name, caption, i))
                     .child(button("spotify-sync", tr("Importa ora"), true, !idle, i).on_click(move |_, _, cx| m1.update(cx, |m, cx| m.import(cx))))
                     .child(button("spotify-out", if ask { tr("Sicuro? Scollega") } else { tr("Scollega") }, ask, !idle, i).on_click(move |_, _, cx| {

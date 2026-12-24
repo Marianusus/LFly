@@ -34,8 +34,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
+use crate::lang::{no_answer, pick};
 use crate::library::{self, Stamp};
 use crate::library_merge::{join, lacks, Agreed, Revs, Sent, Snapshot};
+use crate::social::secret_store::write_private;
 
 const SCOPE: &str = "https://www.googleapis.com/auth/drive.appdata";
 const FILE_NAME: &str = "lfly-library.json";
@@ -96,15 +98,7 @@ impl Places {
 
     fn store_saved(&self, s: &Saved) -> Result<(), String> {
         let path = self.saved_path().ok_or("Nessuna cartella di configurazione")?;
-        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(s).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
-        std::fs::rename(tmp, path).map_err(|e| e.to_string())
+        write_private(&path, &serde_json::to_string(s).map_err(|e| e.to_string())?)
     }
 }
 
@@ -124,6 +118,10 @@ struct Saved {
 struct File {
     id: String,
     modified_time: String,
+}
+
+fn signed_out() -> String {
+    pick("Google Drive chiede un nuovo accesso: collegalo di nuovo", "Google Drive needs a new sign-in: connect it again", "Google Drive cere o nouă conectare: conectează-l din nou").into()
 }
 
 fn now_s() -> u64 {
@@ -213,7 +211,7 @@ impl Drive {
         let c = self.places.client().ok_or("Manca il file google-oauth.json")?;
         let refresh = self.state.lock().await.refresh_token.clone();
         if refresh.is_empty() {
-            return Err("Accedi a Google Drive".into());
+            return Err(signed_out());
         }
         let r: Value = self
             .http
@@ -221,18 +219,20 @@ impl Drive {
             .form(&[("client_id", c.client_id.as_str()), ("client_secret", &c.client_secret), ("refresh_token", &refresh), ("grant_type", "refresh_token")])
             .send()
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(no_answer)?
             .json()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(no_answer)?;
         let Some(token) = r.get("access_token").and_then(Value::as_str) else {
-            if r.get("error").and_then(Value::as_str) == Some("invalid_grant") {
-                // Revoked or expired: sign in again.
-                let mut s = self.state.lock().await;
-                s.refresh_token.clear();
-                let _ = self.places.store_saved(&s);
+            let error = r.get("error").and_then(Value::as_str).unwrap_or("no access token");
+            if error != "invalid_grant" {
+                return Err(no_answer(format_args!("Google token: {error}")));
             }
-            return Err(format!("Google non dà l'accesso: {}", r.get("error").and_then(Value::as_str).unwrap_or("errore")));
+            // Revoked or expired: sign in again.
+            let mut s = self.state.lock().await;
+            s.refresh_token.clear();
+            let _ = self.places.store_saved(&s);
+            return Err(signed_out());
         };
         let secs = r.get("expires_in").and_then(Value::as_u64).unwrap_or(3600).saturating_sub(120);
         *self.token.lock().await = Some((token.to_string(), SystemTime::now() + Duration::from_secs(secs)));
@@ -247,12 +247,12 @@ impl Drive {
             .query(&[("spaces", "appDataFolder"), ("q", &format!("name = '{FILE_NAME}' and trashed = false")), ("fields", "files(id,modifiedTime)"), ("orderBy", "modifiedTime desc")])
             .send()
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(no_answer)?
             .error_for_status()
-            .map_err(|e| e.to_string())?
+            .map_err(no_answer)?
             .json()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(no_answer)?;
         Ok(r.pointer("/files/0").and_then(|f| File::deserialize(f).ok()))
     }
 
@@ -265,13 +265,13 @@ impl Drive {
             .timeout(TRANSFER)
             .send()
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(no_answer)?
             .error_for_status()
-            .map_err(|e| e.to_string())?
+            .map_err(no_answer)?
             .text()
             .await
-            .map_err(|e| e.to_string())?;
-        serde_json::from_str(&text).map_err(|e| format!("Il file su Drive non si legge: {e}"))
+            .map_err(no_answer)?;
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", pick("Il file su Drive non si legge", "The file on Drive can't be read", "Fișierul de pe Drive nu poate fi citit")))
     }
 
     async fn upload(&self, token: &str, id: Option<&str>, library: &Sent) -> Result<File, String> {
@@ -300,7 +300,7 @@ impl Drive {
                     .body(multipart)
             }
         };
-        req.bearer_auth(token).timeout(TRANSFER).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())
+        req.bearer_auth(token).timeout(TRANSFER).send().await.map_err(no_answer)?.error_for_status().map_err(no_answer)?.json().await.map_err(no_answer)
     }
 
     /// Downloads, merges, writes here what changed and uploads what the file lacks.
@@ -380,7 +380,7 @@ impl Drive {
             let started = std::time::Instant::now();
             loop {
                 if started.elapsed() > Duration::from_secs(300) {
-                    return Err("Accesso non completato in tempo".into());
+                    return Err(pick("Accesso non completato in tempo", "The sign-in was not completed in time", "Conectarea nu a fost finalizată la timp").into());
                 }
                 let mut stream = match listener.accept() {
                     Ok((stream, _)) => stream,
@@ -405,13 +405,23 @@ impl Drive {
                     continue;
                 }
                 let ok = q.get("state") == Some(&state) && q.contains_key("code");
+                let cancelled = pick("Accesso annullato", "Sign-in cancelled", "Conectare anulată");
                 let page = if ok {
-                    "<h2 style='font-family:sans-serif'>LFly è collegato a Google Drive. Puoi chiudere questa scheda.</h2>"
+                    pick(
+                        "LFly è collegato a Google Drive. Puoi chiudere questa scheda.",
+                        "LFly is connected to Google Drive. You can close this tab.",
+                        "LFly este conectat la Google Drive. Poți închide această filă.",
+                    )
                 } else {
-                    "<h2 style='font-family:sans-serif'>Accesso annullato.</h2>"
+                    cancelled
                 };
+                let page = format!("<h2 style='font-family:sans-serif'>{page}</h2>");
                 let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len()).as_bytes());
-                return if ok { Ok(q["code"].clone()) } else { Err(q.get("error").cloned().unwrap_or_else(|| "Accesso annullato".into())) };
+                if ok {
+                    return Ok(q["code"].clone());
+                }
+                log::warn!("Google Drive sign-in: {:?}", q.get("error"));
+                return Err(cancelled.into());
             }
         })
         .await
@@ -430,11 +440,15 @@ impl Drive {
             ])
             .send()
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(no_answer)?
             .json()
             .await
-            .map_err(|e| e.to_string())?;
-        let refresh = r.get("refresh_token").and_then(Value::as_str).ok_or_else(|| format!("Google non ha dato l'accesso: {r}"))?;
+            .map_err(no_answer)?;
+        // Only the error's name: the answer may hold a token.
+        let refresh = r
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .ok_or_else(|| no_answer(format_args!("Google Drive sign-in: {}", r.get("error").and_then(Value::as_str).unwrap_or("no refresh token"))))?;
         // The address, from the ID token's payload (no signature check needed: it came over TLS from Google).
         let email = r
             .get("id_token")

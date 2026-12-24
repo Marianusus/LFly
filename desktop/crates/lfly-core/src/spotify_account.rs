@@ -114,17 +114,7 @@ pub fn load() -> Option<Saved> {
 
 pub fn save(saved: &Saved) -> Result<(), String> {
     let path = path().ok_or("no config dir")?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(saved).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    crate::social::secret_store::write_private(&path, &serde_json::to_string(saved).map_err(|e| e.to_string())?)
 }
 
 /// Disconnects: the cookie and the token go; imported playlists stay.

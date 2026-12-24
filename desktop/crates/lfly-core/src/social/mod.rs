@@ -464,19 +464,13 @@ pub fn normalize_username(raw: &str) -> Result<String, String> {
     Ok(cleaned)
 }
 
-/// What to tell a person about [error]. What the network or the server says (addresses, codes)
-/// goes to the log, and stands for one thing: it did not get there.
+/// What to tell a person about [error]: what the network or the server says stands for one thing,
+/// it did not get there.
 pub fn told(error: &str) -> String {
     if !["Firestore ", "Firebase Auth: "].iter().any(|p| error.starts_with(p)) {
         return error.to_string();
     }
-    log::warn!("LFly Social: {error}");
-    pick(
-        "Non riuscito. Controlla la connessione e riprova.",
-        "It didn't work. Check your connection and try again.",
-        "Nu a reușit. Verifică conexiunea și încearcă din nou.",
-    )
-    .into()
+    crate::lang::no_answer(format_args!("LFly Social: {error}"))
 }
 
 pub fn now_ms() -> i64 {
