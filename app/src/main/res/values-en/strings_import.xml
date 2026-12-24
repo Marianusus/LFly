@@ -19,6 +19,9 @@
     <string name="import_error_title">Import failed</string>
     <string name="import_initializing">Initializing...</string>
     <string name="import_error_fetch_playlist">Unable to fetch the playlist</string>
+    <string name="import_error_link">This is not the link of a YouTube Music playlist.</string>
+    <string name="import_error_no_songs">No songs found. Check that the playlist is public or unlisted.</string>
+    <string name="import_error_incomplete">Part of the playlist did not come through. Check the connection and try again.</string>
     <string name="import_action_transfer">Transfer</string>
     <string name="import_action_cancel">Cancel</string>
     <string name="import_action_play_now">Listen now</string>

@@ -577,7 +577,8 @@ internal fun artistPageSongs(top: List<Track>, all: List<Track>): List<Track> = 
 
 internal class YouTubePhraseSource(private val client: YouTubeMusicClient) : PhraseSource {
     override suspend fun playlists(query: String) = client.searchPlaylists(query, limit = 20).getOrThrow()
-    override suspend fun playlistSongs(id: String) = client.getYouTubePlaylist(id, maxTracks = 100).getOrThrow().tracks
+    // The first page, about a hundred songs, is plenty for the few taken from each playlist.
+    override suspend fun playlistSongs(id: String) = client.getYouTubePlaylistDetail(id).getOrThrow().tracks
     override suspend fun songs(query: String) = client.searchTracks(query, limit = 25).getOrThrow()
     override suspend fun artists(name: String) = client.searchArtists(name, limit = 5).getOrThrow()
     override suspend fun artistSongs(browseId: String): List<Track> {

@@ -3,6 +3,7 @@ package org.sonora.android.ui
 import android.app.Application
 import android.content.Context
 import android.util.Log
+import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.gson.JsonArray
@@ -428,6 +429,9 @@ class SonoraViewModel @JvmOverloads constructor(
 
     private var ytDetailRequest = 0
 
+    /** Reads the playlist on screen: over when all its songs are in. */
+    private var ytPlaylistReading: Job? = null
+
     // Full artist song list ("Cele mai populare melodii") with lazy continuation loading
     private val _selectedYtSongs = MutableStateFlow<YouTubeSongsPage?>(null)
     val selectedYtSongs: StateFlow<YouTubeSongsPage?> = _selectedYtSongs.asStateFlow()
@@ -438,6 +442,7 @@ class SonoraViewModel @JvmOverloads constructor(
     private val _ytSongsError = MutableStateFlow<String?>(null)
     val ytSongsError: StateFlow<String?> = _ytSongsError.asStateFlow()
 
+    private var ytSongsReading: Job? = null
     private var ytSongsBrowseId: String? = null
     private var ytSongsParams: String? = null
 
@@ -1001,7 +1006,7 @@ class SonoraViewModel @JvmOverloads constructor(
             if (request != ytDetailRequest) return@launch
             result.fold(
                 onSuccess = { _selectedYtArtist.value = it },
-                onFailure = { _ytDetailError.value = it.message ?: getApplication<Application>().getString(R.string.vm_error_load_artist) }
+                onFailure = { _ytDetailError.value = plainWords(it, R.string.vm_error_load_artist) }
             )
             _isLoadingYtDetail.value = false
         }
@@ -1017,42 +1022,65 @@ class SonoraViewModel @JvmOverloads constructor(
             if (request != ytDetailRequest) return@launch
             result.fold(
                 onSuccess = { _selectedYtAlbum.value = it },
-                onFailure = { _ytDetailError.value = it.message ?: getApplication<Application>().getString(R.string.vm_error_load_album) }
+                onFailure = { _ytDetailError.value = plainWords(it, R.string.vm_error_load_album) }
             )
             _isLoadingYtDetail.value = false
         }
     }
 
+    /** The page opens on the first hundred songs; those that follow come in under them. */
     fun loadYouTubePlaylistDetail(playlistId: String, fallbackTitle: String? = null) {
         val request = ++ytDetailRequest
         _selectedYtPlaylist.value = null
-        viewModelScope.launch {
+        ytPlaylistReading?.cancel()
+        ytPlaylistReading = viewModelScope.launch {
             _isLoadingYtDetail.value = true
             _ytDetailError.value = null
+            val account = YouTubeAuth.active
             val result = youTubeMusicClient.getYouTubePlaylistDetail(
                 playlistId = playlistId,
-                account = YouTubeAuth.active,
+                account = account,
                 fallbackTitle = fallbackTitle
             )
             if (request != ytDetailRequest) return@launch
             result.fold(
                 onSuccess = { _selectedYtPlaylist.value = it },
-                onFailure = { _ytDetailError.value = it.message ?: getApplication<Application>().getString(R.string.vm_error_load_playlist) }
+                onFailure = { _ytDetailError.value = plainWords(it, R.string.vm_error_load_playlist) }
             )
             _isLoadingYtDetail.value = false
+            result.getOrNull()?.takeIf { it.continuation != null }?.let { first ->
+                youTubeMusicClient.restOfYouTubePlaylist(playlistId, first, account) {
+                    if (request == ytDetailRequest) _selectedYtPlaylist.value = it
+                }
+            }
         }
     }
+
+    /** [action] with the songs of the playlist on screen, once they are all in: a few seconds at most. */
+    fun withWholeYouTubePlaylist(action: (List<Track>) -> Unit) {
+        val request = ytDetailRequest
+        val soFar = _selectedYtPlaylist.value ?: return
+        viewModelScope.launch {
+            withTimeoutOrNull(3_000) { ytPlaylistReading?.join() }
+            val whole = _selectedYtPlaylist.value.takeIf { request == ytDetailRequest } ?: soFar
+            if (whole.tracks.isNotEmpty()) action(whole.tracks)
+        }
+    }
+
+    private fun plainWords(error: Throwable, @StringRes otherwise: Int): String =
+        getApplication<Application>().plainWords(error, otherwise)
 
     fun loadYouTubeArtistSongs(browseId: String, params: String?) {
         ytSongsBrowseId = browseId
         ytSongsParams = params
-        viewModelScope.launch {
+        ytSongsReading?.cancel()
+        ytSongsReading = viewModelScope.launch {
             _isLoadingYtSongs.value = true
             _ytSongsError.value = null
             _selectedYtSongs.value = null
             youTubeMusicClient.getYouTubeArtistSongs(browseId, params).fold(
                 onSuccess = { _selectedYtSongs.value = it },
-                onFailure = { _ytSongsError.value = it.message ?: getApplication<Application>().getString(R.string.vm_error_load_songs) }
+                onFailure = { _ytSongsError.value = plainWords(it, R.string.vm_error_load_songs) }
             )
             _isLoadingYtSongs.value = false
         }
@@ -1063,7 +1091,7 @@ class SonoraViewModel @JvmOverloads constructor(
         val token = current.continuation ?: return
         val browseId = ytSongsBrowseId ?: return
         if (_isLoadingYtSongs.value) return
-        viewModelScope.launch {
+        ytSongsReading = viewModelScope.launch {
             _isLoadingYtSongs.value = true
             youTubeMusicClient.getYouTubeSongsContinuation(browseId, token).fold(
                 onSuccess = { page ->
@@ -1134,7 +1162,7 @@ class SonoraViewModel @JvmOverloads constructor(
 
             artistRes.fold(
                 onSuccess = { _selectedArtist.value = it },
-                onFailure = { _artistDetailError.value = it.message ?: getApplication<Application>().getString(R.string.vm_error_load_artist_profile) }
+                onFailure = { _artistDetailError.value = plainWords(it, R.string.vm_error_load_artist_profile) }
             )
 
             _artistTopTracks.value = topTracksRes.getOrElse { emptyList() }
@@ -1165,7 +1193,7 @@ class SonoraViewModel @JvmOverloads constructor(
                     _albumTracks.value = tracks
                 },
                 onFailure = { error ->
-                    _albumDetailError.value = error.message ?: getApplication<Application>().getString(R.string.vm_error_load_album_details)
+                    _albumDetailError.value = plainWords(error, R.string.vm_error_load_album_details)
                 }
             )
             _isLoadingAlbumDetail.value = false

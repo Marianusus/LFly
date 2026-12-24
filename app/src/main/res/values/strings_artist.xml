@@ -18,6 +18,7 @@
     <string name="artist_action_add_to_playlist">Aggiungi a playlist</string>
     <string name="artist_action_retry">Riprova</string>
     <string name="artist_monthly_listeners">%1$s ascoltatori mensili</string>
+    <string name="artist_subscribers">%1$s iscritti</string>
     <string name="artist_subtitle_separator">%1$s • %2$s</string>
     <string name="artist_album_year_tracks_separator">%1$s • %2$s</string>
     <plurals name="artist_albums_count">

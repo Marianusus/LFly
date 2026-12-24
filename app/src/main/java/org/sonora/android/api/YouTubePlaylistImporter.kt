@@ -4,15 +4,17 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.sonora.android.R
+import org.sonora.android.auth.YouTubeAuth
 import org.sonora.android.data.MusicRepository
 import org.sonora.android.data.Playlist
-import java.io.IOException
 
 /**
  * One-click YouTube Music playlist importer.
  *
  * Resolves a public (or unlisted) YouTube Music playlist link through the native InnerTube
- * client — no login and no API key required — and saves it as a native Sonora [Playlist].
+ * client — no login and no API key required — and saves it as a native Sonora [Playlist]. With a
+ * YouTube Music account connected, the listener's own private playlists can be imported too.
  *
  * Unlike the Spotify importer, every entry is already a playable `yt_<videoId>` track with full
  * metadata, so there is **no fuzzy matching and no 100-track cap**: playlists larger than the
@@ -27,7 +29,8 @@ open class YouTubePlaylistImporter(
         private const val TAG = "YouTubeImporter"
 
         private val LIST_PARAM_REGEX = Regex("""[?&]list=([A-Za-z0-9_-]+)""")
-        private val RAW_ID_REGEX = Regex("""^[A-Za-z0-9_-]{11,80}$""")
+        /** `LM` is the listener's Liked Music. */
+        private val RAW_ID_REGEX = Regex("""^([A-Za-z0-9_-]{11,80}|(VL)?LM)$""")
     }
 
     /**
@@ -57,7 +60,7 @@ open class YouTubePlaylistImporter(
     open suspend fun fetchPlaylistFull(
         playlistId: String,
         onProgress: ((loaded: Int) -> Unit)? = null
-    ): Result<YouTubePlaylistDetail> = client.getYouTubePlaylist(playlistId, onProgress)
+    ): Result<YouTubePlaylistDetail> = client.getYouTubePlaylist(playlistId, onProgress, account = YouTubeAuth.active)
 
     /**
      * Full pipeline: resolves the link, fetches every track and persists a native [Playlist].
@@ -70,7 +73,7 @@ open class YouTubePlaylistImporter(
         try {
             val playlistId = extractPlaylistId(urlOrId)
                 ?: return@withContext Result.failure(
-                    IllegalArgumentException("Link playlist YouTube Music non valido: '$urlOrId'")
+                    PlainError(R.string.import_error_link, "Not a YouTube Music playlist: '$urlOrId'")
                 )
 
             val detail = fetchPlaylistFull(playlistId).getOrElse {
@@ -80,7 +83,13 @@ open class YouTubePlaylistImporter(
             val tracks = detail.tracks
             if (tracks.isEmpty()) {
                 return@withContext Result.failure(
-                    IOException("Nessun brano trovato. Verifica che la playlist sia pubblica o non elencata.")
+                    PlainError(R.string.import_error_no_songs, "No songs in playlist '$playlistId'")
+                )
+            }
+            // Saved like this it would pass for the whole playlist, and nothing would ever fill it.
+            if (detail.incomplete) {
+                return@withContext Result.failure(
+                    PlainError(R.string.import_error_incomplete, "Only ${tracks.size} songs of playlist '$playlistId' could be read")
                 )
             }
 

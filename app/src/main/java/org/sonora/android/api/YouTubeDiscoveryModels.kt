@@ -148,5 +148,7 @@ data class YouTubePlaylistDetail(
     val playlist: YouTubePlaylist,
     val tracks: List<Track> = emptyList(),
     /** Continuation token for the next page of playlist tracks, when more exist. */
-    val continuation: String? = null
+    val continuation: String? = null,
+    /** Some of its pages could not be read: [tracks] is only a part of the playlist. */
+    val incomplete: Boolean = false
 )

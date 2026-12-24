@@ -4,6 +4,7 @@ import org.sonora.android.ui.theme.dialogEnter
 
 import android.text.format.DateUtils
 import android.util.Log
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -206,13 +207,20 @@ private fun syncSummary(sync: LibrarySyncState): String = when {
     sync.running && sync.playlistCount > 0 -> stringResource(R.string.yt_library_sync_playlist, sync.playlistIndex, sync.playlistCount)
     sync.running -> stringResource(R.string.yt_library_sync_liked)
     sync.failed -> stringResource(R.string.yt_library_sync_failed)
-    sync.lastSyncAt != null -> stringResource(
-        R.string.yt_library_sync_done,
+    sync.lastSyncAt != null -> lastSync(sync, R.string.yt_library_sync_done)
+    else -> stringResource(R.string.yt_library_sync_never)
+}
+
+/** What the last import brought in, as [done] says it, and whether something of it is missing. */
+@Composable
+internal fun lastSync(sync: LibrarySyncState, @StringRes done: Int): String {
+    val said = stringResource(
+        done,
         sync.lastPlaylists,
         sync.lastLiked,
-        DateUtils.getRelativeTimeSpanString(sync.lastSyncAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
+        DateUtils.getRelativeTimeSpanString(sync.lastSyncAt ?: 0L, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
     )
-    else -> stringResource(R.string.yt_library_sync_never)
+    return if (sync.incomplete) stringResource(R.string.library_sync_incomplete, said) else said
 }
 
 @Composable

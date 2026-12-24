@@ -1975,7 +1975,10 @@ impl SettingsPage {
                 let avatar = s.avatar_url.as_ref().and_then(|u| self.covers.update(cx, |c, cx| c.get(u, cx)));
                 let name = s.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| tr("Account Spotify").to_string());
                 let caption = busy_text.clone().or_else(|| {
-                    s.last_sync_ms.map(|_| trf("Ultima importazione: {0} playlist, {1} brani che ti piacciono", &[&s.last_playlists, &s.last_liked]))
+                    s.last_sync_ms.map(|_| {
+                        let said = trf("Ultima importazione: {0} playlist, {1} brani che ti piacciono", &[&s.last_playlists, &s.last_liked]);
+                        if s.last_incomplete { format!("{said}. {}", tr("Non tutto è arrivato: riprova più tardi")) } else { said }
+                    })
                 });
                 let ask = self.asking("spotify-out");
                 let me = cx.entity().downgrade();

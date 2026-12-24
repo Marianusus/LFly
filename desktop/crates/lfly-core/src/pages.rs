@@ -217,12 +217,25 @@ pub async fn artist(yt: &YtMusic, id: String) -> Result<ArtistPage, String> {
         name: p.artist.name.clone(),
         cover_url: cover(&p.banner_url).or_else(|| cover(&p.artist.thumbnail_url)),
         description: p.description,
-        subscribers: p.monthly_audience.or(p.subscribers),
+        subscribers: audience(p.monthly_audience.as_deref(), p.subscribers.as_deref()),
         songs,
         albums: p.albums.iter().filter_map(album_item).collect(),
         singles: p.singles.iter().filter_map(album_item).collect(),
         related: p.related.iter().filter_map(artist_item).collect(),
     })
+}
+
+/// How many follow an artist, which YouTube's pages give in English ("67.1M monthly audience").
+fn audience(monthly: Option<&str>, subscribers: Option<&str>) -> Option<String> {
+    if let Some(said) = monthly {
+        let number = said.strip_suffix(" monthly audience").or_else(|| said.strip_suffix(" monthly listeners"));
+        return Some(match number {
+            Some(n) => crate::lang::pick("{} ascoltatori mensili", "{} monthly listeners", "{} ascultători lunari").replace("{}", n),
+            None => said.to_string(),
+        });
+    }
+    let n = subscribers?;
+    Some(crate::lang::pick("{} iscritti", "{} subscribers", "{} abonați").replace("{}", n))
 }
 
 pub async fn album(yt: &YtMusic, id: String) -> Result<AlbumPage, String> {
@@ -344,5 +357,17 @@ mod live {
         assert!(!album.tracks.is_empty());
         let artist = yt.artist(&artists[0].id).await.unwrap();
         assert!(!artist.top_songs.is_empty() || !artist.albums.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn how_many_follow_an_artist() {
+        // The tests run in Italian, the language LFly starts in.
+        assert_eq!(super::audience(Some("67.1M monthly audience"), Some("7.21M")).as_deref(), Some("67.1M ascoltatori mensili"));
+        assert_eq!(super::audience(None, Some("7.21M")).as_deref(), Some("7.21M iscritti"));
+        assert_eq!(super::audience(Some("Lista d'ascolto di 3 Mln"), None).as_deref(), Some("Lista d'ascolto di 3 Mln"));
+        assert_eq!(super::audience(None, None), None);
     }
 }

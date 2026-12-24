@@ -143,12 +143,7 @@ private fun spotifySyncSummary(sync: LibrarySyncState): String = when {
     sync.running && sync.playlistCount > 0 -> stringResource(R.string.yt_library_sync_playlist, sync.playlistIndex, sync.playlistCount)
     sync.running -> stringResource(R.string.spotify_sync_starting)
     sync.failed -> stringResource(R.string.yt_library_sync_failed)
-    sync.lastSyncAt != null -> stringResource(
-        R.string.spotify_sync_done,
-        sync.lastPlaylists,
-        sync.lastLiked,
-        DateUtils.getRelativeTimeSpanString(sync.lastSyncAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
-    )
+    sync.lastSyncAt != null -> lastSync(sync, R.string.spotify_sync_done)
     else -> stringResource(R.string.spotify_sync_subtitle)
 }
 

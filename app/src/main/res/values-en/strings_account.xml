@@ -27,4 +27,5 @@
     <string name="yt_library_sync_playlist">Playlist %1$d of %2$d…</string>
     <string name="yt_library_sync_failed">Failed: tap to try again</string>
     <string name="yt_library_sync_done">%1$d playlists · %2$d likes · %3$s</string>
+    <string name="library_sync_incomplete">%1$s\nNot everything came through: tap to try again</string>
 </resources>

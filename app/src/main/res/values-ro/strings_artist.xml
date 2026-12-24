@@ -18,6 +18,7 @@
     <string name="artist_action_add_to_playlist">Adaugă la playlist</string>
     <string name="artist_action_retry">Reîncearcă</string>
     <string name="artist_monthly_listeners">%1$s ascultători lunari</string>
+    <string name="artist_subscribers">%1$s abonați</string>
     <string name="artist_subtitle_separator">%1$s • %2$s</string>
     <string name="artist_album_year_tracks_separator">%1$s • %2$s</string>
     <plurals name="artist_albums_count">

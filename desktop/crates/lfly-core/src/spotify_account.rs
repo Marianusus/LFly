@@ -6,7 +6,8 @@
 //!
 //! Playlists become LFly playlists with the id `spl_<playlist id>` (a second import updates them
 //! instead of making copies); Liked Songs join the favourites, which only grow. Songs keep their
-//! Spotify ids and are matched to a stream when played, as a playlist imported from a link is.
+//! Spotify ids and are matched to a stream when played, as a playlist imported from a link is. A
+//! song added to one of these playlists in LFly stays in it.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ const LIBRARY: &str = "973e511ca44261fda7eebac8b653155e7caee3675abb4fb110cc1b8c7
 const PLAYLIST: &str = "346811f856fb0b7e4f6c59f8ebea78dd081c6e2fb01b77c954b26259d5fc6763";
 const LIKED: &str = "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240";
 pub const PLAYLIST_PREFIX: &str = "spl_";
+const TRACK_PREFIX: &str = "spotify_";
 const LIKED_ID: &str = "liked";
 
 /// What stays on disk: the cookie and how the account looks (config/lfly/spotify-account.json,
@@ -41,6 +43,9 @@ pub struct Saved {
     pub last_playlists: usize,
     #[serde(default)]
     pub last_liked: usize,
+    /// Some playlists could not be read, or not to the end.
+    #[serde(default)]
+    pub last_incomplete: bool,
 }
 
 /// What an import did.
@@ -50,6 +55,8 @@ pub struct Summary {
     pub songs: usize,
     pub liked: usize,
     pub new_favorites: usize,
+    /// Some playlists could not be read, or not to the end: they were not made shorter.
+    pub incomplete: bool,
 }
 
 #[derive(Debug)]
@@ -460,7 +467,7 @@ fn track(data: &Value, wrapper_uri: &str) -> Option<Value> {
         .and_then(Value::as_i64)
         .unwrap_or(0);
     let mut t = json!({
-        "id": format!("spotify_{}", uri.rsplit(':').next().unwrap_or(uri)),
+        "id": format!("{TRACK_PREFIX}{}", uri.rsplit(':').next().unwrap_or(uri)),
         "title": title,
         "artist": artists.join(", "),
         "durationMs": duration,
@@ -475,7 +482,8 @@ fn track(data: &Value, wrapper_uri: &str) -> Option<Value> {
     Some(t)
 }
 
-async fn tracks(http: &reqwest::Client, playlist: &str) -> Result<Vec<Value>, Error> {
+/// The songs of a playlist, and whether they are all of them.
+async fn tracks(http: &reqwest::Client, playlist: &str) -> Result<(Vec<Value>, bool), Error> {
     let liked = playlist == LIKED_ID;
     let mut all = Vec::new();
     let mut offset = 0usize;
@@ -505,14 +513,49 @@ async fn tracks(http: &reqwest::Client, playlist: &str) -> Result<Vec<Value>, Er
         offset += items.len();
         let total = content.get("totalCount").and_then(Value::as_u64).map_or(offset, |t| t as usize);
         if items.is_empty() || offset >= total {
-            break;
+            return Ok((all, offset >= total));
         }
     }
-    Ok(all)
 }
 
 fn id_of(v: &Value) -> Option<&str> {
     v.get("id").and_then(Value::as_str)
+}
+
+/// The songs each playlist had on Spotify the last time it was read whole: with them an import can
+/// tell a song added to the playlist in LFly from one taken out on Spotify.
+const LAST_IMPORT: &str = "spotify_import.json";
+
+type LastImport = std::collections::BTreeMap<String, Vec<String>>;
+
+fn last_import(dir: &std::path::Path) -> LastImport {
+    std::fs::read(dir.join(LAST_IMPORT)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn ids(songs: &[Value]) -> Vec<String> {
+    songs.iter().filter_map(id_of).map(str::to_string).collect()
+}
+
+/// Puts in `playlist` the `songs` Spotify has for it now. What was added to it in LFly stays, after
+/// them, and so does everything when they are not the `whole` list. `before` is what Spotify had in
+/// it at the last import. With the same songs the date stays: the latest one wins between two
+/// devices, and an import that brings nothing would undo what was changed on the other.
+fn bring_in(playlist: &mut Value, songs: Vec<Value>, whole: bool, before: Option<&Vec<String>>, now: i64) {
+    let here = playlist.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
+    let had = ids(&here);
+    // A song that is only here was added here, if Spotify did not have it the last time either.
+    let before: Option<std::collections::HashSet<&str>> = before.map(|b| b.iter().map(String::as_str).collect());
+    let added_here = |id: &str| before.as_ref().map_or(!id.starts_with(TRACK_PREFIX), |b| !b.contains(id));
+    let mut seen = std::collections::HashSet::new();
+    let all: Vec<Value> = songs
+        .into_iter()
+        .chain(here.into_iter().filter(|t| !whole || id_of(t).is_some_and(added_here)))
+        .filter(|t| id_of(t).is_some_and(|i| seen.insert(i.to_string())))
+        .collect();
+    if ids(&all) != had {
+        playlist["updatedAt"] = Value::from(now);
+    }
+    playlist["tracks"] = Value::Array(all);
 }
 
 /// Imports every playlist of the connected account into the library at [dir]; [progress] gets
@@ -538,35 +581,45 @@ async fn sync_inner(http: &reqwest::Client, dir: &std::path::Path, progress: imp
     let remote = playlists(http).await?;
     let total = remote.len();
     let mut summary = Summary::default();
-    let mut fetched: Vec<(Remote, Vec<Value>)> = Vec::new();
+    let mut fetched: Vec<(Remote, Vec<Value>, bool)> = Vec::new();
     let mut liked_tracks = Vec::new();
     for (i, r) in remote.into_iter().enumerate() {
         progress(i, total);
         match tracks(http, &r.id).await {
-            Ok(t) if r.id == LIKED_ID => liked_tracks = t,
-            Ok(t) => fetched.push((r, t)),
+            Ok((t, whole)) => {
+                summary.incomplete |= !whole;
+                if r.id == LIKED_ID {
+                    liked_tracks = t;
+                } else {
+                    fetched.push((r, t, whole));
+                }
+            }
             Err(Error::SignedOut) => return Err(Error::SignedOut),
-            Err(e) => log::warn!("Spotify playlist '{}' could not be read: {e}", r.name),
+            Err(e) => {
+                log::warn!("Spotify playlist '{}' could not be read: {e}", r.name);
+                summary.incomplete = true;
+            }
         }
     }
     progress(total, total);
 
     let now = now_ms();
+    let mut last = last_import(dir);
     crate::library::edit(dir, crate::library::PLAYLISTS, |lists| {
-        for (r, t) in fetched {
+        for (r, t, whole) in fetched {
             let id = format!("{PLAYLIST_PREFIX}{}", r.id);
-            let mut seen = std::collections::HashSet::new();
-            let t: Vec<Value> = t.into_iter().filter(|x| id_of(x).is_some_and(|i| seen.insert(i.to_string()))).collect();
+            let before = last.get(&id).cloned();
+            if whole {
+                last.insert(id.clone(), ids(&t));
+            }
             summary.songs += t.len();
             summary.playlists += 1;
             match lists.iter_mut().find(|p| id_of(p) == Some(id.as_str())) {
                 // Kept: the name, description and cover the listener may have changed in LFly.
-                Some(p) => {
-                    p["tracks"] = Value::Array(t);
-                    p["updatedAt"] = Value::from(now);
-                }
+                Some(p) => bring_in(p, t, whole, before.as_ref(), now),
                 None => {
-                    let mut p = json!({ "id": id, "name": r.name, "tracks": t, "schemaVersion": 2, "createdAt": now, "updatedAt": now });
+                    let mut p = json!({ "id": id, "name": r.name, "tracks": [], "schemaVersion": 2, "createdAt": now, "updatedAt": now });
+                    bring_in(&mut p, t, whole, None, now);
                     if let Some(o) = r.owner {
                         p["description"] = Value::from(o);
                     }
@@ -578,6 +631,9 @@ async fn sync_inner(http: &reqwest::Client, dir: &std::path::Path, progress: imp
             }
         }
     })?;
+    if let Err(e) = serde_json::to_vec(&last).map_err(std::io::Error::other).and_then(|b| crate::store::put(&dir.join(LAST_IMPORT), &b)) {
+        log::warn!("{LAST_IMPORT}: {e}");
+    }
 
     // Liked Songs are LFly's favourites. They only grow: a song liked only in LFly stays.
     summary.liked = liked_tracks.len();
@@ -595,6 +651,7 @@ async fn sync_inner(http: &reqwest::Client, dir: &std::path::Path, progress: imp
         s.last_sync_ms = Some(now);
         s.last_playlists = summary.playlists;
         s.last_liked = summary.liked;
+        s.last_incomplete = summary.incomplete;
         let _ = save(&s);
     }
     log::info!(
@@ -605,6 +662,48 @@ async fn sync_inner(http: &reqwest::Client, dir: &std::path::Path, progress: imp
         summary.new_favorites
     );
     Ok(summary)
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::bring_in;
+    use serde_json::{json, Value};
+
+    fn songs(ids: &[&str]) -> Vec<Value> {
+        ids.iter().map(|i| json!({ "id": i })).collect()
+    }
+
+    fn after(here: &[&str], spotify: &[&str], whole: bool, before: Option<&[&str]>) -> (Vec<String>, i64) {
+        let mut p = json!({ "id": "spl_1", "tracks": songs(here), "updatedAt": 1 });
+        let before = before.map(|b| b.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        bring_in(&mut p, songs(spotify), whole, before.as_ref(), 20);
+        (super::ids(p["tracks"].as_array().unwrap()), p["updatedAt"].as_i64().unwrap())
+    }
+
+    #[test]
+    fn an_import_keeps_what_was_added_here() {
+        // The first import after an update: only what Spotify cannot have is known to be from here.
+        assert_eq!(
+            after(&["spotify_a", "yt_x", "spotify_b"], &["spotify_b", "spotify_c"], true, None).0,
+            ["spotify_b", "spotify_c", "yt_x"]
+        );
+        // Later on: a was added here, b was taken out on Spotify.
+        assert_eq!(
+            after(&["spotify_a", "spotify_b", "spotify_c"], &["spotify_c"], true, Some(&["spotify_b", "spotify_c"])).0,
+            ["spotify_c", "spotify_a"]
+        );
+    }
+
+    #[test]
+    fn a_list_cut_short_takes_nothing_away() {
+        assert_eq!(after(&["spotify_a", "spotify_b"], &["spotify_b"], false, Some(&["spotify_a", "spotify_b"])).0, ["spotify_b", "spotify_a"]);
+    }
+
+    #[test]
+    fn an_import_that_brings_nothing_does_not_pass_for_a_change() {
+        assert_eq!(after(&["spotify_a", "yt_x"], &["spotify_a"], true, None).1, 1);
+        assert_eq!(after(&["spotify_a"], &["spotify_a", "spotify_b"], true, None).1, 20);
+    }
 }
 
 #[cfg(all(test, unix))]

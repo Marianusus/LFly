@@ -112,10 +112,11 @@ impl SpotifyModel {
                     Ok(Ok(summary)) => {
                         crate::sync::changed();
                         this.library.update(cx, |l, cx| l.reload(cx));
-                        Toasts::say(
-                            trf("Da Spotify: {0} playlist e {1} brani che ti piacciono", &[&summary.playlists, &summary.liked]),
-                            cx,
-                        );
+                        let mut said = trf("Da Spotify: {0} playlist e {1} brani che ti piacciono", &[&summary.playlists, &summary.liked]);
+                        if summary.incomplete {
+                            said = format!("{said}. {}", tr("Non tutto è arrivato: riprova più tardi"));
+                        }
+                        Toasts::say(said, cx);
                         this.last = Some(summary);
                     }
                     Ok(Err(sa::Error::SignedOut)) => Toasts::say(tr("L'accesso a Spotify è scaduto: collegalo di nuovo"), cx),

@@ -5,8 +5,8 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -121,7 +121,8 @@ open class YouTubeMusicClient(
                 "B" -> 1_000_000_000L
                 else -> 1L
             }
-            return (value * multiplier).toLong()
+            // Rounded: 4.1 billions is a shade less in binary, and cut it would read 4,099,999,999.
+            return Math.round(value * multiplier)
         }
 
         private fun selectBestAudioFormat(root: JsonObject): AudioFormatInfo? {
@@ -413,16 +414,22 @@ open class YouTubeMusicClient(
             ?: extractVideoId(card.optObject("title"))
             ?: return null
         val isVideo = segments.firstOrNull()?.equals("video", ignoreCase = true) == true
+        // The credits name also an artist like 883 or Maroon 5. Without them, the text: there a
+        // number is the plays, in any language.
+        val credits = ArtistCredits.fromRuns(card.optObject("subtitle")).filterNot { isGenericYouTubeArtist(it.name) }
         return YouTubeItem.Song(
             Track(
                 id = "yt_$videoId",
                 title = title,
-                artist = firstMeaningfulSegment(segments.filterNot { it.any(Char::isDigit) }).orEmpty(),
+                artist = ArtistCredits.displayName(credits)
+                    .ifBlank { firstMeaningfulSegment(segments.filterNot { it.any(Char::isDigit) }).orEmpty() },
                 album = null,
                 durationMs = 0L,
                 coverUrl = thumb,
                 provider = "YouTube",
-                isVideo = isVideo
+                isVideo = isVideo,
+                artistId = ArtistCredits.firstArtistId(credits),
+                artists = credits.takeIf { it.isNotEmpty() }
             )
         )
     }
@@ -640,9 +647,14 @@ open class YouTubeMusicClient(
     internal fun parseSearchTracks(root: JsonElement): List<Track> {
         val renderers = mutableListOf<JsonObject>()
         findResponsiveListItems(root, renderers)
-        return renderers.mapNotNull { parseTrackFromItem(it) }
+        return renderers.filterNot(::isPodcastEpisode)
+            .mapNotNull { parseTrackFromItem(it) }
             .filterNot { isGenericYouTubeArtist(it.artist) }
     }
+
+    /** An episode of a podcast: the search lists them among the songs, "Episode" in the artist's place. */
+    private fun isPodcastEpisode(row: JsonObject): Boolean =
+        "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" in collectStringField(row, "musicVideoType")
 
     private fun fetchSearchRoot(query: String?, params: String?, continuation: String? = null): JsonObject? {
         val payloadObj = JsonObject().apply {
@@ -1020,24 +1032,22 @@ open class YouTubeMusicClient(
      */
     suspend fun resolveStream(track: Track): StreamSource? = withContext(Dispatchers.IO) {
         try {
-            val requestId = track.id
             val videoId = resolveVideoId(track) ?: return@withContext null
 
             // On a mobile network YouTube caps anonymous clients after the first megabyte, so
             // there the signed request goes first; on Wi-Fi the plain one is faster and enough.
-            var probeUa = VISIONOS_UA
             val onCellular = NetworkMonitor.isOnline.value && !NetworkMonitor.isWifiOrEthernet.value
 
             var info: AudioFormatInfo? = null
             if (onCellular) {
-                info = resolveVisionOsWithToken(videoId)?.takeIf { probeStreamUrl(it.url, probeUa) }
+                info = resolveVisionOsWithToken(videoId)?.takeIf { probeStreamUrl(it.url, VISIONOS_UA) }
                 if (info != null) Log.i(TAG, "VISIONOS+PO stream resolved for $videoId")
             }
 
             // 1. Guest VISIONOS client: direct (non-ciphered) urls, no API key.
             if (info == null) {
                 info = fetchVisionOsPlayer(videoId)?.let { selectBestAudioFormat(it) }
-                if (info != null && !probeStreamUrl(info.url, probeUa)) {
+                if (info != null && !probeStreamUrl(info.url, VISIONOS_UA)) {
                     Log.w(TAG, "VISIONOS stream url refused for $videoId, trying fallback clients")
                     info = null
                 }
@@ -1047,23 +1057,19 @@ open class YouTubeMusicClient(
             //    serves the whole song on carriers that cap anonymous clients.
             if (info == null && !onCellular) {
                 val signed = resolveVisionOsWithToken(videoId)
-                if (signed != null && probeStreamUrl(signed.url, probeUa)) info = signed
+                if (signed != null && probeStreamUrl(signed.url, VISIONOS_UA)) info = signed
             }
 
-            // 3. Existing fallback chain: ANDROID_MUSIC, then IOS.
-            if (info == null) {
-                info = fetchPlayer(videoId, YtmClient.ANDROID_MUSIC)?.let { selectBestAudioFormat(it) }
-                probeUa = ANDROID_MUSIC_UA
-            }
-            if (info == null) {
-                info = fetchPlayer(videoId, YtmClient.IOS)?.let { selectBestAudioFormat(it) }
-                probeUa = IOS_UA
+            // 3. Existing fallback chain: ANDROID_MUSIC, then IOS. One that refuses, or whose url
+            //    is refused, leaves the turn to the next.
+            for ((client, userAgent) in listOf(YtmClient.ANDROID_MUSIC to ANDROID_MUSIC_UA, YtmClient.IOS to IOS_UA)) {
+                if (info != null) break
+                info = runCatching { fetchPlayer(videoId, client)?.let { selectBestAudioFormat(it) } }
+                    .onFailure { Log.w(TAG, "$client /player failed for $videoId: ${it.message}") }
+                    .getOrNull()
+                    ?.takeIf { probeStreamUrl(it.url, userAgent) }
             }
             if (info == null) return@withContext null
-            if (!probeStreamUrl(info.url, probeUa)) return@withContext null
-
-            // Discard a resolution that finished after the track changed.
-            if (track.id != requestId) return@withContext null
 
             StreamSource(
                 url = info.url,
@@ -1509,7 +1515,7 @@ open class YouTubeMusicClient(
             while (root != null && pages < 20) {
                 pages++
                 collectLibraryPlaylists(root, found)
-                val next = findString(root, "continuation") ?: break
+                val next = findContinuationToken(root) ?: break
                 root = runCatching { fetchBrowseRoot(LIBRARY_PLAYLISTS, continuation = next, account = account) }.getOrNull()
             }
             found.values.filter { it.playlistId !in NOT_LIBRARY_PLAYLISTS }
@@ -1517,8 +1523,8 @@ open class YouTubeMusicClient(
     }
 
     /** Liked Music: the songs the listener gave a thumbs up, newest first. */
-    suspend fun likedSongs(account: YouTubeAccount, onProgress: ((Int) -> Unit)? = null): Result<List<Track>> =
-        getYouTubePlaylist(LIKED_MUSIC, onProgress = onProgress, maxTracks = 5_000, account = account).map { it.tracks }
+    suspend fun likedSongs(account: YouTubeAccount): Result<YouTubePlaylistDetail> =
+        getYouTubePlaylist(LIKED_MUSIC, account = account)
 
     /** Thumbs up ([liked] true), thumbs down (false) or neither (null) on YouTube Music. */
     suspend fun rate(account: YouTubeAccount, videoId: String, liked: Boolean?): Boolean = withContext(Dispatchers.IO) {
@@ -1587,20 +1593,6 @@ open class YouTubeMusicClient(
                 for ((_, child) in obj.entrySet()) findArray(child, key)?.let { return it }
             }
             element.isJsonArray -> for (child in element.asJsonArray) findArray(child, key)?.let { return it }
-        }
-        return null
-    }
-
-    /** The first string under [key] anywhere in [element]: here, a page's next continuation token. */
-    private fun findString(element: JsonElement?, key: String): String? {
-        when {
-            element == null -> return null
-            element.isJsonObject -> {
-                val obj = element.asJsonObject
-                obj.get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.let { return it.asString }
-                for ((_, child) in obj.entrySet()) findString(child, key)?.let { return it }
-            }
-            element.isJsonArray -> for (child in element.asJsonArray) findString(child, key)?.let { return it }
         }
         return null
     }
@@ -2041,7 +2033,7 @@ open class YouTubeMusicClient(
         albumDetailCache.get(id)?.let { return@withContext Result.success(it) }
         try {
             val root = fetchBrowseRoot(id) ?: return@withContext Result.failure(IOException("Empty album browse response"))
-            val detail = parseYouTubeAlbumDetail(root)
+            val detail = parseYouTubeAlbumDetail(root, requestedId = id)
                 ?: return@withContext Result.failure(IllegalStateException("Unparseable album detail"))
             albumDetailCache.put(id, detail)
             Result.success(detail)
@@ -2166,49 +2158,50 @@ open class YouTubeMusicClient(
     }
 
     /**
-     * Fetches a full public YouTube Music playlist, following continuation tokens so that
-     * playlists larger than the first browse page are returned in their entirety (capped at
-     * [maxTracks] as a safety guard). Track entries are already playable `yt_` tracks, so no
-     * per-track resolution is required.
+     * Fetches a full YouTube Music playlist, following continuation tokens so that playlists
+     * larger than the first browse page are returned in their entirety (capped at
+     * [MAX_PLAYLIST_SONGS] as a safety guard). Track entries are already playable `yt_` tracks, so
+     * no per-track resolution is required. When a page of it cannot be read the result says so, in
+     * [YouTubePlaylistDetail.incomplete].
      */
     open suspend fun getYouTubePlaylist(
         playlistId: String,
         onProgress: ((loaded: Int) -> Unit)? = null,
-        maxTracks: Int = 2000,
         /** Set to read the playlist as the listener: needed for private ones and Liked Music. */
         account: YouTubeAccount? = null
     ): Result<YouTubePlaylistDetail> = withContext(Dispatchers.IO) {
         val raw = playlistId.trim()
         if (raw.isBlank()) return@withContext Result.failure(IllegalArgumentException("Blank playlist id"))
-        val browseId = if (raw.startsWith("VL")) raw else "VL$raw"
         try {
             val first = getYouTubePlaylistDetail(raw, account).getOrElse { return@withContext Result.failure(it) }
-            val all = LinkedHashMap<String, Track>()
-            first.tracks.forEach { all[it.id] = it }
-            onProgress?.invoke(all.size)
-
-            var token = first.continuation
-            var guard = 0
-            while (!token.isNullOrBlank() && all.size < maxTracks && guard < 60) {
-                guard++
-                val pageResult = getYouTubeSongsContinuation(browseId, token, account)
-                if (pageResult.isFailure) break
-                val page = pageResult.getOrThrow()
-                if (page.tracks.isEmpty()) break
-                var added = 0
-                page.tracks.forEach { if (all.put(it.id, it) == null) added++ }
-                onProgress?.invoke(all.size)
-                if (page.continuation.isNullOrBlank() || page.continuation == token || added == 0) break
-                token = page.continuation
-                delay(40)
-            }
-
-            Log.i(TAG, "Full playlist '$browseId' resolved to ${all.size} tracks")
-            Result.success(first.copy(tracks = all.values.toList(), continuation = null))
+            onProgress?.invoke(first.tracks.size)
+            val whole = restOfYouTubePlaylist(raw, first, account) { onProgress?.invoke(it.tracks.size) }
+            Log.i(TAG, "Playlist '$raw' resolved to ${whole.tracks.size} tracks${if (whole.incomplete) ", not to its end" else ""}")
+            Result.success(whole)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
-            Log.w(TAG, "getYouTubePlaylist failed for '$browseId': ${e.message}")
+            Log.w(TAG, "getYouTubePlaylist failed for '$raw': ${e.message}")
             Result.failure(e)
         }
+    }
+
+    /** [first] with the songs of the pages that follow it; [onPage] gets the playlist as it grows. */
+    suspend fun restOfYouTubePlaylist(
+        playlistId: String,
+        first: YouTubePlaylistDetail,
+        account: YouTubeAccount? = null,
+        onPage: (YouTubePlaylistDetail) -> Unit = {}
+    ): YouTubePlaylistDetail {
+        val bareId = playlistId.trim().removePrefix("VL")
+        // A mix goes on for as long as it is asked: a couple of hundred songs of it are enough.
+        val endless = bareId.startsWith("RD") && !bareId.startsWith("RDCLAK")
+        val songs = followSongPages(
+            first = YouTubeSongsPage(first.tracks, first.continuation),
+            maxSongs = if (endless) MAX_MIX_SONGS else MAX_PLAYLIST_SONGS,
+            onPage = { onPage(first.copy(tracks = it)) }
+        ) { token -> getYouTubeSongsContinuation("VL$bareId", token, account) }
+        return first.copy(tracks = songs.tracks, continuation = null, incomplete = songs.incomplete)
     }
 
     /** Full artist song list ("Cele mai populare melodii") via the shelf's Show-all endpoint. */
@@ -2235,7 +2228,9 @@ open class YouTubeMusicClient(
         withContext(Dispatchers.IO) {
             if (continuation.isBlank()) return@withContext Result.success(YouTubeSongsPage())
             try {
-                val root = fetchBrowseRoot(browseId.trim(), null, continuation, account)
+                // The first page may have come without the account, when the signed request was refused.
+                val signed = account?.let { runCatching { fetchBrowseRoot(browseId.trim(), null, continuation, it) }.getOrNull() }
+                val root = signed ?: fetchBrowseRoot(browseId.trim(), null, continuation)
                     ?: return@withContext Result.failure(IOException("Empty songs continuation response"))
                 Result.success(parseYouTubeSongsPage(root))
             } catch (e: Throwable) {
@@ -2635,7 +2630,7 @@ open class YouTubeMusicClient(
             ?.let { extractRunsText(it.optObject("subscriberCountText")).trim() }
             .orEmpty()
         val subtitle = listenerText.ifBlank {
-            subscriberText.takeIf { it.isNotBlank() }?.let { "$it iscritti" }.orEmpty()
+            subscriberText.takeIf { it.isNotBlank() }?.let { "$it subscribers" }.orEmpty()
         }
         val artist = YouTubeArtist(
             browseId = browseId,
@@ -2658,7 +2653,7 @@ open class YouTubeMusicClient(
         )
     }
 
-    internal fun parseYouTubeAlbumDetail(root: JsonElement): YouTubeAlbumDetail? {
+    internal fun parseYouTubeAlbumDetail(root: JsonElement, requestedId: String? = null): YouTubeAlbumDetail? {
         val header = collectRenderers(root, "musicDetailHeaderRenderer").firstOrNull()
             ?: collectRenderers(root, "musicResponsiveHeaderRenderer").firstOrNull()
             ?: return null
@@ -2677,10 +2672,13 @@ open class YouTubeMusicClient(
         val segments = headerLine.split('•').map { it.trim() }.filter { it.isNotBlank() }
         val artist = strapline.takeIf { it.isNotBlank() } ?: firstMeaningfulSegment(segments)
         val year = firstYear(headerLine)
-        val type = segments.firstOrNull { seg -> seg.any { it.isLetter() } && !Regex("^\\d{4}$").matches(seg) }
+        // "Album", "Single" or "EP": the first words of the line are the artist's name.
+        val type = segments.firstOrNull(::isKindWord)
         val trackCount = parseTrackCount(extractRunsText(header.optObject("secondSubtitle")))
 
-        val browseId = collectStringField(header, "browseId").firstOrNull { it.startsWith("MPRE") }
+        // The page does not state its own id: the ids in it are of the other editions of the album.
+        val browseId = requestedId?.takeIf { it.startsWith("MPRE") }
+            ?: collectStringField(header, "browseId").firstOrNull { it.startsWith("MPRE") }
             ?: collectStringField(root, "browseId").firstOrNull { it.startsWith("MPRE") }
             ?: firstBrowseEndpointDeep(header)?.optString("browseId")?.takeIf { it.startsWith("MPRE") }
         val playlistId = collectStringField(root, "playlistId").firstOrNull()
@@ -2733,7 +2731,8 @@ open class YouTubeMusicClient(
             ?: collectRenderers(root, "musicVisualHeaderRenderer").firstOrNull()
             ?: collectRenderers(root, "musicImmersiveHeaderRenderer").firstOrNull()
 
-        val tracks = parsePlaylistTracks(root)
+        val songs = parseYouTubeSongsPage(root)
+        val tracks = songs.tracks
         val headerTitle = header?.let { extractRunsText(it.optObject("title")).trim() }.orEmpty()
         val title = headerTitle.ifBlank { fallbackTitle?.trim().orEmpty() }
         if (title.isBlank() && tracks.isEmpty()) return null
@@ -2762,15 +2761,7 @@ open class YouTubeMusicClient(
             trackCount = trackCount,
             thumbnailUrl = thumb
         )
-        return YouTubePlaylistDetail(playlist, tracks, playlistContinuation(root))
-    }
-
-    /** Continuation token scoped to the playlist shelf, falling back to a deep search. */
-    private fun playlistContinuation(root: JsonElement): String? {
-        collectRenderers(root, "musicPlaylistShelfRenderer").firstOrNull()?.let { shelf ->
-            findContinuationToken(shelf)?.let { return it }
-        }
-        return findContinuationToken(root)
+        return YouTubePlaylistDetail(playlist, tracks, songs.continuation)
     }
 
     private fun parseArtistTopTracks(root: JsonElement): List<Track> {
@@ -2927,44 +2918,38 @@ open class YouTubeMusicClient(
         return emptyList()
     }
 
-    private fun parsePlaylistTracks(root: JsonElement): List<Track> {
-        for (shelf in collectRenderers(root, "musicPlaylistShelfRenderer")) {
-            val tracks = collectRenderers(shelf, "musicResponsiveListItemRenderer")
-                .mapNotNull { parseTrackFromItem(it) }
-            if (tracks.isNotEmpty()) return tracks
+    /**
+     * A page of a song list: the shelf of a playlist or of an artist's songs, or what follows it,
+     * which comes as bare rows. The next page is the one the list itself names: the page around it
+     * names one too, but of the songs YouTube suggests adding, which are not in the list.
+     */
+    internal fun parseYouTubeSongsPage(root: JsonElement): YouTubeSongsPage {
+        fun page(list: JsonElement) = YouTubeSongsPage(
+            tracks = collectRenderers(list, "musicResponsiveListItemRenderer").mapNotNull { parseTrackFromItem(it) },
+            continuation = findContinuationToken(list)
+        )
+        collectRenderers(root, "musicPlaylistShelfRenderer").firstOrNull()?.let { return page(it) }
+        collectRenderers(root, "musicShelfRenderer").forEach { shelf ->
+            page(shelf).takeIf { it.tracks.isNotEmpty() }?.let { return it }
         }
-        return parseFirstShelfTracks(root)
+        val answer = root.asJsonObjectOrNull() ?: return YouTubeSongsPage()
+        val following = answer.arrayOrNull("onResponseReceivedActions")
+            ?: answer.objectOrNull("continuationContents")
+                ?.let { it.objectOrNull("musicPlaylistShelfContinuation") ?: it.objectOrNull("musicShelfContinuation") }
+        return following?.let(::page) ?: YouTubeSongsPage()
     }
 
-    /** Parses a full artist songs page (tracks + real continuation token, if any). */
-    internal fun parseYouTubeSongsPage(root: JsonElement): YouTubeSongsPage =
-        YouTubeSongsPage(parsePlaylistTracks(root), findContinuationToken(root))
-
-    /** Deep-searches a search/browse response for the first real continuation token. */
-    internal fun findContinuationToken(root: JsonElement): String? {
-        var result: String? = null
-        fun walk(el: JsonElement) {
-            if (result != null) return
-            when {
-                el.isJsonObject -> {
-                    for ((k, v) in el.asJsonObject.entrySet()) {
-                        if (result != null) break
-                        if ((k == "continuation" || k == "token") && v.isJsonPrimitive && v.asJsonPrimitive.isString) {
-                            result = v.asString
-                        } else if (v.isJsonObject || v.isJsonArray) {
-                            walk(v)
-                        }
-                    }
-                }
-                el.isJsonArray -> for (c in el.asJsonArray) {
-                    if (result != null) break
-                    walk(c)
-                }
-            }
+    /**
+     * The token of the page after [root], a search or browse response or a list in one. Only what
+     * really holds one is read, so a stray "token" field is never followed.
+     */
+    internal fun findContinuationToken(root: JsonElement): String? =
+        collectRenderers(root, "continuationItemRenderer").firstNotNullOfOrNull { item ->
+            item.optObject("continuationEndpoint")?.optObject("continuationCommand")
+                ?.optString("token")?.takeIf { it.isNotBlank() }
+        } ?: collectRenderers(root, "nextContinuationData").firstNotNullOfOrNull { next ->
+            next.optString("continuation")?.takeIf { it.isNotBlank() }
         }
-        walk(root)
-        return result
-    }
 
     /** Reads the "Show all songs" browse endpoint from the artist "Top songs" shelf. */
     private fun parseArtistSongsEndpoint(root: JsonElement): Pair<String?, String?>? {

@@ -608,6 +608,7 @@ pub const ROWS: &[(&str, &str, &str)] = &[
     ("Porta in LFly le tue playlist e i brani che ti piacciono su Spotify. Si apre la pagina di accesso di Spotify; LFly tiene solo la sessione, su questo computer. Ogni brano viene cercato su YouTube Music quando lo ascolti.", "Brings your Spotify playlists and liked songs into LFly. Spotify's sign-in page opens; LFly keeps only the session, on this computer. Each song is found on YouTube Music when you play it.", "Aduce în LFly playlisturile și melodiile apreciate din Spotify. Se deschide pagina de conectare Spotify; LFly păstrează doar sesiunea, pe acest computer. Fiecare melodie este căutată pe YouTube Music când o asculți."),
     ("Account Spotify", "Spotify account", "Cont Spotify"),
     ("Ultima importazione: {0} playlist, {1} brani che ti piacciono", "Last import: {0} playlists, {1} liked songs", "Ultimul import: {0} playlisturi, {1} melodii apreciate"),
+    ("Non tutto è arrivato: riprova più tardi", "Not everything came through: try again later", "Nu a ajuns totul: încearcă din nou mai târziu"),
     ("Importa ora", "Import now", "Importă acum"),
     ("Sicuro? Scollega", "Sure? Disconnect", "Sigur? Deconectează"),
     ("Manca lfly-web accanto all'app: questa versione non può aprire la pagina di Spotify.", "lfly-web is missing next to the app: this build can't open Spotify's page.", "lfly-web lipsește lângă aplicație: această versiune nu poate deschide pagina Spotify."),

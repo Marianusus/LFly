@@ -41,7 +41,7 @@ class ArtistRealPayloadTest {
         assertTrue(
             "audience text must come from the payload, not be invented",
             subtitle.contains("monthly audience", ignoreCase = true) ||
-                subtitle.contains("iscritti", ignoreCase = true)
+                subtitle.contains("subscribers", ignoreCase = true)
         )
         assertEquals(10, detail.videos.size)
     }
@@ -60,7 +60,7 @@ class ArtistRealPayloadTest {
             """{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"vidS%08d"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Song $i"},{"text":" • "},{"text":"3:0$i"}]}}}]}}""".format(i)
         }
         val cont = """{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"TOKEN_NEXT"}}}}"""
-        val valid = """{"contents":[{"musicPlaylistShelfRenderer":{"contents":[$items]}},$cont]}"""
+        val valid = """{"contents":[{"musicPlaylistShelfRenderer":{"contents":[$items,$cont]}}]}"""
         val page = client.parseYouTubeSongsPage(com.google.gson.JsonParser.parseString(valid))
         assertEquals(6, page.tracks.size)
         assertEquals("TOKEN_NEXT", page.continuation)

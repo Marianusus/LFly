@@ -87,6 +87,8 @@ android {
             // LFly Connect's wire protocol, shared with the desktop app.
             java.srcDir("../connect/protocol")
         }
+        // YouTube Music's answers, as saved for the desktop's parsers: the phone reads the same pages.
+        getByName("test") { resources.srcDir("../desktop/crates/lfly-yt/tests/fixtures") }
     }
     androidResources {
         // The model is copied to disk once; compressing it would only slow that copy.

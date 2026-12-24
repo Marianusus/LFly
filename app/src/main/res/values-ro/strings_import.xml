@@ -19,6 +19,9 @@
     <string name="import_error_title">Importul a eșuat</string>
     <string name="import_initializing">Se inițializează...</string>
     <string name="import_error_fetch_playlist">Nu se poate prelua playlistul</string>
+    <string name="import_error_link">Acesta nu este linkul unui playlist YouTube Music.</string>
+    <string name="import_error_no_songs">Nu am găsit nicio melodie. Verifică dacă playlistul este public sau nelistat.</string>
+    <string name="import_error_incomplete">O parte din playlist nu a ajuns. Verifică conexiunea și încearcă din nou.</string>
     <string name="import_action_transfer">Transferă</string>
     <string name="import_action_cancel">Anulează</string>
     <string name="import_action_play_now">Ascultă acum</string>

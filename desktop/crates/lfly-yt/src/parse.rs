@@ -466,9 +466,19 @@ fn tracks_in_obj(root: &Obj) -> Vec<Track> {
 
 // --- search ------------------------------------------------------------------------------------
 
-/// Song and video rows of a search page.
+/// Song and video rows of a search page. The episodes of podcasts it lists among them are left
+/// out: they would read as songs by "Episode".
 pub fn search_tracks(root: &Value) -> Vec<Track> {
-    tracks_in(root).into_iter().filter(|t| !is_generic_artist(&t.artist)).collect()
+    collect(root, "musicResponsiveListItemRenderer")
+        .into_iter()
+        .filter(|r| {
+            !collect_in(r, "watchEndpointMusicConfig")
+                .iter()
+                .any(|c| string(c, "musicVideoType").as_deref() == Some("MUSIC_VIDEO_TYPE_PODCAST_EPISODE"))
+        })
+        .filter_map(track_from_item)
+        .filter(|t| !is_generic_artist(&t.artist))
+        .collect()
 }
 
 /// Typeahead strings from `get_search_suggestions`.
@@ -1336,15 +1346,14 @@ pub fn playlist_page(root: &Value, requested_id: Option<&str>) -> Option<(Playli
     Some((PlaylistPage { playlist, description: description_of(root, Some(header)), tracks }, continuation))
 }
 
-/// A continuation page of a playlist or song list. Continuation responses carry
-/// the rows directly (no shelf), so every list row is read.
+/// A page of a playlist or song list. Continuation responses carry the rows directly (no shelf),
+/// so every list row is read. The next page is the one the list itself names: the page around it
+/// may name another, of what YouTube suggests.
 pub fn tracks_page(root: &Value) -> TracksPage {
-    let shelf = collect(root, "musicPlaylistShelfRenderer").into_iter().next();
-    let tracks = match shelf {
-        Some(s) => shelf_tracks(s),
-        None => tracks_in(root),
-    };
-    TracksPage { tracks, continuation: continuation_token(root) }
+    match collect(root, "musicPlaylistShelfRenderer").into_iter().next() {
+        Some(s) => TracksPage { tracks: shelf_tracks(s), continuation: continuation_token(&Value::Object(s.clone())) },
+        None => TracksPage { tracks: tracks_in(root), continuation: continuation_token(root) },
+    }
 }
 
 // --- home --------------------------------------------------------------------------------------

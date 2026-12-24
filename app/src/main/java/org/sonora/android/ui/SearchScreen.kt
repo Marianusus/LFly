@@ -1327,9 +1327,9 @@ private fun YouTubeArtistCard(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
-            if (!artist.subtitle.isNullOrBlank()) {
+            artist.audience()?.let {
                 Text(
-                    text = artist.subtitle,
+                    text = it,
                     style = MaterialTheme.typography.labelSmall.copy(color = SonoraTextTertiary),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

@@ -27,4 +27,5 @@
     <string name="yt_library_sync_playlist">Playlistul %1$d din %2$d…</string>
     <string name="yt_library_sync_failed">Nereușit: atinge pentru a reîncerca</string>
     <string name="yt_library_sync_done">%1$d playlisturi · %2$d aprecieri · %3$s</string>
+    <string name="library_sync_incomplete">%1$s\nNu a ajuns totul: atinge pentru a reîncerca</string>
 </resources>

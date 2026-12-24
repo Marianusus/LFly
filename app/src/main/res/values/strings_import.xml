@@ -19,6 +19,9 @@
     <string name="import_error_title">Importazione non riuscita</string>
     <string name="import_initializing">Inizializzazione...</string>
     <string name="import_error_fetch_playlist">Impossibile recuperare la playlist</string>
+    <string name="import_error_link">Questo non è il link di una playlist di YouTube Music.</string>
+    <string name="import_error_no_songs">Nessun brano trovato. Controlla che la playlist sia pubblica o non in elenco.</string>
+    <string name="import_error_incomplete">Una parte della playlist non è arrivata. Controlla la connessione e riprova.</string>
     <string name="import_action_transfer">Trasferisci</string>
     <string name="import_action_cancel">Annulla</string>
     <string name="import_action_play_now">Ascolta ora</string>

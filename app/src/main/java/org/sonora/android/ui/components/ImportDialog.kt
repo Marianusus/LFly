@@ -1,5 +1,6 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.plainWords
 import org.sonora.android.ui.theme.dialogEnter
 
 import androidx.compose.foundation.background
@@ -579,7 +580,7 @@ fun YouTubeImportBody(
                                         },
                                         onFailure = { err ->
                                             importState = YouTubeImportState.Error(
-                                                err.message ?: appContext.getString(R.string.import_error_fetch_playlist)
+                                                appContext.plainWords(err, R.string.import_error_fetch_playlist)
                                             )
                                         }
                                     )

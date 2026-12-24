@@ -66,13 +66,17 @@ data class TrackMetadata(
     val artists: List<ArtistCredit>? = null,
 )
 
-/** Overlays resolved metadata without discarding playback identity or stream state. */
+/**
+ * Overlays resolved metadata without discarding playback identity or stream state. The title and
+ * the artist stay the track's own: for a video the player gives the raw ones ("DaftPunkVEVO",
+ * "Daft Punk - Get Lucky (Official Audio)…").
+ */
 fun Track.withMetadata(metadata: TrackMetadata?): Track {
     metadata ?: return this
     return copy(
-        title = metadata.title?.takeIf { it.isNotBlank() } ?: title,
-        artist = metadata.artist?.takeIf { it.isNotBlank() } ?: artist,
-        artistId = metadata.artistId ?: artistId,
+        title = title.ifBlank { metadata.title.orEmpty() },
+        artist = artist.ifBlank { metadata.artist.orEmpty() },
+        artistId = artistId ?: metadata.artistId,
         album = metadata.album?.takeIf { it.isNotBlank() } ?: album,
         albumId = metadata.albumId ?: albumId,
         durationMs = metadata.durationMs?.takeIf { it > 0L } ?: durationMs,
@@ -82,8 +86,8 @@ fun Track.withMetadata(metadata: TrackMetadata?): Track {
         artists = ArtistCredits.merge(
             existing = artists,
             incoming = metadata.artists,
-            legacyName = metadata.artist?.takeIf { it.isNotBlank() } ?: artist,
-            legacyArtistId = metadata.artistId ?: artistId,
+            legacyName = artist.ifBlank { metadata.artist.orEmpty() },
+            legacyArtistId = artistId ?: metadata.artistId,
         ),
     )
 }

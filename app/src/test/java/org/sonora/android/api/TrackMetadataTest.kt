@@ -57,6 +57,24 @@ class TrackMetadataTest {
     }
 
     @Test
+    fun theVideosRawTitleAndChannelDoNotReplaceTheSongs() {
+        val song = Track(id = "yt_h5EofwRzit0", title = "Get Lucky", artist = "Daft Punk", album = null, durationMs = 0L, coverUrl = null, artistId = "UCRr1xG_2WIDs18a6cIiCxeA")
+        val metadata = TrackMetadata(
+            title = "Daft Punk - Get Lucky (Official Audio) ft. Pharrell Williams, Nile Rodgers",
+            artist = "DaftPunkVEVO",
+            artistId = "UCsVcseUYbYjldc-XgcsiEbg",
+            durationMs = 248_000L,
+        )
+        val shown = song.withMetadata(metadata)
+        assertEquals("Get Lucky", shown.title)
+        assertEquals("Daft Punk", shown.artist)
+        assertEquals("UCRr1xG_2WIDs18a6cIiCxeA", shown.artistId)
+        assertEquals(248_000L, shown.durationMs)
+        // Where the song has none, they are better than nothing.
+        assertEquals("DaftPunkVEVO", song.copy(artist = "", artistId = null).withMetadata(metadata).artist)
+    }
+
+    @Test
     fun missingDatesLeaveYearNull() {
         val root = JsonParser.parseString(
             """{"videoDetails":{"title":"Track","author":"Artist","lengthSeconds":"10"}}"""

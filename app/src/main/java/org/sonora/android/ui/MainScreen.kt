@@ -573,7 +573,6 @@ fun MainScreen(
     }
 
     val mainDetailNotAvailable = stringResource(R.string.main_detail_not_available)
-    val mainImportFailed = stringResource(R.string.main_import_failed)
     val mainContextTopEu = stringResource(R.string.main_context_top_eu)
     val mainContextTop50 = stringResource(R.string.main_context_top_50)
     val mainContextYoutubeMusic = stringResource(R.string.main_context_youtube_music)
@@ -1519,7 +1518,7 @@ fun MainScreen(
                         val artist = detail?.artist
                         YouTubeDetailScreen(
                             headerTitle = artist?.name ?: dest.name.orEmpty(),
-                            headerSubtitle = artist?.subtitle,
+                            headerSubtitle = artist?.audience(),
                             coverUrl = artist?.thumbnailUrl,
                             tracks = detail?.topTracks.orEmpty(),
                             albums = detail?.albums.orEmpty(),
@@ -1666,19 +1665,15 @@ fun MainScreen(
                                 else viewModel.playTrack(track, mainContextYoutubeMusic)
                             },
                             onFavoriteToggle = { track -> viewModel.toggleFavorite(track) },
-                            onPlayAll = { detail?.let { viewModel.playQueue(it.tracks, 0, activityContext.getString(R.string.main_context_playlist_fmt, playlist?.title.orEmpty())) } },
-                            onShuffle = { detail?.let { viewModel.playQueue(it.tracks.shuffled(), 0, activityContext.getString(R.string.main_context_playlist_fmt, playlist?.title.orEmpty())) } },
+                            onPlayAll = { viewModel.withWholeYouTubePlaylist { viewModel.playQueue(it, 0, activityContext.getString(R.string.main_context_playlist_fmt, playlist?.title.orEmpty())) } },
+                            onShuffle = { viewModel.withWholeYouTubePlaylist { viewModel.playQueue(it.shuffled(), 0, activityContext.getString(R.string.main_context_playlist_fmt, playlist?.title.orEmpty())) } },
                             onRetry = { viewModel.loadYouTubePlaylistDetail(dest.playlistId, dest.title) },
                             onAddToQueue = { track -> viewModel.addToQueue(track) },
                                     onPlayNextTrack = { track -> viewModel.addToQueueNext(track) },
                             onAddToPlaylist = { track -> viewModel.showAddToPlaylistDialog(track) },
                             downloadProgress = ytPlaylistDownloadProgress,
-                            onToggleCollectionDownload = {
-                                ytPlaylistTracks.takeIf { it.isNotEmpty() }?.let(viewModel::toggleCollectionDownload)
-                            },
-                            onAddCollectionToQueue = {
-                                ytPlaylistTracks.takeIf { it.isNotEmpty() }?.let(viewModel::addToQueue)
-                            },
+                            onToggleCollectionDownload = { viewModel.withWholeYouTubePlaylist(viewModel::toggleCollectionDownload) },
+                            onAddCollectionToQueue = { viewModel.withWholeYouTubePlaylist { viewModel.addToQueue(it) } },
                             sourceActions = trackSourceActions,
                             onSaveToLibrary = {
                                 val id = dest.playlistId
@@ -1695,7 +1690,7 @@ fun MainScreen(
                                             },
                                             onFailure = { err ->
                                                 snackbarHostState.showSnackbar(
-                                                    err.message ?: mainImportFailed
+                                                    activityContext.plainWords(err, R.string.main_import_failed)
                                                 )
                                             }
                                         )

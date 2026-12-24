@@ -6,10 +6,13 @@ package org.sonora.android.account
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,10 +26,11 @@ import org.sonora.android.R
 import org.sonora.android.api.ArtistCredit
 import org.sonora.android.api.ArtistCredits
 import org.sonora.android.api.HttpClientProvider
+import org.sonora.android.api.SongList
 import org.sonora.android.api.Track
 import org.sonora.android.auth.SpotifyAuth
 import org.sonora.android.data.MusicRepository
-import org.sonora.android.data.Playlist
+import java.io.File
 
 /** A playlist in the listener's Spotify library. */
 data class SpotifyPlaylistRef(val id: String, val name: String, val owner: String?, val imageUrl: String?)
@@ -38,6 +42,7 @@ internal object SpotifyWebApi {
     private const val PLAYLIST = "346811f856fb0b7e4f6c59f8ebea78dd081c6e2fb01b77c954b26259d5fc6763"
     private const val LIKED = "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240"
     const val LIKED_ID = "liked"
+    const val TRACK_PREFIX = "spotify_"
     const val LIKED_COVER = "https://misc.scdn.co/liked-songs/liked-songs-640.png"
     private val JSON = "application/json; charset=utf-8".toMediaType()
 
@@ -100,7 +105,7 @@ internal object SpotifyWebApi {
     }
 
     /** Every song of a playlist ([LIKED_ID] for Liked Songs), as LFly tracks resolved when played. */
-    suspend fun tracks(playlistId: String): List<Track> {
+    suspend fun tracks(playlistId: String): SongList {
         val headers = headers()
         val all = ArrayList<Track>()
         var offset = 0
@@ -126,9 +131,10 @@ internal object SpotifyWebApi {
                 track(data, wrapper.optString("_uri"))?.let { all += it }
             }
             offset += items.length()
-            if (items.length() == 0 || offset >= content.optInt("totalCount", offset)) break
+            val total = content.optInt("totalCount", offset)
+            if (items.length() == 0 || offset >= total) return SongList(all, incomplete = offset < total)
+            currentCoroutineContext().ensureActive()
         }
-        return all
     }
 
     private fun track(data: JSONObject, wrapperUri: String): Track? {
@@ -142,7 +148,7 @@ internal object SpotifyWebApi {
         val duration = (data.optJSONObject("trackDuration") ?: data.optJSONObject("duration"))?.optLong("totalMilliseconds") ?: 0L
         val artist = artists.joinToString(", ")
         return Track(
-            id = "spotify_" + uri.substringAfterLast(':'),
+            id = TRACK_PREFIX + uri.substringAfterLast(':'),
             title = title,
             artist = artist,
             album = album?.optString("name")?.takeIf { it.isNotBlank() },
@@ -202,9 +208,9 @@ internal object SpotifyWebApi {
 /**
  * Brings the listener's Spotify playlists into LFly as native playlists with the id
  * `spl_<playlist id>`: a second import updates them instead of making copies. Liked Songs join the
- * favourites. Songs keep
- * their Spotify ids and are matched to a playable stream when played, as a playlist imported from a
- * link already is.
+ * favourites. Songs keep their Spotify ids and are matched to a playable stream when played, as a
+ * playlist imported from a link already is. A song added to one of these playlists in LFly stays in
+ * it: see [importedPlaylist].
  */
 class SpotifyLibrarySync private constructor(private val context: Context) {
     companion object {
@@ -213,6 +219,7 @@ class SpotifyLibrarySync private constructor(private val context: Context) {
         private const val KEY_LAST_SYNC = "last_sync_at"
         private const val KEY_LAST_PLAYLISTS = "last_playlists"
         private const val KEY_LAST_SONGS = "last_liked"
+        private const val KEY_INCOMPLETE = "last_incomplete"
         const val PLAYLIST_PREFIX = "spl_"
 
         @Volatile
@@ -227,13 +234,15 @@ class SpotifyLibrarySync private constructor(private val context: Context) {
     private val repository = MusicRepository.getInstance(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val lastImport = LastImport(File(context.filesDir, "imported_spotify.json"))
     private var job: Job? = null
 
     private val _state = MutableStateFlow(
         LibrarySyncState(
             lastSyncAt = prefs.getLong(KEY_LAST_SYNC, 0L).takeIf { it > 0 },
             lastPlaylists = prefs.getInt(KEY_LAST_PLAYLISTS, 0),
-            lastLiked = prefs.getInt(KEY_LAST_SONGS, 0)
+            lastLiked = prefs.getInt(KEY_LAST_SONGS, 0),
+            incomplete = prefs.getBoolean(KEY_INCOMPLETE, false)
         )
     )
 
@@ -252,6 +261,7 @@ class SpotifyLibrarySync private constructor(private val context: Context) {
         job = scope.launch {
             _state.value = _state.value.copy(running = true, failed = false, playlistIndex = 0, playlistCount = 0)
             try {
+                repository.awaitLibraryLoaded()
                 if (SpotifyAuth.account.value?.name.isNullOrBlank()) {
                     runCatching { SpotifyWebApi.profile() }.getOrNull()?.let { (name, avatar) -> SpotifyAuth.updateProfile(name, avatar) }
                 }
@@ -260,13 +270,18 @@ class SpotifyLibrarySync private constructor(private val context: Context) {
                 var imported = 0
                 var songs = 0
                 var liked = 0
+                var incomplete = false
                 playlists.forEachIndexed { index, remote ->
                     _state.value = _state.value.copy(playlistIndex = index + 1)
-                    val tracks = runCatching { SpotifyWebApi.tracks(remote.id) }.getOrElse {
-                        if (it is SpotifyWebApi.SignedOut) throw it
+                    val list = runCatching { SpotifyWebApi.tracks(remote.id) }.getOrElse {
+                        if (it is SpotifyWebApi.SignedOut || it is CancellationException) throw it
                         Log.w(TAG, "Playlist '${remote.name}' could not be read: ${it.message}")
+                        incomplete = true
                         return@forEachIndexed
                     }
+                    currentCoroutineContext().ensureActive()
+                    if (list.incomplete) incomplete = true
+                    val tracks = list.tracks
                     if (remote.id == SpotifyWebApi.LIKED_ID) {
                         // Spotify's Liked Songs are LFly's favourites, not a playlist. They only grow:
                         // a song liked only in LFly stays.
@@ -277,18 +292,20 @@ class SpotifyLibrarySync private constructor(private val context: Context) {
                     }
                     val id = PLAYLIST_PREFIX + remote.id
                     val existing = repository.playlists.value.firstOrNull { it.id == id }
-                    val now = System.currentTimeMillis()
-                    repository.savePlaylist(
-                        Playlist(
-                            id = id,
-                            name = existing?.name?.takeIf { it.isNotBlank() } ?: remote.name,
-                            description = existing?.description ?: remote.owner,
-                            coverUrl = existing?.coverUrl ?: remote.imageUrl,
-                            tracks = tracks.distinctBy { it.id },
-                            createdAt = existing?.createdAt ?: now,
-                            updatedAt = now
-                        )
+                    val playlist = importedPlaylist(
+                        existing = existing,
+                        id = id,
+                        name = remote.name,
+                        description = existing?.description ?: remote.owner,
+                        cover = remote.imageUrl,
+                        songs = tracks,
+                        whole = !list.incomplete,
+                        before = lastImport[id],
+                        trackPrefix = SpotifyWebApi.TRACK_PREFIX,
+                        now = System.currentTimeMillis()
                     )
+                    if (playlist != existing) repository.savePlaylist(playlist)
+                    if (!list.incomplete) lastImport[id] = tracks.mapTo(HashSet()) { it.id }
                     imported++
                     songs += tracks.size
                 }
@@ -298,9 +315,13 @@ class SpotifyLibrarySync private constructor(private val context: Context) {
                     repository.deletePlaylist(old.id)
                 }
                 val now = System.currentTimeMillis()
-                prefs.edit().putLong(KEY_LAST_SYNC, now).putInt(KEY_LAST_PLAYLISTS, imported).putInt(KEY_LAST_SONGS, liked).apply()
+                prefs.edit().putLong(KEY_LAST_SYNC, now).putInt(KEY_LAST_PLAYLISTS, imported).putInt(KEY_LAST_SONGS, liked)
+                    .putBoolean(KEY_INCOMPLETE, incomplete).apply()
                 Log.i(TAG, "Spotify library imported: $imported playlists, $songs songs, $liked liked")
-                _state.value = LibrarySyncState(lastSyncAt = now, lastPlaylists = imported, lastLiked = liked)
+                _state.value = LibrarySyncState(lastSyncAt = now, lastPlaylists = imported, lastLiked = liked, incomplete = incomplete)
+            } catch (e: CancellationException) {
+                // The account was disconnected: [reset] has already said so.
+                throw e
             } catch (e: SpotifyWebApi.SignedOut) {
                 Log.w(TAG, "Spotify refused the saved login")
                 SpotifyAuth.markExpired()
@@ -308,6 +329,8 @@ class SpotifyLibrarySync private constructor(private val context: Context) {
             } catch (e: Exception) {
                 Log.w(TAG, "Spotify import failed: ${e.message}")
                 _state.value = _state.value.copy(running = false, failed = true)
+            } finally {
+                lastImport.save()
             }
         }
     }

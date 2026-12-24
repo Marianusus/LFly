@@ -27,6 +27,8 @@ fn general_search_tracks_and_top_result() {
     assert_playable_ids(&tracks);
     assert!(tracks.iter().all(|t| !parse::is_generic_artist(&t.artist)));
     assert!(tracks.iter().any(|t| t.artist == "Daft Punk" && t.streams.unwrap_or(0) > 1_000_000));
+    // The page lists episodes of podcasts too, which are not songs.
+    assert!(tracks.iter().all(|t| t.artist != "Episode" && !t.title.contains("Lose Yourself To Dance / Get Lucky")));
 
     match parse::search_top_result(&root) {
         Some(MediaItem::Artist(a)) => {
@@ -186,6 +188,30 @@ fn playlist_page_and_continuation() {
     assert_playable_ids(&next.tracks);
     assert!(next.continuation.is_none());
     assert!(next.tracks.iter().all(|t| !p.tracks.iter().any(|f| f.id == t.id)));
+}
+
+/// The page around a playlist names a page of its own: the songs YouTube suggests for it.
+#[test]
+fn suggested_songs_are_not_the_playlists() {
+    fn end_the_list(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(o) => {
+                if let Some(rows) = o.get_mut("musicPlaylistShelfRenderer").and_then(|s| s.get_mut("contents")).and_then(|c| c.as_array_mut()) {
+                    rows.retain(|r| r.get("continuationItemRenderer").is_none());
+                }
+                o.values_mut().for_each(end_the_list);
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(end_the_list),
+            _ => {}
+        }
+    }
+    let mut page = load("playlist_big.json");
+    end_the_list(&mut page);
+    assert!(page.to_string().contains("nextContinuationData"), "the page around it still names one");
+    assert!(parse::playlist_page(&page, None).unwrap().1.is_none());
+    let songs = parse::tracks_page(&page);
+    assert_eq!(songs.tracks.len(), 100);
+    assert!(songs.continuation.is_none());
 }
 
 #[test]

@@ -6,4 +6,5 @@
     <string name="vm_error_load_songs">Impossibile caricare i brani</string>
     <string name="vm_error_load_artist_profile">Impossibile caricare il profilo dell\'artista</string>
     <string name="vm_error_load_album_details">Impossibile caricare i dettagli dell\'album</string>
+    <string name="error_no_connection">Controlla la connessione e riprova.</string>
 </resources>
