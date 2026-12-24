@@ -12,6 +12,9 @@ import okhttp3.Request
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+/** The server answered, with a status that is not a success. */
+class HttpStatusException(val code: Int, message: String) : IOException(message)
+
 /**
  * Shared HTTP client provider configured for music streaming, low latency, and connection reuse.
  */
@@ -130,7 +133,7 @@ object HttpClientProvider {
                             if (!resp.isSuccessful) {
                                 if (continuation.isActive) {
                                     continuation.resumeWith(
-                                        Result.success(Result.failure(IOException("HTTP ${resp.code}: ${resp.message} for $url")))
+                                        Result.success(Result.failure(HttpStatusException(resp.code, "HTTP ${resp.code}: ${resp.message} for $url")))
                                     )
                                 }
                             } else {

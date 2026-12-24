@@ -233,7 +233,7 @@ object DownloadManager {
      * Returns the stored lyrics immediately when present (unless [force]), otherwise performs
      * the same network lookup the player uses. A `null` result means a retryable failure and is
      * reflected as [OfflineLyricsStatus.ERROR]; a negative marker ([OfflineLyrics.notFound]) is
-     * written to disk and returned as a normal result.
+     * written to disk and returned as a normal result. Neither takes away lyrics already saved.
      */
     suspend fun fetchLyricsNow(
         track: Track,
@@ -244,12 +244,10 @@ object DownloadManager {
         val canonical = canonicalTrackFor(track) ?: track
         val store = DownloadLyricsStore.default(context)
 
-        if (!force) {
-            val existing = withContext(Dispatchers.IO) { store.read(canonical.id) }
-            if (existing != null && !existing.notFound) {
-                recordLyrics(canonical.id, existing)
-                return existing
-            }
+        val saved = withContext(Dispatchers.IO) { store.read(canonical.id) }?.takeIf { it.lyrics != null }
+        if (saved != null && !force) {
+            recordLyrics(canonical.id, saved)
+            return saved
         }
 
         _lyricsStates.update {
@@ -271,19 +269,23 @@ object DownloadManager {
                 )
             }
             if (result == null) {
-                _lyricsStates.update {
-                    it + (canonical.id to OfflineLyricsInfo(OfflineLyricsStatus.ERROR))
+                if (saved != null) {
+                    recordLyrics(canonical.id, saved)
+                } else {
+                    _lyricsStates.update {
+                        it + (canonical.id to OfflineLyricsInfo(OfflineLyricsStatus.ERROR))
+                    }
                 }
                 return null
             }
-            withContext(Dispatchers.IO) { store.write(canonical.id, result) }
-            recordLyrics(canonical.id, result)
             Log.i(TAG, "Lyrics for '${canonical.title}': ${if (result.notFound) "not found" else result.source}")
-            return result
+            // The source asked for now has none: the lyrics already saved stay.
+            val kept = if (result.notFound && saved != null) saved else result
+            if (kept !== saved) withContext(Dispatchers.IO) { store.write(canonical.id, kept) }
+            recordLyrics(canonical.id, kept)
+            return kept
         } catch (cancelled: CancellationException) {
-            _lyricsStates.update {
-                it + (canonical.id to OfflineLyricsInfo(OfflineLyricsStatus.NONE))
-            }
+            _lyricsStates.update { it + (canonical.id to offlineLyricsInfo(saved)) }
             throw cancelled
         }
     }

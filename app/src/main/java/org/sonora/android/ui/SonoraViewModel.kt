@@ -44,6 +44,8 @@ import org.sonora.android.api.ArtistCredits
 import org.sonora.android.api.HighlightMode
 import org.sonora.android.api.lyrics.LyricsBridge
 import org.sonora.android.api.lyrics.LyricsRepository
+import org.sonora.android.api.lyrics.LyricsText
+import org.sonora.android.api.lyrics.MissedLyrics
 import org.sonora.android.api.lyrics.sources.LyricsProviderState
 import org.sonora.android.api.lyrics.sources.LyricsSource
 import org.sonora.android.api.Artist
@@ -612,6 +614,9 @@ class SonoraViewModel @JvmOverloads constructor(
     private var searchJob: Job? = null
     private var suggestionsJob: Job? = null
     private var lyricsJob: Job? = null
+
+    /** The song playing, when some source could not be asked for its lyrics and none was found. */
+    private val missedLyrics = MutableStateFlow<MissedLyrics?>(null)
     private var lyricsRefreshJob: Job? = null
     private var translationJob: Job? = null
 
@@ -684,9 +689,22 @@ class SonoraViewModel @JvmOverloads constructor(
                     if (track != null) {
                         fetchLyrics(track)
                     } else {
+                        lyricsJob?.cancel()
+                        missedLyrics.value = null
+                        _isLoadingLyrics.value = false
                         _lyrics.value = null
                     }
                 }
+        }
+
+        // Lyrics missed for want of a network are asked for again when there is one.
+        viewModelScope.launch {
+            missedLyrics.collectLatest { missed ->
+                if (missed == null) return@collectLatest
+                missed.untilWorthAsking(NetworkMonitor.network, playbackState.map { it.isPlaying })
+                val track = playbackState.value.currentTrack ?: return@collectLatest
+                if (track.id == missed.trackId) fetchLyrics(track, attempt = missed.attempt + 1)
+            }
         }
 
         // Resolve release year / channel / live counts without touching playback.
@@ -1853,12 +1871,15 @@ class SonoraViewModel @JvmOverloads constructor(
         forced: LyricsSource? = null,
         ignoreOffline: Boolean = false,
         respectPerTrackOverride: Boolean = true,
+        attempt: Int = 0,
     ) {
         lyricsJob?.cancel()
         translationJob?.cancel()
+        missedLyrics.value = null
         _lyricsTranslationStatus.value = TranslationStatus.IDLE
         lyricsJob = viewModelScope.launch {
-            _isLoadingLyrics.value = true
+            // What the page says stays there while the same song is only tried again.
+            _isLoadingLyrics.value = attempt == 0
             val canonical = DownloadManager.canonicalTrackFor(track) ?: track
             _activeLyricsOffsetMs.value = musicRepository.lyricsOffsetFor(canonical.id)
             val effectiveForced = forced ?: if (respectPerTrackOverride) {
@@ -1887,7 +1908,9 @@ class SonoraViewModel @JvmOverloads constructor(
                     if (!online) {
                         _lyrics.value = null
                         _activeLyricsSource.value = null
+                        _lyricsProviderStates.value = emptyMap()
                         _isLoadingLyrics.value = false
+                        missedLyrics.value = MissedLyrics(track.id, silent = false, attempt)
                         return@launch
                     }
                 }
@@ -1898,15 +1921,12 @@ class SonoraViewModel @JvmOverloads constructor(
             _lyricsProviderStates.value = initialStates
 
             val videoId = canonical.id.removePrefix("yt_").takeIf { YouTubeMusicClient.isValidVideoId(it) }
-            val (title, artist) = org.sonora.android.api.lyrics.LyricsText.splitArtistTitle(
-                canonical.title,
-                canonical.artist,
-            )
+            val (title, artist) = LyricsText.of(canonical)
             // Use the actual decoded/local audio file duration whenever available so offline downloads
             // (e.g. Monochrome FLAC vs YouTube edit) match the exact recording timing.
             val effectiveDurationMs = resolveEffectiveDurationMs(track, canonical)
 
-            val result = runCatching {
+            val lookup = runCatching {
                 LyricsRepository.lookup(
                     title = title,
                     artist = artist,
@@ -1924,9 +1944,14 @@ class SonoraViewModel @JvmOverloads constructor(
             }.onFailure { error ->
                 if (error is CancellationException) throw error
                 Log.w(LYRICS_TAG, "lookup failed '${canonical.title}': ${error.message}")
-            }.getOrNull()
+            }
+            val result = lookup.getOrNull()
 
             if (result == null) {
+                val silent = lookup.exceptionOrNull() is LyricsRepository.Unreachable
+                if (silent || LyricsProviderState.FAILED in _lyricsProviderStates.value.values) {
+                    missedLyrics.value = MissedLyrics(track.id, silent, attempt)
+                }
                 // If an online refresh failed while offline copy existed, fall back cleanly instead of blanking out.
                 val fallbackOffline = DownloadManager.lyricsFor(canonical)
                 if (fallbackOffline?.lyrics != null) {
@@ -1936,8 +1961,8 @@ class SonoraViewModel @JvmOverloads constructor(
                     _isLoadingLyrics.value = false
                     return@launch
                 }
-                Log.i(LYRICS_TAG, "no lyrics '${canonical.title}' - '${canonical.artist}'")
-                _lyrics.value = null
+                Log.i(LYRICS_TAG, "no lyrics '${canonical.title}' - '${canonical.artist}'${if (silent) ": nobody answered" else ""}")
+                _lyrics.value = if (silent) Lyrics.unreachable(canonical.id) else null
                 _activeLyricsSource.value = null
                 _isLoadingLyrics.value = false
                 return@launch
@@ -1952,7 +1977,9 @@ class SonoraViewModel @JvmOverloads constructor(
                     source = result.source.name,
                     notFound = false
                 )
-                DownloadLyricsStore.default(getApplication()).write(canonical.id, offline)
+                withContext(Dispatchers.IO) {
+                    DownloadLyricsStore.default(getApplication()).write(canonical.id, offline)
+                }
                 DownloadManager.recordLyrics(canonical.id, offline)
             }
             val wordLines = domain.lines.count { !it.wordTimings.isNullOrEmpty() }

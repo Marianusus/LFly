@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import org.sonora.android.api.lyrics.LyricsEngine
 import org.sonora.android.api.lyrics.LyricsHit
 import org.sonora.android.api.lyrics.LyricsQuery
+import org.sonora.android.api.lyrics.LyricsRank
 import org.sonora.android.api.lyrics.Sheet
 import org.sonora.android.api.lyrics.SheetLine
 import org.sonora.android.api.lyrics.TrackKey
@@ -26,9 +27,12 @@ internal fun SourceQuery.asLyricsQuery(): LyricsQuery = LyricsQuery(
 )
 
 internal object SourceLrcLib {
-    suspend fun fetch(query: SourceQuery): LyricsHit? =
-        LyricsEngine.lrclib.search(query.asLyricsQuery()).firstOrNull()
+    /** The best of its answers: the first may be another version's, or have no times. */
+    suspend fun fetch(query: SourceQuery): LyricsHit? {
+        val asked = query.asLyricsQuery()
+        return LyricsRank.rank(asked, LyricsEngine.lrclib.search(asked)).firstOrNull()
             ?.copy(source = LyricsSource.LRCLIB.label)
+    }
 }
 
 internal object SourceMusixmatch {
@@ -57,8 +61,9 @@ internal object SourceLyricsPlus {
     suspend fun fetch(query: SourceQuery): LyricsHit? = coroutineScope {
         val ordered = lastGood.get()?.let { listOf(it) + mirrors.filterNot { m -> m == it } }
             ?: mirrors
-        val pending = ordered.map { host ->
-            host to async(Dispatchers.IO) { fetchHost(host, query) }
+        val answers = ordered.map { SourceAnswer() }
+        val pending = ordered.mapIndexed { index, host ->
+            host to async(Dispatchers.IO + answers[index]) { fetchHost(host, query) }
         }.toMutableList()
         try {
             while (pending.isNotEmpty()) {
@@ -71,6 +76,7 @@ internal object SourceLyricsPlus {
                     return@coroutineScope lyricsHit(LyricsSource.LYRICS_PLUS, query, sheet)
                 }
             }
+            noteAnswer(answers.any { it.reached == true })
             null
         } finally {
             pending.forEach { it.second.cancel() }

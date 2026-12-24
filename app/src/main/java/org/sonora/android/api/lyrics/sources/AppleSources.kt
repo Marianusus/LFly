@@ -14,8 +14,10 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 internal object SourceDocuments {
-    suspend fun get(query: SourceQuery, url: String): String? =
-        query.documents?.get(url) ?: SourceHttp.get(url)
+    suspend fun get(query: SourceQuery, url: String): String? {
+        val shared = query.documents ?: return SourceHttp.get(url)
+        return shared.get(url)
+    }
 }
 
 object SourceBini {

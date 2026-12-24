@@ -797,7 +797,7 @@ private fun BitCurrentLyric(
         isLoading -> stringResource(R.string.lyrics_loading)
         active != null -> active
         lines.isNotEmpty() -> "♪"
-        else -> stringResource(R.string.lyrics_not_found)
+        else -> stringResource(if (lyrics?.unreachable == true) R.string.lyrics_unreachable else R.string.lyrics_not_found)
     }
     Box(
         modifier = Modifier

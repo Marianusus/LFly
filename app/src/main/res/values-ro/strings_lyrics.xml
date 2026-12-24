@@ -6,6 +6,8 @@
     <string name="lyrics_loading">Se încarcă versurile sincronizate...</string>
     <string name="lyrics_not_found">Nu s-au găsit versuri pentru această melodie</string>
     <string name="lyrics_not_found_hint">Versurile sunt căutate automat în mai multe surse</string>
+    <string name="lyrics_unreachable">Sursele de versuri nu răspund</string>
+    <string name="lyrics_unreachable_hint">Verifică conexiunea: versurile apar imediat ce revine</string>
     <string name="lyrics_shuffle_desc">Aleatoriu</string>
     <string name="lyrics_previous_desc">Melodia anterioară</string>
     <string name="lyrics_play_desc">Redă</string>

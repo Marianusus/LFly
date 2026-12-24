@@ -47,7 +47,7 @@ object DownloadLyricsFetcher {
         apiKey: String?,
     ): OfflineLyrics? = try {
         val videoId = track.id.removePrefix("yt_").takeIf { YouTubeMusicClient.isValidVideoId(it) }
-        val (title, artist) = LyricsText.splitArtistTitle(track.title, track.artist)
+        val (title, artist) = LyricsText.of(track)
         val localPath = DownloadManager.localPathFor(track.id)
             ?: track.streamUrl?.takeIf { it.startsWith("/") || it.startsWith("file://") }
         val fileDurationMs = if (!localPath.isNullOrBlank()) readLocalDurationMs(localPath) else 0L

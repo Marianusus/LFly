@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="lyrics_close_desc">Chiudi testi</string>
-    <string name="lyrics_now_reproducing">NOW REPRODUCING</string>
+    <string name="lyrics_now_reproducing">IN RIPRODUZIONE</string>
     <string name="lyrics_track_artist_title">%1$s – %2$s</string>
     <string name="lyrics_loading">Caricamento testi sincronizzati...</string>
     <string name="lyrics_not_found">Nessun testo trovato per questo brano</string>
     <string name="lyrics_not_found_hint">I testi vengono cercati automaticamente tra più fonti</string>
+    <string name="lyrics_unreachable">Le fonti dei testi non rispondono</string>
+    <string name="lyrics_unreachable_hint">Controlla la connessione: i testi arrivano appena torna</string>
     <string name="lyrics_shuffle_desc">Shuffle</string>
     <string name="lyrics_previous_desc">Brano precedente</string>
     <string name="lyrics_play_desc">Riproduci</string>

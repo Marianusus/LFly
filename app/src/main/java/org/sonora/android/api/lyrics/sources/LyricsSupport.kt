@@ -4,9 +4,6 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import okhttp3.Request
 import org.sonora.android.api.HttpClientProvider
 import org.sonora.android.api.lyrics.Lrc
 import org.sonora.android.api.lyrics.Sheet
@@ -30,22 +27,26 @@ internal object SourceHttp {
             .build()
     }
 
+    /**
+     * The body at [url]; null when there is none, and [noteAnswer] tells whether the service said
+     * so or could not be asked. Stops at once with its caller.
+     */
     suspend fun get(
         url: String,
         headers: Map<String, String> = emptyMap(),
         authenticated: Boolean = false,
-    ): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val request = Request.Builder()
-                .url(url)
-                .header("Accept", "application/json, text/plain, */*")
-                .apply { headers.forEach { (key, value) -> header(key, value) } }
-                .build()
-            val client = if (authenticated) authClient else HttpClientProvider.fastClient
-            client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) response.body?.string() else null
-            }
-        }.getOrNull()
+    ): String? {
+        val result = try {
+            HttpClientProvider.getJson(
+                url,
+                mapOf("Accept" to "application/json, text/plain, */*") + headers,
+                if (authenticated) authClient else HttpClientProvider.fastClient,
+            )
+        } catch (_: IllegalArgumentException) {
+            return null // An address some service made up.
+        }
+        noteAnswer(result.isSuccess || saysNothingThere(result.exceptionOrNull()))
+        return result.getOrNull()
     }
 
     fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")

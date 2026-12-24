@@ -168,9 +168,15 @@ data class Lyrics(
     val syncedLyrics: String?,
     val lines: List<LyricLine> = emptyList(),
     // Nullable so existing Gson-serialized OfflineLyrics without this field deserialize cleanly.
-    val translatedPlainLines: List<LyricLine>? = null
+    val translatedPlainLines: List<LyricLine>? = null,
+    /** No source could be asked: these are not lyrics, and there may well be some. */
+    val unreachable: Boolean = false,
 ) {
     val hasSynced: Boolean get() = lines.isNotEmpty()
+
+    companion object {
+        fun unreachable(id: String) = Lyrics(id, plainLyrics = null, syncedLyrics = null, unreachable = true)
+    }
 }
 
 /**

@@ -6,7 +6,6 @@ import android.util.Log
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import org.sonora.android.api.HttpClientProvider
 import org.sonora.android.api.lyrics.Krc
 import org.sonora.android.api.lyrics.LyricsHit
 import org.sonora.android.api.lyrics.LyricsProvider
@@ -14,6 +13,7 @@ import org.sonora.android.api.lyrics.LyricsQuery
 import org.sonora.android.api.lyrics.LyricsText
 import org.sonora.android.api.lyrics.Sheet
 import org.sonora.android.api.lyrics.SheetLine
+import org.sonora.android.api.lyrics.sources.SourceHttp
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Random
@@ -135,9 +135,7 @@ class KugouProvider : LyricsProvider {
             append("&page=1&pagesize=5&platform=WebFilter&userid=0&clientver=2000")
             append("&iscorrection=1&privilege_filter=0")
         }
-        val body = HttpClientProvider
-            .getJson(url, mapOf("User-Agent" to agent, "Cookie" to cookie), HttpClientProvider.fastClient)
-            .getOrNull() ?: return null
+        val body = SourceHttp.get(url, mapOf("User-Agent" to agent, "Cookie" to cookie)) ?: return null
         val data = runCatching { JsonParser.parseString(body).asJsonObject.getAsJsonObject("data") }
             .getOrNull() ?: return emptyList()
         val lists = data.getAsJsonArray("lists") ?: return emptyList()
@@ -151,9 +149,7 @@ class KugouProvider : LyricsProvider {
             append("&duration=").append((lengthSec * 1000).toLong())
             append("&hash=").append(hash)
         }
-        val body = HttpClientProvider
-            .getJson(url, mapOf("User-Agent" to agent, "Cookie" to cookie), HttpClientProvider.fastClient)
-            .getOrNull() ?: return null
+        val body = SourceHttp.get(url, mapOf("User-Agent" to agent, "Cookie" to cookie)) ?: return null
         val candidates = runCatching {
             JsonParser.parseString(body).asJsonObject.getAsJsonArray("candidates")
         }.getOrNull() ?: return null
@@ -170,9 +166,7 @@ class KugouProvider : LyricsProvider {
             append("&accesskey=").append(enc(accesskey))
             append("&fmt=krc&charset=utf8")
         }
-        val body = HttpClientProvider
-            .getJson(url, mapOf("User-Agent" to agent, "Cookie" to cookie), HttpClientProvider.fastClient)
-            .getOrNull() ?: return null
+        val body = SourceHttp.get(url, mapOf("User-Agent" to agent, "Cookie" to cookie)) ?: return null
         return runCatching { JsonParser.parseString(body).asJsonObject.str("content") }.getOrNull()
     }
 

@@ -41,6 +41,7 @@
     <string name="lyrics_source_fetching">Se caută…</string>
     <string name="lyrics_source_found">Găsit</string>
     <string name="lyrics_source_not_found">Niciun rezultat</string>
+    <string name="lyrics_source_failed">Nu răspunde</string>
     <string name="lyrics_source_requires_key">Cheie API necesară</string>
     <string name="lyrics_source_skipped">Omisă</string>
     <string name="lyrics_source_format">Sursă: %1$s</string>

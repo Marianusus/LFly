@@ -6,6 +6,8 @@
     <string name="lyrics_loading">Loading synced lyrics...</string>
     <string name="lyrics_not_found">No lyrics found for this song</string>
     <string name="lyrics_not_found_hint">Lyrics are automatically searched across multiple sources</string>
+    <string name="lyrics_unreachable">The lyrics sources are not answering</string>
+    <string name="lyrics_unreachable_hint">Check your connection: the lyrics arrive as soon as it is back</string>
     <string name="lyrics_shuffle_desc">Shuffle</string>
     <string name="lyrics_previous_desc">Previous song</string>
     <string name="lyrics_play_desc">Play</string>

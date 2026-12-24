@@ -1,17 +1,25 @@
 package org.sonora.android.api.lyrics
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import org.sonora.android.api.lyrics.sources.LyricsDocuments
 import org.sonora.android.api.lyrics.sources.LyricsFetchers
 import org.sonora.android.api.lyrics.sources.LyricsProviderState
 import org.sonora.android.api.lyrics.sources.LyricsSource
+import org.sonora.android.api.lyrics.sources.SourceAnswer
 import org.sonora.android.api.lyrics.sources.SourceBini
 import org.sonora.android.api.lyrics.sources.SourceQuery
+import org.sonora.android.api.lyrics.sources.SourceRests
+import java.io.IOException
+import kotlin.coroutines.coroutineContext
 
 /**
  * Fetches lyrics from every enabled source, in the listener's priority order.
@@ -31,11 +39,23 @@ object LyricsRepository {
         val hit: LyricsHit,
     )
 
+    /** No source could be asked: there may well be lyrics. */
+    class Unreachable : IOException("No lyrics source answered")
+
     private val isrcCache = object : LinkedHashMap<String, SourceBini.Hit>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SourceBini.Hit>?): Boolean =
             size > ISRC_CACHE_SIZE
     }
 
+    private val rests = SourceRests()
+
+    /** One source being asked. */
+    private class Racer(val source: LyricsSource, val answer: SourceAnswer, val job: Deferred<Result?>) {
+        /** Waited for until the time was up. */
+        var late = false
+    }
+
+    /** The best answer of the listener's [sources]; null when none has any, [Unreachable] when nobody could be asked. */
     suspend fun lookup(
         title: String,
         artist: String,
@@ -48,12 +68,15 @@ object LyricsRepository {
         apiKey: String? = null,
         isrc: String? = null,
         onState: ((LyricsSource, LyricsProviderState) -> Unit)? = null,
+        timeLimitMs: Long = TOTAL_TIMEOUT_MS,
         fetcher: suspend (LyricsSource, SourceQuery, SourceBini.Hit?) -> LyricsHit? =
             { source, query, bini -> LyricsFetchers.fetch(source, query, bini) },
     ): Result? {
-        val sequence = LyricsSource.ordered(order)
+        val enabled = LyricsSource.ordered(order)
             .filter { it in sources && !it.hidden }
-        if (sequence.isEmpty()) return null
+        if (enabled.isEmpty()) return null
+        val sequence = enabled.filterNot { rests.resting(it) }.ifEmpty { enabled }
+        (enabled - sequence.toSet()).forEach { onState?.invoke(it, LyricsProviderState.SKIPPED) }
 
         val cleanTitle = LyricsText.cleanTitle(title).ifBlank { title }
         val cleanArtist = LyricsText.cleanArtist(artist).ifBlank { artist }
@@ -82,104 +105,125 @@ object LyricsRepository {
         }
 
         val recording = identity?.isrc?.takeIf { it.isNotBlank() } ?: known
-        return coroutineScope {
-            val documents = LyricsDocuments(this)
-            val query = SourceQuery(
-                title = cleanTitle,
-                artist = cleanArtist,
-                album = album,
-                durationMs = durationMs,
-                videoId = videoId,
-                isrc = recording,
-                apiKey = apiKey,
-                documents = documents,
-            )
+        // Not the caller's children: the winner is shown at once, a request that does not stop
+        // when told to ends on its own.
+        val race = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val documents = LyricsDocuments(race)
+        val query = SourceQuery(
+            title = cleanTitle,
+            artist = cleanArtist,
+            album = album,
+            durationMs = durationMs,
+            videoId = videoId,
+            isrc = recording,
+            apiKey = apiKey,
+            documents = documents,
+        )
+        val rankQuery = LyricsQuery(
+            title = cleanTitle,
+            artist = cleanArtist,
+            album = album,
+            durationMs = durationMs,
+        )
 
-            val rankQuery = LyricsQuery(
-                title = cleanTitle,
-                artist = cleanArtist,
-                album = album,
-                durationMs = durationMs,
-            )
-            val racing = sequence.filter { it != LyricsSource.GENIUS }
-            val jobs: List<Pair<LyricsSource, Deferred<Result?>>> = racing.map { source ->
-                val job = async(Dispatchers.IO) {
-                    onState?.invoke(source, LyricsProviderState.FETCHING)
-                    if (source.requiresKey && apiKey.isNullOrBlank()) {
-                        onState?.invoke(source, LyricsProviderState.REQUIRES_KEY)
-                        return@async null
-                    }
-                    try {
-                        val hit = fetcher(source, query, identity)
-                            ?.takeIf {
-                                source == LyricsSource.YOUTUBE_MUSIC ||
-                                    source == LyricsSource.YOUTUBE_TRANSCRIPT ||
-                                    LyricsRank.eligible(rankQuery, it)
-                            }
-                        if (hit != null) {
-                            onState?.invoke(source, LyricsProviderState.FOUND)
-                            Result(source, hit)
-                        } else {
-                            onState?.invoke(source, LyricsProviderState.NOT_FOUND)
-                            null
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Throwable) {
-                        onState?.invoke(source, LyricsProviderState.NOT_FOUND)
-                        null
-                    }
-                }
-                source to job
+        suspend fun ask(source: LyricsSource, answer: SourceAnswer): Result? {
+            onState?.invoke(source, LyricsProviderState.FETCHING)
+            if (source.requiresKey && apiKey.isNullOrBlank()) {
+                onState?.invoke(source, LyricsProviderState.REQUIRES_KEY)
+                return null
             }
+            val hit = try {
+                fetcher(source, query, identity)
+                    ?.takeIf {
+                        source == LyricsSource.YOUTUBE_MUSIC ||
+                            source == LyricsSource.YOUTUBE_TRANSCRIPT ||
+                            LyricsRank.eligible(rankQuery, it)
+                    }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IOException) {
+                answer.reached = false
+                null
+            } catch (_: Throwable) {
+                null
+            }
+            // Beaten while it was asking: its state is not of this lookup any more.
+            coroutineContext.ensureActive()
+            onState?.invoke(
+                source,
+                when {
+                    hit != null -> LyricsProviderState.FOUND
+                    answer.reached == false -> LyricsProviderState.FAILED
+                    else -> LyricsProviderState.NOT_FOUND
+                },
+            )
+            return hit?.let { Result(source, it) }
+        }
 
-            try {
-                var fallback: Result? = null
-                var syncedFound = false
-                val winner = withTimeoutOrNull(TOTAL_TIMEOUT_MS) {
-                    for ((_, job) in jobs) {
-                        val found = runCatching { job.await() }.getOrNull() ?: continue
-                        val synced = found.hit.lyrics.synced()
-                        if (synced) syncedFound = true
-                        if (found.hit.lyrics.worded()) return@withTimeoutOrNull found
-                        if (synced && !prioritizeSyllableSync) return@withTimeoutOrNull found
-                        if (fallback == null) fallback = found
-                    }
-                    null
-                }
-                if (winner != null) return@coroutineScope winner
-                if (LyricsSource.GENIUS in sequence && !syncedFound) {
-                    onState?.invoke(LyricsSource.GENIUS, LyricsProviderState.FETCHING)
-                    val found = withTimeoutOrNull(TOTAL_TIMEOUT_MS) {
-                        val hit = runCatching { fetcher(LyricsSource.GENIUS, query, identity) }
-                            .getOrNull()
-                            ?.takeIf { LyricsRank.eligible(rankQuery, it) }
-                        if (hit != null) {
-                            onState?.invoke(LyricsSource.GENIUS, LyricsProviderState.FOUND)
-                            Result(LyricsSource.GENIUS, hit)
-                        } else {
-                            onState?.invoke(LyricsSource.GENIUS, LyricsProviderState.NOT_FOUND)
-                            null
-                        }
-                    }
-                    if (found != null) return@coroutineScope found
-                } else if (LyricsSource.GENIUS in sequence) {
+        val racers = mutableListOf<Racer>()
+        fun start(source: LyricsSource): Racer {
+            val answer = SourceAnswer()
+            return Racer(source, answer, race.async(answer) { ask(source, answer) }).also(racers::add)
+        }
+
+        /** What [racer] found; null too when it has not answered by [untilMs]: only the answers in by then count. */
+        suspend fun read(racer: Racer, untilMs: Long): Result? {
+            if (!racer.job.isCompleted) withTimeoutOrNull(untilMs - nowMs()) { racer.job.join() }
+            if (racer.job.isCompleted) return runCatching { racer.job.await() }.getOrNull()
+            racer.late = true
+            racer.answer.reached = false
+            return null
+        }
+
+        sequence.filter { it != LyricsSource.GENIUS }.forEach(::start)
+        try {
+            val deadline = nowMs() + timeLimitMs
+            var fallback: Result? = null
+            var syncedFound = false
+            for (racer in racers) {
+                val found = read(racer, deadline) ?: continue
+                val synced = found.hit.lyrics.synced()
+                if (found.hit.lyrics.worded() || synced && !prioritizeSyllableSync) return found
+                // The first in the listener's order, but lines with their times before plain text.
+                if (fallback == null || synced && !syncedFound) fallback = found
+                if (synced) syncedFound = true
+            }
+            if (LyricsSource.GENIUS in sequence) {
+                if (syncedFound || racers.silent()) {
                     onState?.invoke(LyricsSource.GENIUS, LyricsProviderState.SKIPPED)
+                } else {
+                    read(start(LyricsSource.GENIUS), nowMs() + timeLimitMs)?.let { return it }
                 }
-                fallback
-            } finally {
-                jobs.forEach { (source, job) ->
-                    if (job.isActive) {
-                        job.cancel()
-                        onState?.invoke(source, LyricsProviderState.SKIPPED)
-                    }
+            }
+            if (fallback == null && racers.silent()) throw Unreachable()
+            return fallback
+        } finally {
+            val unfinished = racers.filterNot { it.job.isCompleted }
+            race.cancel()
+            documents.cancel()
+            // A lookup given up halfway (another song plays) has nothing to say any more.
+            if (coroutineContext.isActive) {
+                unfinished.forEach {
+                    onState?.invoke(it.source, if (it.late) LyricsProviderState.FAILED else LyricsProviderState.SKIPPED)
                 }
-                documents.cancel()
+                if (racers.any { it.answer.reached == true }) {
+                    racers.filter { it.late || it !in unfinished }
+                        .forEach { racer -> racer.answer.reached?.let { rests.note(racer.source, it) } }
+                }
             }
         }
     }
 
+    /** Whoever was asked could not be reached. */
+    private fun List<Racer>.silent(): Boolean =
+        mapNotNull { it.answer.reached }.let { asked -> asked.isNotEmpty() && asked.none { it } }
+
+    private fun nowMs() = System.nanoTime() / 1_000_000
+
     fun clearIsrcCache() {
         synchronized(isrcCache) { isrcCache.clear() }
     }
+
+    /** Asks again the services set aside: the phone is on another network. */
+    fun forgetFailures() = rests.clear()
 }

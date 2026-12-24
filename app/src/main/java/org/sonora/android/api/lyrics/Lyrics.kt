@@ -138,7 +138,7 @@ interface LyricsProvider {
 
 /** Builds a [LyricsQuery] from a [Track], normalizing video-style titles/artists first. */
 fun trackLyricsQuery(track: Track, key: TrackKey? = null): LyricsQuery {
-    val (title, artist) = LyricsText.splitArtistTitle(track.title, track.artist)
+    val (title, artist) = LyricsText.of(track)
     return LyricsQuery(
         title = title,
         artist = artist,

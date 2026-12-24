@@ -15,6 +15,7 @@ import org.sonora.android.api.ApiHealthManager
 import org.sonora.android.api.DeezerClient
 import org.sonora.android.api.StreamResolver
 import org.sonora.android.api.TrackSourcePreferences
+import org.sonora.android.api.lyrics.LyricsRepository
 import org.sonora.android.data.MusicRepository
 import org.sonora.android.data.NetworkMonitor
 import org.sonora.android.data.SearchHistoryStore
@@ -123,7 +124,12 @@ class SonoraApp : Application(), coil.ImageLoaderFactory {
         playbackManager.streamResolver = streamResolver
         playbackManager.recommendationEngine = recommendationEngine
         // On another network, what refused or failed on the last one is asked again.
-        appScope.launch { NetworkMonitor.network.filterNotNull().collect { streamResolver.onNetworkChanged() } }
+        appScope.launch {
+            NetworkMonitor.network.filterNotNull().collect {
+                streamResolver.onNetworkChanged()
+                LyricsRepository.forgetFailures()
+            }
+        }
 
         // 3-bis. What is listened each month, for "Il tuo mese".
         org.sonora.android.data.ListeningLog.start(

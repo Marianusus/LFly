@@ -41,6 +41,7 @@
     <string name="lyrics_source_fetching">Fetching…</string>
     <string name="lyrics_source_found">Found</string>
     <string name="lyrics_source_not_found">No result</string>
+    <string name="lyrics_source_failed">Not answering</string>
     <string name="lyrics_source_requires_key">API key required</string>
     <string name="lyrics_source_skipped">Skipped</string>
     <string name="lyrics_source_format">Source: %1$s</string>

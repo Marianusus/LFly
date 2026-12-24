@@ -4,7 +4,6 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import org.sonora.android.api.HttpClientProvider
 import org.sonora.android.api.lyrics.Lrc
 import org.sonora.android.api.lyrics.LyricsHit
 import org.sonora.android.api.lyrics.LyricsProvider
@@ -14,6 +13,7 @@ import org.sonora.android.api.lyrics.Sheet
 import org.sonora.android.api.lyrics.SheetLine
 import org.sonora.android.api.lyrics.SheetWord
 import org.sonora.android.api.lyrics.Voice
+import org.sonora.android.api.lyrics.sources.SourceHttp
 import org.yaml.snakeyaml.Yaml
 import java.net.URLEncoder
 
@@ -47,9 +47,7 @@ class LrcLibProvider : LyricsProvider {
     }
 
     private suspend fun fetch(queryString: String): List<JsonObject> {
-        val body = HttpClientProvider
-            .getJson(endpoint + queryString, mapOf("User-Agent" to agent), HttpClientProvider.fastClient)
-            .getOrNull() ?: return emptyList()
+        val body = SourceHttp.get(endpoint + queryString, mapOf("User-Agent" to agent)) ?: return emptyList()
         val array: JsonArray = runCatching { JsonParser.parseString(body).asJsonArray }.getOrNull()
             ?: return emptyList()
         return array.mapNotNull { if (it.isJsonObject) it.asJsonObject else null }

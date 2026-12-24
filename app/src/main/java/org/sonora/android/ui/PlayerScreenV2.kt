@@ -1479,7 +1479,7 @@ private fun CurrentLyricStrip(
         activeText != null -> activeText
         // Lyrics are there, the voice just hasn't started (or is in a break): a note, not "not found".
         lines.isNotEmpty() -> "♪"
-        else -> stringResource(R.string.lyrics_not_found)
+        else -> stringResource(if (lyrics?.unreachable == true) R.string.lyrics_unreachable else R.string.lyrics_not_found)
     }
     val timed = activeLine != null && activeLine.text.isNotBlank()
     val nextLineStart = lines.getOrNull(index + 1)?.timeMs

@@ -10,7 +10,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.sonora.android.SonoraApp
-import org.sonora.android.api.HttpClientProvider
 import org.sonora.android.api.lyrics.Lrc
 import org.sonora.android.api.lyrics.LyricsHit
 import org.sonora.android.api.lyrics.LyricsProvider
@@ -19,6 +18,8 @@ import org.sonora.android.api.lyrics.LyricsText
 import org.sonora.android.api.lyrics.Sheet
 import org.sonora.android.api.lyrics.SheetLine
 import org.sonora.android.api.lyrics.SheetWord
+import org.sonora.android.api.lyrics.sources.SourceHttp
+import org.sonora.android.api.lyrics.sources.noteAnswer
 import java.io.File
 
 /**
@@ -60,7 +61,11 @@ class MusixmatchProvider : LyricsProvider {
         true
     }
 
-    private suspend fun block() = gate.withLock { blockedUntil = now() + cooldownMs }
+    /** The service refuses for a while: that is no answer about the song. */
+    private suspend fun block() {
+        gate.withLock { blockedUntil = now() + cooldownMs }
+        noteAnswer(false)
+    }
 
     private suspend fun currentToken(): String? {
         token?.let { return it }
@@ -121,11 +126,7 @@ class MusixmatchProvider : LyricsProvider {
             append('?')
             append(params.joinToString("&") { "${it.first}=${enc(it.second)}" })
         }
-        val body = HttpClientProvider.getJson(
-            url,
-            mapOf("User-Agent" to agent, "Cookie" to "x-mxm-token-guid="),
-            HttpClientProvider.fastClient,
-        ).getOrNull() ?: return null
+        val body = SourceHttp.get(url, mapOf("User-Agent" to agent, "Cookie" to "x-mxm-token-guid=")) ?: return null
         return runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
     }
 
@@ -136,7 +137,10 @@ class MusixmatchProvider : LyricsProvider {
 
     private suspend fun lookup(query: LyricsQuery): JsonObject? {
         for (renewed in listOf(false, true)) {
-            if (!ready()) return null
+            if (!ready()) {
+                noteAnswer(false)
+                return null
+            }
             val usertoken = if (renewed) renew() ?: return null else currentToken() ?: return null
             val params = mutableListOf(
                 "format" to "json",

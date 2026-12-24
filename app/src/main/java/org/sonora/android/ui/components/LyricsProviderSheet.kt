@@ -113,6 +113,7 @@ private fun ProviderRow(
         LyricsProviderState.FETCHING -> stringResource(R.string.lyrics_source_fetching)
         LyricsProviderState.FOUND -> stringResource(R.string.lyrics_source_found)
         LyricsProviderState.NOT_FOUND -> stringResource(R.string.lyrics_source_not_found)
+        LyricsProviderState.FAILED -> stringResource(R.string.lyrics_source_failed)
         LyricsProviderState.REQUIRES_KEY -> stringResource(R.string.lyrics_source_requires_key)
         LyricsProviderState.SKIPPED -> stringResource(R.string.lyrics_source_skipped)
         LyricsProviderState.NOT_FETCHED -> ""

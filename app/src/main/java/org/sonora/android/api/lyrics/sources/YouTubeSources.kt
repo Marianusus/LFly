@@ -15,7 +15,9 @@ internal object SourceYouTube {
 
     suspend fun music(query: SourceQuery): LyricsHit? {
         val videoId = query.videoId?.takeIf { YouTubeMusicClient.isValidVideoId(it) } ?: return null
-        val next = client.fetchNextJson(videoId) ?: return null
+        val next = client.fetchNextJson(videoId)
+        noteAnswer(next != null)
+        if (next == null) return null
         val tabs = next.objectsNamed("tabRenderer").toList()
         val lyricsTab = tabs.firstOrNull { tab ->
             tab.youtubeStrings().any { it.equals("Lyrics", ignoreCase = true) }
@@ -47,7 +49,10 @@ internal object SourceYouTube {
 
     suspend fun transcript(query: SourceQuery): LyricsHit? {
         val videoId = query.videoId?.takeIf { YouTubeMusicClient.isValidVideoId(it) } ?: return null
-        val response = client.fetchTranscriptJson(videoId) ?: return null
+        val response = client.fetchTranscriptJson(videoId)
+        // A video without captions is refused, not empty.
+        noteAnswer(true)
+        if (response == null) return null
         val lines = response.objectsNamed("transcriptCueRenderer").mapNotNull { cue ->
             val start = cue.long("startOffsetMs") ?: return@mapNotNull null
             val text = cue.get("cue")?.youtubeStrings()?.joinToString("").orEmpty()

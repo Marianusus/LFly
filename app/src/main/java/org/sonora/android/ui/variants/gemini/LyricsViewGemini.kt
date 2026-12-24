@@ -410,7 +410,7 @@ internal fun LyricsViewGemini(
                             )
                             Spacer(Modifier.height(14.dp))
                             Text(
-                                text = stringResource(R.string.lyrics_not_found),
+                                text = stringResource(if (lyrics?.unreachable == true) R.string.lyrics_unreachable else R.string.lyrics_not_found),
                                 style = TextStyle(
                                     fontFamily = LFlyFont,
                                     fontWeight = FontWeight.SemiBold,
@@ -422,7 +422,7 @@ internal fun LyricsViewGemini(
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = stringResource(R.string.lyrics_not_found_hint),
+                                text = stringResource(if (lyrics?.unreachable == true) R.string.lyrics_unreachable_hint else R.string.lyrics_not_found_hint),
                                 style = TextStyle(
                                     fontFamily = LFlyFont,
                                     fontSize = 14.sp,

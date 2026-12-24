@@ -3,7 +3,7 @@ package org.sonora.android.api.lyrics.sources
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
-import org.sonora.android.api.HttpClientProvider
+import kotlinx.coroutines.withContext
 
 /**
  * Every lyrics database Sonora can ask, in default priority order.
@@ -132,6 +132,9 @@ enum class LyricsProviderState {
     FETCHING,
     FOUND,
     NOT_FOUND,
+
+    /** The service could not be asked: it may well have the lyrics. */
+    FAILED,
     REQUIRES_KEY,
     SKIPPED,
 }
@@ -149,21 +152,23 @@ data class SourceQuery(
 
 /** One document download shared by every source that wants the same URL. */
 class LyricsDocuments(private val scope: CoroutineScope) {
-    private val downloads = HashMap<String, Deferred<String?>>()
+    private class Download(val body: String?, val reached: Boolean)
+
+    private val downloads = HashMap<String, Deferred<Download>>()
 
     suspend fun get(url: String): String? {
         val job = synchronized(downloads) {
             downloads.getOrPut(url) {
                 scope.async {
-                    HttpClientProvider.getJson(
-                        url,
-                        mapOf("Accept" to "application/json, text/plain, */*"),
-                        HttpClientProvider.fastClient,
-                    ).getOrNull()
+                    val answer = SourceAnswer()
+                    val body = withContext(answer) { SourceHttp.get(url) }
+                    Download(body, answer.reached == true)
                 }
             }
         }
-        return runCatching { job.await() }.getOrNull()
+        val download = job.await()
+        noteAnswer(download.reached)
+        return download.body
     }
 
     suspend fun document(url: String): String? = get(url)

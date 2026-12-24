@@ -394,14 +394,14 @@ fun LyricsView(
                                 )
                                 Spacer(modifier = Modifier.height(16.dp))
                                 Text(
-                                    text = stringResource(R.string.lyrics_not_found),
+                                    text = stringResource(if (lyrics?.unreachable == true) R.string.lyrics_unreachable else R.string.lyrics_not_found),
                                     color = SonoraTextSecondary,
                                     style = MaterialTheme.typography.titleMedium,
                                     textAlign = TextAlign.Center
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = stringResource(R.string.lyrics_not_found_hint),
+                                    text = stringResource(if (lyrics?.unreachable == true) R.string.lyrics_unreachable_hint else R.string.lyrics_not_found_hint),
                                     color = SonoraTextTertiary,
                                     style = MaterialTheme.typography.bodySmall,
                                     textAlign = TextAlign.Center
