@@ -47,6 +47,17 @@ pub struct RightPanel {
     _subs: Vec<Subscription>,
 }
 
+/// How the tabs share their row: "Dispositivi" is longer than the other two.
+const TABS: [f32; 3] = [0.29, 0.29, 0.42];
+
+/// Where the pill starts and how wide it is, [at] from one tab (0, 1, 2) to the next.
+fn pill_span(at: f32) -> (f32, f32) {
+    let i = (at.max(0.) as usize).min(1);
+    let p = at - i as f32;
+    let start = [0., TABS[0], TABS[0] + TABS[1]];
+    (start[i] + (start[i + 1] - start[i]) * p, TABS[i] + (TABS[i + 1] - TABS[i]) * p)
+}
+
 fn index(p: Option<SidePanel>) -> f32 {
     match p {
         Some(SidePanel::Queue) | None => 0.,
@@ -382,7 +393,7 @@ impl Render for RightPanel {
         if self.pill_progress() < 1. && crate::presented(window) {
             window.request_animation_frame();
         }
-        let pill_at = self.pill_value();
+        let (pill_x, pill_w) = pill_span(self.pill_value());
 
         let ui = self.ui.clone();
         let tab = |id: &'static str, label: &'static str, p: SidePanel| {
@@ -390,7 +401,7 @@ impl Render for RightPanel {
             let ui = ui.clone();
             div()
                 .id(id)
-                .flex_1()
+                .w(relative(TABS[index(Some(p)) as usize]))
                 .min_w_0()
                 .h(px(30.))
                 .px(px(4.))
@@ -448,8 +459,8 @@ impl Render for RightPanel {
                                         .absolute()
                                         .top_0()
                                         .bottom_0()
-                                        .left(relative(pill_at / 3.))
-                                        .w(relative(1. / 3.))
+                                        .left(relative(pill_x))
+                                        .w(relative(pill_w))
                                         .rounded_full()
                                         .bg(s.text.opacity(0.16))
                                         .shadow(vec![

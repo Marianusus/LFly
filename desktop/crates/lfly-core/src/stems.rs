@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 use lfly_audio::decks::{Stems, TrackBuf};
 
+use crate::remote_file::{part_of, RemoteFile};
+
 pub const MODEL_FILE: &str = "htdemucs_fp16weights.onnx";
 const MODEL_URL: &str = "https://huggingface.co/adowu/htdemucs-onnx/resolve/main/htdemucs_fp16weights.onnx";
 const MODEL_SHA256: &str = "d05c269d0178d2a72ad484b10b11dd370193fc923201c3b27a99f848745db70a";
@@ -34,36 +36,17 @@ pub fn model_ready() -> bool {
     model_path().and_then(|p| std::fs::metadata(p).ok()).is_some_and(|m| m.len() == MODEL_BYTES)
 }
 
-/// Downloads the model once, checked against its hash; [progress] hears (bytes, total).
-pub async fn download_model(progress: impl Fn(u64, u64)) -> Result<PathBuf, String> {
-    use sha2::Digest;
+/// Downloads the model once, checked against its hash; [progress] hears the share done.
+pub async fn download_model(progress: impl Fn(f32) + Send + Sync) -> Result<PathBuf, String> {
     let path = model_path().ok_or("no data folder")?;
     if model_ready() {
         return Ok(path);
     }
     std::fs::create_dir_all(path.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
-    let part = path.with_extension("onnx.part");
-    let mut resp = reqwest::Client::new().get(MODEL_URL).send().await.map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("HTTP {}", resp.status()));
-    }
-    let mut file = std::fs::File::create(&part).map_err(|e| e.to_string())?;
-    let mut hash = sha2::Sha256::new();
-    let mut got = 0u64;
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
-        file.write_all(&chunk).map_err(|e| e.to_string())?;
-        hash.update(&chunk);
-        got += chunk.len() as u64;
-        progress(got, MODEL_BYTES);
-    }
-    file.flush().map_err(|e| e.to_string())?;
-    let sum: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if sum != MODEL_SHA256 {
-        let _ = std::fs::remove_file(&part);
-        return Err("the stems model downloaded is not the expected one".into());
-    }
-    std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
-    log::info!("stems model downloaded ({got} bytes)");
+    // The versions before named what had arrived so.
+    let _ = std::fs::rename(path.with_extension("onnx.part"), part_of(&path));
+    RemoteFile { url: MODEL_URL, size: MODEL_BYTES, sha256: MODEL_SHA256 }.download(&path, &progress).await?;
+    log::info!("stems model downloaded");
     Ok(path)
 }
 

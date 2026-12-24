@@ -22,6 +22,7 @@ pub mod pages;
 pub mod player;
 pub mod playlist_mix;
 pub mod queue;
+mod remote_file;
 pub mod settings;
 pub mod social;
 pub mod spotify;

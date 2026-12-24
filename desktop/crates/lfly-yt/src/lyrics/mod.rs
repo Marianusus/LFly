@@ -23,7 +23,7 @@ use crate::health::{now_ms, HealthRegistry};
 pub use order::{LyricsPrefs, SourceInfo, SOURCES};
 use order::{pick, Pick, Slot};
 use crate::model::{LyricLine, Lyrics, SourceKind, Track, WordTiming};
-use crate::YtMusic;
+use crate::{Error, Result, YtMusic};
 use regex::Regex;
 use sheet::{Line, Sheet};
 use std::sync::LazyLock;
@@ -173,7 +173,7 @@ impl Provider {
         })
     }
 
-    async fn run(self, yt: &YtMusic, q: &Query, key: Option<&str>) -> Result<Vec<Hit>, String> {
+    async fn run(self, yt: &YtMusic, q: &Query, key: Option<&str>) -> std::result::Result<Vec<Hit>, String> {
         let http = yt.http();
         match self {
             Provider::PaxSpotify => more::paxsenix_spotify(http, q, key).await,
@@ -250,8 +250,9 @@ pub(crate) fn query_for(track: &Track) -> Query {
     }
 }
 
-/// One provider asked, with its time limit and its circuit: its hits (none on failure).
-async fn ask(yt: &YtMusic, provider: Provider, q: &Query, key: Option<&str>) -> Vec<Hit> {
+/// One provider asked, with its time limit and its circuit: its hits, `None` when it did not
+/// answer.
+async fn ask(yt: &YtMusic, provider: Provider, q: &Query, key: Option<&str>) -> Option<Vec<Hit>> {
     let health = yt.health_registry();
     let url = provider.url(yt);
     let start = now_ms();
@@ -263,14 +264,14 @@ async fn ask(yt: &YtMusic, provider: Provider, q: &Query, key: Option<&str>) -> 
                 health.record_success(u, elapsed);
             }
             log::debug!("lyrics: {} answered {} hit(s) in {elapsed} ms", provider.name(), hits.len());
-            hits
+            Some(hits)
         }
         Err(e) => {
             log::debug!("lyrics: {} failed: {e}", provider.name());
             if let Some(u) = &url {
                 health.record_failure(u, &e);
             }
-            Vec::new()
+            None
         }
     }
 }
@@ -285,9 +286,17 @@ fn best_of(provider: Provider, q: &Query, hits: Vec<Hit>) -> Option<Hit> {
     }
 }
 
-/// The listener's sources raced and read in their order (order::pick); the winner, re-timed on
-/// a line-synced answer already in when it needs it, and whether the track is instrumental.
-async fn race(yt: &YtMusic, q: &Query, prefs: &LyricsPrefs) -> (Option<Hit>, bool) {
+/// What the sources had.
+struct Found {
+    /// The one that wins, re-timed on a line-synced answer already in when it needs it.
+    winner: Option<Hit>,
+    instrumental: bool,
+    /// Nobody answered of those there were to ask.
+    silent: bool,
+}
+
+/// The listener's sources raced and read in their order (order::pick).
+async fn race(yt: &YtMusic, q: &Query, prefs: &LyricsPrefs) -> Found {
     let health = yt.health_registry().clone();
     let enabled = prefs.enabled();
     let genius = enabled.iter().any(|s| s.id == order::GENIUS);
@@ -296,12 +305,14 @@ async fn race(yt: &YtMusic, q: &Query, prefs: &LyricsPrefs) -> (Option<Hit>, boo
     let mut slots = vec![Slot::Pending; racing.len()];
     let mut found: Vec<Option<Hit>> = vec![None; racing.len()];
     let mut set = tokio::task::JoinSet::new();
+    let (mut due, mut answered) = (false, false);
     for (i, provider) in racing.iter().copied().enumerate() {
-        // A keyed source without the key is not asked at all.
-        if provider.needs_key() && key.is_none() {
+        // Not asked at all: a keyed source without the key, the video's own without a video.
+        if (provider.needs_key() && key.is_none()) || (provider.on_the_video() && q.video_id.is_none()) {
             slots[i] = Slot::Missed;
             continue;
         }
+        due = true;
         if provider.url(yt).as_deref().is_some_and(|u| !health.is_available(u)) {
             log::debug!("lyrics: {} skipped, circuit open", provider.name());
             slots[i] = Slot::Missed;
@@ -319,6 +330,8 @@ async fn race(yt: &YtMusic, q: &Query, prefs: &LyricsPrefs) -> (Option<Hit>, boo
         }
         match tokio::time::timeout_at(deadline, set.join_next()).await {
             Ok(Some(Ok((i, hits)))) => {
+                answered |= hits.is_some();
+                let hits = hits.unwrap_or_default();
                 all.extend(hits.iter().cloned());
                 let best = best_of(racing[i], q, hits);
                 slots[i] = best.as_ref().map_or(Slot::Missed, |h| Slot::Found { words: h.sheet.worded(), synced: h.sheet.synced() });
@@ -338,9 +351,11 @@ async fn race(yt: &YtMusic, q: &Query, prefs: &LyricsPrefs) -> (Option<Hit>, boo
     let winner = match decision {
         Pick::Win(i) => found[i].take(),
         Pick::Done { fallback, synced } => {
-            if genius && !synced && health.is_available(more::GENIUS_URL) {
-                let hits = ask(yt, Provider::Genius, q, None).await;
-                best_of(Provider::Genius, q, hits).or_else(|| fallback.and_then(|i| found[i].take()))
+            if genius && !synced {
+                due = true;
+                let hits = if health.is_available(more::GENIUS_URL) { ask(yt, Provider::Genius, q, None).await } else { None };
+                answered |= hits.is_some();
+                best_of(Provider::Genius, q, hits.unwrap_or_default()).or_else(|| fallback.and_then(|i| found[i].take()))
             } else {
                 fallback.and_then(|i| found[i].take())
             }
@@ -353,51 +368,55 @@ async fn race(yt: &YtMusic, q: &Query, prefs: &LyricsPrefs) -> (Option<Hit>, boo
         rank::reshape(&mut sheets);
         sheets.swap_remove(0)
     });
-    (winner, instrumental)
+    Found { winner, instrumental, silent: due && !answered }
 }
 
 /// The lyrics for `track` from the listener's sources; `None` when nothing reliable exists and
-/// the track is not known to be instrumental.
-pub(crate) async fn resolve(yt: &YtMusic, track: &Track) -> Option<Lyrics> {
+/// the track is not known to be instrumental. An error when no source answered: there may be some.
+pub(crate) async fn resolve(yt: &YtMusic, track: &Track) -> Result<Option<Lyrics>> {
     let q = query_for(track);
     if q.title.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
     let prefs = yt.lyrics_prefs();
-    let (best, instrumental) = race(yt, &q, &prefs).await;
+    let Found { winner: best, instrumental, silent } = race(yt, &q, &prefs).await;
     log::info!(
         "lyrics for '{}' - '{}': {}",
         q.title,
         q.artist,
-        best.as_ref().map_or("nothing".to_string(), |h| format!("{} ({})", h.source, if h.sheet.worded() { "words" } else if h.sheet.synced() { "lines" } else { "plain" }))
+        best.as_ref().map_or(if silent { "no source answered" } else { "nothing" }.to_string(), |h| format!("{} ({})", h.source, if h.sheet.worded() { "words" } else if h.sheet.synced() { "lines" } else { "plain" }))
     );
+    outcome(best, instrumental, silent)
+}
+
+/// [silent]: nobody answered, which says nothing about the lyrics.
+fn outcome(best: Option<Hit>, instrumental: bool, silent: bool) -> Result<Option<Lyrics>> {
     match best {
-        Some(best) => Some(to_model(best, instrumental)),
-        None if instrumental => Some(Lyrics { instrumental: true, source: "Instrumental".into(), ..Lyrics::default() }),
-        None => None,
+        Some(best) => Ok(Some(to_model(best, instrumental))),
+        None if instrumental => Ok(Some(Lyrics { instrumental: true, source: "Instrumental".into(), ..Lyrics::default() })),
+        None if silent => Err(Error::Timeout("no lyrics source answered".into())),
+        None => Ok(None),
     }
 }
 
 /// Fetches lyrics for `track` strictly from the single requested source `source_id` (e.g. "LRCLIB",
 /// "BETTER_LYRICS", "MUSIXMATCH") for the live provider picker.
-pub(crate) async fn resolve_from_source(yt: &YtMusic, track: &Track, source_id: &str) -> Option<Lyrics> {
-    let provider = Provider::of(source_id)?;
+pub(crate) async fn resolve_from_source(yt: &YtMusic, track: &Track, source_id: &str) -> Result<Option<Lyrics>> {
+    let Some(provider) = Provider::of(source_id) else { return Ok(None) };
     let q = query_for(track);
     if q.title.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
     let prefs = yt.lyrics_prefs();
     let key = prefs.key().map(str::to_string);
-    if provider.needs_key() && key.is_none() {
-        return None;
+    if (provider.needs_key() && key.is_none()) || (provider.on_the_video() && q.video_id.is_none()) {
+        return Ok(None);
     }
     let hits = ask(yt, provider, &q, key.as_deref()).await;
+    let silent = hits.is_none();
+    let hits = hits.unwrap_or_default();
     let instrumental = rank::instrumental(&q, &hits);
-    match best_of(provider, &q, hits) {
-        Some(best) => Some(to_model(best, instrumental)),
-        None if instrumental => Some(Lyrics { instrumental: true, source: "Instrumental".into(), ..Lyrics::default() }),
-        None => None,
-    }
+    outcome(best_of(provider, &q, hits), instrumental, silent)
 }
 
 fn lrc_stamp(ms: i64) -> String {
@@ -585,6 +604,49 @@ mod tests {
         assert_eq!(l.synced_lyrics.as_deref(), Some("[00:01.00]I been tryna call"));
     }
 
+    /// A client that asks LRCLIB alone, one that gives every request the same reply (none: nobody
+    /// is there).
+    fn only_lrclib(reply: Option<&'static str>) -> YtMusic {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let lrclib_url = format!("http://{}", listener.local_addr().unwrap());
+        if let Some(reply) = reply {
+            std::thread::spawn(move || {
+                for mut conn in listener.incoming().flatten() {
+                    let _ = BufReader::new(conn.try_clone().unwrap()).lines().map_while(|l| l.ok()).take_while(|l| !l.is_empty()).count();
+                    let _ = conn.write_all(reply.as_bytes());
+                }
+            });
+        }
+        let yt = YtMusic::with_config(crate::YtMusicConfig { lrclib_url, ..Default::default() }).unwrap();
+        yt.set_lyrics_prefs(LyricsPrefs { off: SOURCES.iter().map(|s| s.id.to_string()).filter(|id| id != "LRCLIB").collect(), ..Default::default() });
+        yt
+    }
+
+    #[tokio::test]
+    async fn no_answer_is_not_no_lyrics() {
+        let song = Track { id: "yt_5NV6Rdv1a3I".into(), title: "Get Lucky".into(), artist: "Daft Punk".into(), duration_ms: 248_000, ..Track::default() };
+        let has = only_lrclib(Some("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"id\": 1, \"trackName\": \"Get Lucky\", \"artistName\": \"Daft Punk\", \"duration\": 248, \"syncedLyrics\": \"[00:01.00]one\\n[00:02.00]two\"}"));
+        assert_eq!(has.lyrics(&song).await.unwrap().unwrap().lines.len(), 2);
+        // It has none.
+        let none = only_lrclib(Some("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+        assert!(none.lyrics(&song).await.unwrap().is_none());
+        assert!(none.lyrics_from_source(&song, "LRCLIB").await.unwrap().is_none());
+        // Out of order, or no connection. The fourth time it is resting and not even asked.
+        for yt in [only_lrclib(Some("HTTP/1.1 503 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")), only_lrclib(None)] {
+            for _ in 0..4 {
+                assert!(yt.lyrics(&song).await.is_err());
+            }
+            assert!(yt.lyrics_from_source(&song, "LRCLIB").await.is_err());
+        }
+        // Nobody to ask: the video's own sources, and a song that is no video.
+        let of_the_video = ["YOUTUBE_MUSIC", "YOUTUBE_TRANSCRIPT"];
+        none.set_lyrics_prefs(LyricsPrefs { off: SOURCES.iter().map(|s| s.id.to_string()).filter(|id| !of_the_video.contains(&id.as_str())).collect(), ..Default::default() });
+        let no_video = Track { id: "sp_1".into(), ..song };
+        assert!(none.lyrics(&no_video).await.unwrap().is_none());
+        assert!(none.lyrics_from_source(&no_video, "YOUTUBE_MUSIC").await.unwrap().is_none());
+    }
+
     /// One song (LFLY_LYRICS_ID, title, artist, seconds) through every provider: the first worded
     /// lines' word timings, then what the race picks.
     #[tokio::test]
@@ -605,7 +667,7 @@ mod tests {
                 }
             }
         }
-        let best = resolve(&yt, &track).await.unwrap();
+        let best = resolve(&yt, &track).await.unwrap().unwrap();
         println!("RACE: {} ; first worded line: {:?}", best.source, best.lines.iter().find(|l| l.word_timings.is_some()).map(|l| (l.time_ms, l.word_timings.clone())));
     }
 

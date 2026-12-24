@@ -837,14 +837,14 @@ impl YtMusic {
     /// Apple-timed lrc.red / BiniLyrics / BetterLyrics, LyricsPlus, Unison, KuGou, LRCLIB,
     /// Musixmatch) asked at once, ranked on title, artist and duration. Word timings when a
     /// source has them. `None` when nothing reliable exists (an instrumental gives `Some`
-    /// with `instrumental` set and no lines).
+    /// with `instrumental` set and no lines); an error when no provider answered.
     pub async fn lyrics(&self, track: &Track) -> Result<Option<Lyrics>> {
-        Ok(lyrics::resolve(self, track).await)
+        lyrics::resolve(self, track).await
     }
 
     /// Fetches lyrics for `track` strictly from a single provider id (for the live source picker).
     pub async fn lyrics_from_source(&self, track: &Track, source_id: &str) -> Result<Option<Lyrics>> {
-        Ok(lyrics::resolve_from_source(self, track, source_id).await)
+        lyrics::resolve_from_source(self, track, source_id).await
     }
 
     /// The listener's lyrics sources, order, priority and PaxSenix key (Settings).

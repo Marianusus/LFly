@@ -169,7 +169,7 @@ impl StemsModel {
                     if !lfly_core::stems::model_ready() {
                         phase2.store(1, Ordering::Relaxed);
                         let s = share2.clone();
-                        lfly_core::stems::download_model(move |got, total| s.store(((got as f64 / total.max(1) as f64) * 1000.) as u32, Ordering::Relaxed)).await?;
+                        lfly_core::stems::download_model(move |p| s.store((p * 1000.) as u32, Ordering::Relaxed)).await?;
                     }
                     // 2: the song decoded whole.
                     phase2.store(2, Ordering::Relaxed);

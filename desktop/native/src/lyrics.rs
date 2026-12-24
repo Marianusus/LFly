@@ -299,18 +299,25 @@ impl Default for Motion {
 
 /// How long "nothing found" online is believed before asking again.
 const MISS_TTL: Duration = Duration::from_secs(60);
+/// How soon a song is asked again when no source answered (no connection).
+const RETRY: Duration = Duration::from_secs(30);
+
+/// A lookup that brought no lyrics.
+struct Missed {
+    at: Instant,
+    /// In words, when no source answered: there may be some.
+    why: Option<String>,
+}
 
 /// The lyrics fetched so far and the timing corrections, shared by every lyrics view (the side
 /// panel, the page and the full player read the same songs: one fetch each).
 pub struct LyricsData {
     core: Arc<Core>,
     cache: HashMap<String, Option<Rc<pages::Lyrics>>>,
-    loading: std::collections::HashSet<String>,
-    /// When an online lookup found nothing: asked again after MISS_TTL (a network blip reads as
-    /// "nothing found" too).
-    missed: HashMap<String, Instant>,
-    /// Bumped when the sources change: a lookup started before is dropped.
-    generation: u64,
+    /// The lookup each song waits for: the answer of one started before it is dropped.
+    loading: HashMap<String, u64>,
+    lookups: u64,
+    missed: HashMap<String, Missed>,
     /// After the user reorders/changes lyrics sources in Settings, bypass stale offline lyrics on
     /// disk so online lookup respects the new order and refreshes saved offline lyrics.
     bypass_offline: bool,
@@ -338,7 +345,6 @@ impl LyricsData {
     /// Settings changed the sources: every song is asked again (bypassing stale offline copies so
     /// the new order actually takes effect on downloaded tracks too, matching Android v1.10.2.2).
     pub fn forget_all(&mut self, cx: &mut Context<Self>) {
-        self.generation += 1;
         self.bypass_offline = true;
         self.loading.clear();
         self.missed.clear();
@@ -354,9 +360,9 @@ impl LyricsData {
         Self {
             core,
             cache: HashMap::new(),
-            loading: Default::default(),
+            loading: HashMap::new(),
+            lookups: 0,
             missed: HashMap::new(),
-            generation: 0,
             bypass_offline: false,
             translations: HashMap::new(),
             translating: Default::default(),
@@ -365,10 +371,36 @@ impl LyricsData {
         }
     }
 
+    fn start_lookup(&mut self, id: &str) -> u64 {
+        self.lookups += 1;
+        self.loading.insert(id.to_string(), self.lookups);
+        self.lookups
+    }
+
+    /// Why the song has no lyrics, when it is that no source answered.
+    fn failure(&self, id: &str) -> Option<String> {
+        self.missed.get(id).and_then(|m| m.why.clone())
+    }
+
+    /// No source answered: the song is forgotten in a while, so a view still showing it asks again.
+    fn retry_later(&self, id: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RETRY).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.missed.get(&id).is_some_and(|m| m.why.is_some() && m.at.elapsed() >= RETRY) {
+                    this.missed.remove(&id);
+                    this.cache.remove(&id);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The song's lyrics: `None` while they are being fetched (the fetch starts here).
     pub(crate) fn get(&mut self, t: &lfly_connect::protocol::TrackRef, cx: &mut Context<Self>) -> Option<Option<Rc<pages::Lyrics>>> {
         if let Some(l) = self.cache.get(&t.id) {
-            if l.is_some() || self.missed.get(&t.id).is_none_or(|at| at.elapsed() < MISS_TTL) {
+            if l.is_some() || self.missed.get(&t.id).is_none_or(|m| m.at.elapsed() < MISS_TTL) {
                 return Some(l.clone());
             }
             self.cache.remove(&t.id);
@@ -376,7 +408,7 @@ impl LyricsData {
         }
         // Kept with a download: read here, no connection needed (DownloadLyricsStore.kt),
         // unless the user just changed source order in Settings and wants a fresh online lookup.
-        if self.loading.contains(&t.id) {
+        if self.loading.contains_key(&t.id) {
             return None;
         }
         if !self.bypass_offline {
@@ -388,52 +420,50 @@ impl LyricsData {
                 return Some(l);
             }
         }
-        if self.loading.insert(t.id.clone()) {
-            let id = t.id.clone();
-            let Some(track) = track_of(t) else {
-                self.cache.insert(id, None);
-                return Some(None);
-            };
-            let core = self.core.clone();
-            let generation = self.generation;
-            let was_bypass = self.bypass_offline;
-            cx.spawn(async move |this, cx| {
-                let got = core.lyrics(track).await;
-                let _ = this.update(cx, |this, cx| {
-                    // Started with the old sources: the fresh lookup answers instead.
-                    if this.generation != generation {
-                        return;
+        let id = t.id.clone();
+        let Some(track) = track_of(t) else {
+            self.cache.insert(id, None);
+            return Some(None);
+        };
+        let lookup = self.start_lookup(&id);
+        let core = self.core.clone();
+        let was_bypass = self.bypass_offline;
+        cx.spawn(async move |this, cx| {
+            let got = core.lyrics(track).await;
+            let _ = this.update(cx, |this, cx| {
+                // Started with the old sources: the fresh lookup answers instead.
+                if this.loading.get(&id) != Some(&lookup) {
+                    return;
+                }
+                this.loading.remove(&id);
+                // A downloaded song keeps what was found, when the downloads bring lyrics.
+                let fallback_offline = if was_bypass {
+                    crate::downloads::DownloadsModel::entity(cx).read(cx).kept_lyrics(&id).and_then(|s| s.lyrics)
+                } else {
+                    None
+                };
+                if let Ok(Some(l)) = &got {
+                    let dl = crate::downloads::DownloadsModel::entity(cx);
+                    if dl.read(cx).has(&id) && (crate::prefs::Prefs::get(cx).download_lyrics || fallback_offline.is_some()) {
+                        dl.update(cx, |m, cx| m.keep_lyrics(&id, Some(l), cx));
                     }
-                    // A downloaded song keeps what was found, when the downloads bring lyrics.
-                    let fallback_offline = if was_bypass {
-                        crate::downloads::DownloadsModel::entity(cx).read(cx).kept_lyrics(&id).and_then(|s| s.lyrics)
-                    } else {
-                        None
-                    };
-                    if let Ok(Some(l)) = &got {
-                        let dl = crate::downloads::DownloadsModel::entity(cx);
-                        if dl.read(cx).has(&id) && (crate::prefs::Prefs::get(cx).download_lyrics || fallback_offline.is_some()) {
-                            dl.update(cx, |m, cx| m.keep_lyrics(&id, Some(l), cx));
-                        }
+                }
+                let (found, why) = match got {
+                    Ok(l) => (l, None),
+                    Err(e) => (None, Some(e)),
+                };
+                let l = found.or(fallback_offline).map(Rc::new);
+                if l.is_none() {
+                    if why.is_some() {
+                        this.retry_later(id.clone(), cx);
                     }
-                    let l = match got {
-                        Ok(Some(l)) => Some(Rc::new(l)),
-                        Ok(None) => fallback_offline.map(Rc::new),
-                        Err(e) => {
-                            log::info!("lyrics: {e}");
-                            fallback_offline.map(Rc::new)
-                        }
-                    };
-                    this.loading.remove(&id);
-                    if l.is_none() {
-                        this.missed.insert(id.clone(), Instant::now());
-                    }
-                    this.cache.insert(id, l);
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
+                    this.missed.insert(id.clone(), Missed { at: Instant::now(), why });
+                }
+                this.cache.insert(id, l);
+                cx.notify();
+            });
+        })
+        .detach();
         None
     }
 
@@ -442,28 +472,22 @@ impl LyricsData {
     pub fn fetch_from_source(&mut self, t: &lfly_connect::protocol::TrackRef, source_id: Option<String>, cx: &mut Context<Self>) {
         let Some(track) = track_of(t) else { return };
         let id = t.id.clone();
-        self.generation += 1;
-        let generation = self.generation;
-        self.loading.insert(id.clone());
-        self.missed.remove(&id);
+        let lookup = self.start_lookup(&id);
         self.translations.retain(|(tid, _, _, _), _| tid != &id);
         self.translating.retain(|(tid, _, _, _)| tid != &id);
         self.translation_rev += 1;
         cx.notify();
 
         let core = self.core.clone();
-        let label = source_id
-            .as_deref()
-            .and_then(|sid| lfly_yt::lyrics::SOURCES.iter().find(|s| s.id == sid).map(|s| tr(s.label)))
-            .unwrap_or_else(|| tr("Automatico"))
-            .to_string();
+        let label = source_id.as_deref().and_then(|sid| lfly_yt::lyrics::SOURCES.iter().find(|s| s.id == sid)).map(|s| tr(s.label));
+        let title = t.title.clone();
         cx.spawn(async move |this, cx| {
             let got = match source_id {
                 Some(sid) => core.lyrics_from_source(track, sid).await,
                 None => core.lyrics(track).await,
             };
             let _ = this.update(cx, |this, cx| {
-                if this.generation != generation {
+                if this.loading.get(&id) != Some(&lookup) {
                     return;
                 }
                 this.loading.remove(&id);
@@ -473,12 +497,15 @@ impl LyricsData {
                         if dl.read(cx).has(&id) && (crate::prefs::Prefs::get(cx).download_lyrics || dl.read(cx).kept_lyrics(&id).is_some()) {
                             dl.update(cx, |m, cx| m.keep_lyrics(&id, Some(&found), cx));
                         }
+                        Toasts::say(trf("Testo aggiornato da {0}", &[&tr(&found.source)]), cx);
+                        this.missed.remove(&id);
                         this.cache.insert(id.clone(), Some(Rc::new(found)));
-                        Toasts::say(trf("Testo aggiornato da {0}", &[&label]), cx);
                     }
-                    Ok(None) | Err(_) => {
-                        Toasts::say(trf("Nessun testo trovato su {0}", &[&label]), cx);
-                    }
+                    Ok(None) => match label {
+                        Some(source) => Toasts::say(trf("Nessun testo trovato su {0}", &[&source]), cx),
+                        None => Toasts::say(trf("Nessun testo trovato per “{0}”.", &[&title]), cx),
+                    },
+                    Err(why) => Toasts::say(why, cx),
                 }
                 cx.notify();
             });
@@ -569,6 +596,8 @@ pub struct Lyrics {
     shown_for: String,
     status: Status,
     lyrics: Option<Rc<pages::Lyrics>>,
+    /// Why there are none, when it is that no source answered.
+    failure: Option<String>,
     lines: Rc<Vec<LineModel>>,
     /// When each word of each line is the one sung (motion::word_spans).
     spans: Rc<Vec<Vec<(usize, f64, f64)>>>,
@@ -630,6 +659,7 @@ impl Lyrics {
             shown_for: String::new(),
             status: Status::Loading,
             lyrics: None,
+            failure: None,
             lines: Rc::new(Vec::new()),
             spans: Rc::new(Vec::new()),
             sheet: (0, 0, true, false),
@@ -671,11 +701,12 @@ impl Lyrics {
         self.offset = self.data.read(cx).offset(&t.id);
         match got {
             Some(l) => {
-                if self.loaded_for != t.id {
+                if self.shown_for != t.id {
                     self.picker_open = false;
                 }
                 self.loaded_for = t.id.clone();
                 self.shown_for = t.id.clone();
+                self.failure = self.data.read(cx).failure(&t.id);
                 self.show(l);
             }
             None => {
@@ -810,6 +841,7 @@ impl Render for Lyrics {
                 let me_close = me_close.clone();
                 div()
                     .id(SharedString::from(format!("lpick-{id_str}")))
+                    .flex_none()
                     .h(px(32.))
                     .px(px(12.))
                     .flex()
@@ -1037,9 +1069,10 @@ impl Render for Lyrics {
                             .items_center()
                             .gap(px(10.))
                             .text_size(px(15.))
+                            .text_center()
                             .text_color(ink(0.7))
                             .child(icon("lyrics", 30., ink(0.7)))
-                            .child(trf("Nessun testo trovato per “{0}”.", &[&track.title])),
+                            .child(self.failure.clone().unwrap_or_else(|| trf("Nessun testo trovato per “{0}”.", &[&track.title]))),
                     )
                     .children(picker)
                     .children(tools)
@@ -1091,7 +1124,7 @@ impl Render for Lyrics {
                                     d.child(div().mb(px(6.)).text_size(px(tr_sz)).line_height(px(tr_sz * 1.35)).font_weight(FontWeight::MEDIUM).text_color(ink(0.68)).child(t))
                                 })
                         })))
-                        .when(show_source, |d| d.child(div().mt(px(24.)).text_size(px(12.)).text_color(ink(0.5)).child(trf("Testo da {0}", &[&lyrics.source]))))
+                        .when(show_source, |d| d.child(div().mt(px(24.)).text_size(px(12.)).text_color(ink(0.5)).child(trf("Testo da {0}", &[&tr(&lyrics.source)]))))
                         .child(div().h(relative(0.4))),
                 )
                 .children(pill)
@@ -1130,7 +1163,7 @@ impl Render for Lyrics {
         let epoch = self.epoch;
         let offset = self.offset;
         let generation = self.generation;
-        let source: SharedString = trf("Testo da {0}", &[&lyrics.source]).into();
+        let source: SharedString = trf("Testo da {0}", &[&tr(&lyrics.source)]).into();
         let weak = cx.entity().downgrade();
         // In front: 60 frames a second. Behind the focus but on screen (beside the window in
         // use), 30: still smooth. Not presented at all (minimized, suspended), four.

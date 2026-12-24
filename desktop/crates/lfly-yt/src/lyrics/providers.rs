@@ -414,15 +414,15 @@ pub(crate) fn drop_intro_card(lines: &mut Vec<Line>, title: &str, artist: &str) 
     }
 }
 
-/// Kugou's word-level KRC: catalogue search (title, then title + artist),
-/// local artist match, KRC candidate by hash; when the catalogue answers
-/// empty (it often does), the KRC search by "Artist - Title". Then download
-/// and decode.
 /// KuGou's line for a track without words: "纯音乐，请欣赏", "此歌曲为没有填词的纯音乐，请您欣赏".
 fn is_kugou_instrumental(text: &str) -> bool {
     text.contains("纯音乐")
 }
 
+/// Kugou's word-level KRC: catalogue search (title, then title + artist),
+/// local artist match, KRC candidate by hash; when the catalogue answers
+/// empty (it often does), the KRC search by "Artist - Title". Then download
+/// and decode.
 pub(crate) async fn kugou(http: &reqwest::Client, state: &State, q: &Query) -> Result<Vec<Hit>, String> {
     let mid = {
         let mut slot = state.kugou_mid.lock().unwrap_or_else(|e| e.into_inner());
@@ -701,7 +701,7 @@ pub(crate) async fn better_lyrics(http: &reqwest::Client, q: &Query, portato: bo
 
 // --- community -------------------------------------------------------------------------------
 
-/// LyricsPlus: every available mirror at once, the first answer wins.
+/// LyricsPlus: every available mirror at once, the first with the lyrics wins.
 /// Each mirror has its own circuit.
 pub(crate) async fn lyrics_plus(http: &reqwest::Client, health: &HealthRegistry, q: &Query) -> Result<Vec<Hit>, String> {
     let mut params = vec![("title", q.title.clone()), ("artist", q.artist.clone())];
@@ -725,7 +725,7 @@ pub(crate) async fn lyrics_plus(http: &reqwest::Client, health: &HealthRegistry,
             match answer {
                 Ok(v) => {
                     health.record_success(&mirror, now_ms().saturating_sub(start));
-                    v.as_ref().and_then(formats::lyrics_plus)
+                    Some(v.as_ref().and_then(formats::lyrics_plus))
                 }
                 Err(e) => {
                     health.record_failure(&mirror, &e);
@@ -737,12 +737,15 @@ pub(crate) async fn lyrics_plus(http: &reqwest::Client, health: &HealthRegistry,
     if set.is_empty() {
         return Err("every mirror is cooling down".into());
     }
+    let mut answered = false;
     while let Some(done) = set.join_next().await {
-        if let Ok(Some(sheet)) = done {
-            return Ok(apple(query_hit("LyricsPlus", q, Some(sheet))));
+        match done {
+            Ok(Some(Some(sheet))) => return Ok(apple(query_hit("LyricsPlus", q, Some(sheet)))),
+            Ok(Some(None)) => answered = true,
+            Ok(None) | Err(_) => {}
         }
     }
-    Ok(Vec::new())
+    if answered { Ok(Vec::new()) } else { Err("no mirror answered".into()) }
 }
 
 /// Unison: lyrics contributed by listeners.
