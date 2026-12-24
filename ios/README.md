@@ -58,4 +58,5 @@ prints `[MONTH] PASS` or what failed.
   On a real iPhone, mdns-sd's multicast needs Apple's multicast entitlement: discovery there
   should move to NWBrowser (the simulator uses the Mac's network and works as is).
 
-Next: Automix, the DJ.
+Next: Automix (its switch is saved but does nothing yet: only the crossfade plays) and Playlist Mix; what else is missing is in
+`PARITY.md`.
