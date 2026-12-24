@@ -50,8 +50,8 @@
     <string name="settings_translation_section_title">Traduzione dei testi</string>
     <string name="settings_translation_section_subtitle">Traduzione sul dispositivo mostrata sotto il testo originale</string>
     <string name="settings_translate_lyrics_title">Traduci testi</string>
-    <string name="settings_translate_lyrics_subtitle">Traduci i testi sul dispositivo con ML Kit</string>
-    <string name="settings_translation_target_language_label">Lingua di destinazione (tutte le lingue ML Kit)</string>
+    <string name="settings_translate_lyrics_subtitle">Con i modelli già sul telefono, altrimenti con Google Traduttore</string>
+    <string name="settings_translation_target_language_label">Lingua di destinazione</string>
     <string name="settings_translation_clear_models">Elimina modelli di traduzione</string>
     <string name="settings_translation_clear_models_subtitle">Libera lo spazio occupato dalle lingue scaricate (~40 MB ciascuna)</string>
     <string name="settings_translation_highlight_label">Evidenziazione dei testi</string>

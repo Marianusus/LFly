@@ -50,8 +50,8 @@
     <string name="settings_translation_section_title">Traducerea versurilor</string>
     <string name="settings_translation_section_subtitle">Traducere pe dispozitiv afișată sub versurile originale</string>
     <string name="settings_translate_lyrics_title">Tradu versurile</string>
-    <string name="settings_translate_lyrics_subtitle">Tradu versurile pe dispozitiv cu ML Kit</string>
-    <string name="settings_translation_target_language_label">Limba țintă (toate limbile ML Kit)</string>
+    <string name="settings_translate_lyrics_subtitle">Cu modelele aflate deja pe telefon, altfel cu Google Traducere</string>
+    <string name="settings_translation_target_language_label">Limba țintă</string>
     <string name="settings_translation_clear_models">Șterge modelele de traducere</string>
     <string name="settings_translation_clear_models_subtitle">Eliberează spațiul folosit de limbile descărcate (~40 MB fiecare)</string>
     <string name="settings_translation_highlight_label">Evidențierea versurilor</string>

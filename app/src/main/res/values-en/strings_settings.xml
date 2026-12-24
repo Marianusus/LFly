@@ -50,8 +50,8 @@
     <string name="settings_translation_section_title">Lyrics Translation</string>
     <string name="settings_translation_section_subtitle">On-device translation shown under original lyrics</string>
     <string name="settings_translate_lyrics_title">Translate lyrics</string>
-    <string name="settings_translate_lyrics_subtitle">Translate lyrics on-device with ML Kit</string>
-    <string name="settings_translation_target_language_label">Target language (all ML Kit languages)</string>
+    <string name="settings_translate_lyrics_subtitle">With the models already on the phone, otherwise with Google Translate</string>
+    <string name="settings_translation_target_language_label">Target language</string>
     <string name="settings_translation_clear_models">Delete translation models</string>
     <string name="settings_translation_clear_models_subtitle">Frees the space used by downloaded languages (~40 MB each)</string>
     <string name="settings_translation_highlight_label">Lyrics highlight</string>

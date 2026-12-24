@@ -306,6 +306,7 @@ fun SettingsScreen(
     onLoadDjVoices: () -> Unit = {},
     onPreviewDjVoice: (String?) -> Unit = {},
     djLanguage: String = "it",
+    djNaturalVoices: Boolean = false,
     piperStatus: Map<String, PiperStatus> = emptyMap(),
     onDownloadPiperVoice: (String) -> Unit = {},
     onDeletePiperVoice: (String) -> Unit = {},
@@ -465,6 +466,7 @@ fun SettingsScreen(
                                     onLoad = onLoadDjVoices,
                                     onPreview = onPreviewDjVoice,
                                     language = djLanguage,
+                                    naturalVoices = djNaturalVoices,
                                     piperStatus = piperStatus,
                                     onDownload = onDownloadPiperVoice,
                                     onDelete = onDeletePiperVoice
@@ -1225,6 +1227,8 @@ private class DjVoiceSettings(
     val onPreview: (String?) -> Unit,
     /** The language the DJ speaks, whose natural voices are offered. */
     val language: String,
+    /** They can speak in this version; else only the ones already downloaded show, to be removed. */
+    val naturalVoices: Boolean,
     val piperStatus: Map<String, PiperStatus>,
     val onDownload: (String) -> Unit,
     val onDelete: (String) -> Unit
@@ -1268,7 +1272,7 @@ private fun DjVoiceRow(settings: DjVoiceSettings) {
     }
     SettingsRow(
         title = stringResource(R.string.dj_voice_title),
-        value = PiperCatalog.fromPreference(settings.selected)?.speaker
+        value = PiperCatalog.fromPreference(settings.selected)?.takeIf { settings.naturalVoices }?.speaker
             ?: settings.selected?.let { djVoiceLabel(settings.voices, it) }
             ?: stringResource(R.string.dj_voice_auto),
         icon = Icons.Default.RecordVoiceOver,
@@ -1299,24 +1303,29 @@ private fun DjVoiceDialog(
             )
         },
         text = {
+            val natural = PiperCatalog.forLanguage(settings.language)
+                .filter { settings.naturalVoices || settings.piperStatus[it.id]?.installed == true }
             LazyColumn(modifier = Modifier.heightIn(max = 440.dp)) {
                 item(key = "auto") {
                     SettingsChoiceRow(
                         title = stringResource(R.string.dj_voice_auto),
-                        subtitle = stringResource(R.string.dj_voice_auto_desc),
+                        subtitle = stringResource(if (settings.naturalVoices) R.string.dj_voice_auto_desc else R.string.dj_voice_auto_desc_phone),
                         selected = settings.selected == null ||
-                            (PiperCatalog.fromPreference(settings.selected) == null && settings.voices.none { it.name == settings.selected }),
+                            ((PiperCatalog.fromPreference(settings.selected) == null || !settings.naturalVoices) &&
+                                settings.voices.none { it.name == settings.selected }),
                         onClick = { onSelect(null) },
                         leading = { DjVoicePreviewButton { settings.onPreview(null) } }
                     )
                 }
-                item(key = "neural_header") { DjVoiceHeader(stringResource(R.string.dj_voice_neural_header)) }
-                items(PiperCatalog.forLanguage(settings.language), key = { "piper_" + it.id }) { voice ->
+                if (natural.isNotEmpty()) {
+                    item(key = "neural_header") { DjVoiceHeader(stringResource(R.string.dj_voice_neural_header)) }
+                }
+                items(natural, key = { "piper_" + it.id }) { voice ->
                     val key = PiperCatalog.preferenceKey(voice)
                     PiperVoiceRow(
                         voice = voice,
                         status = settings.piperStatus[voice.id] ?: PiperStatus(),
-                        selected = settings.selected == key,
+                        selected = settings.naturalVoices && settings.selected == key,
                         onSelect = { onSelect(key) },
                         onDownload = { settings.onDownload(voice.id) },
                         onDelete = { settings.onDelete(voice.id) },

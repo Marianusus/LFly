@@ -17,6 +17,7 @@
     <string name="dj_voice_title">DJ voice</string>
     <string name="dj_voice_auto">Automatic</string>
     <string name="dj_voice_auto_desc">A downloaded natural voice, otherwise the phone\'s best</string>
+    <string name="dj_voice_auto_desc_phone">The phone\'s best</string>
     <string name="dj_voice_numbered">Voice %1$d</string>
     <string name="dj_voice_quality_high">High quality</string>
     <string name="dj_voice_quality_normal">Good quality</string>

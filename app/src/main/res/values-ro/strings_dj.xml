@@ -17,6 +17,7 @@
     <string name="dj_voice_title">Vocea DJ-ului</string>
     <string name="dj_voice_auto">Automată</string>
     <string name="dj_voice_auto_desc">O voce naturală descărcată, altfel cea mai bună a telefonului</string>
+    <string name="dj_voice_auto_desc_phone">Cea mai bună a telefonului</string>
     <string name="dj_voice_numbered">Vocea %1$d</string>
     <string name="dj_voice_quality_high">Calitate înaltă</string>
     <string name="dj_voice_quality_normal">Calitate bună</string>

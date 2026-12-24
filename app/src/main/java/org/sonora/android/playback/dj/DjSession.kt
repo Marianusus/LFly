@@ -2,6 +2,7 @@ package org.sonora.android.playback.dj
 
 import org.sonora.android.data.NetworkMonitor
 import org.sonora.android.playback.dj.piper.PiperCatalog
+import org.sonora.android.playback.dj.piper.PiperSpeaker
 import org.sonora.android.playback.dj.piper.PiperStore
 import android.content.Context
 import android.os.SystemClock
@@ -484,7 +485,8 @@ class DjSession private constructor(private val context: Context) {
         val store = PiperStore.getInstance(context)
         val lang = language()
         if (store.installed(lang).isNotEmpty() || !NetworkMonitor.isWifiOrEthernet.value) return
-        PiperCatalog.default(lang)?.let { store.download(it.id) }
+        val voice = PiperCatalog.default(lang) ?: return
+        scope.launch(Dispatchers.IO) { if (PiperSpeaker.readsText) store.download(voice.id) }
     }
 
     /** The language the DJ speaks: the app's, or the phone's when the app follows the system. */

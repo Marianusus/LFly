@@ -124,6 +124,7 @@ import org.sonora.android.playback.dj.DjSession
 import org.sonora.android.playback.dj.DjVoice
 import org.sonora.android.playback.dj.DjVoiceChoice
 import org.sonora.android.playback.dj.piper.PiperCatalog
+import org.sonora.android.playback.dj.piper.PiperSpeaker
 import org.sonora.android.playback.dj.piper.PiperStatus
 import org.sonora.android.playback.dj.piper.PiperStore
 import org.sonora.android.playback.dj.DjState
@@ -1379,8 +1380,13 @@ class SonoraViewModel @JvmOverloads constructor(
     val djVoices: StateFlow<List<DjVoiceChoice>> = _djVoices.asStateFlow()
     private var previewJob: Job? = null
 
+    /** Whether the natural voices can speak in this version of LFly; else Settings does not offer them. */
+    private val _djNaturalVoices = MutableStateFlow(false)
+    val djNaturalVoices: StateFlow<Boolean> = _djNaturalVoices.asStateFlow()
+
     fun loadDjVoices() {
         viewModelScope.launch(Dispatchers.Main) {
+            _djNaturalVoices.value = withContext(Dispatchers.IO) { PiperSpeaker.readsText }
             _djVoices.value = settingsVoice.voicesFor(djSession.language())
         }
     }

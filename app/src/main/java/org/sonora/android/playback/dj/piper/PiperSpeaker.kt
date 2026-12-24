@@ -5,6 +5,7 @@ import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
+import com.k2fsa.sherpa.onnx.VersionInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,13 +21,22 @@ import java.io.File
  */
 internal class PiperSpeaker(private val store: PiperStore) {
 
-    private companion object {
-        const val TAG = "PiperSpeaker"
-        const val THREADS = 2
+    companion object {
+        private const val TAG = "PiperSpeaker"
+        private const val THREADS = 2
 
         /** Piper's own defaults: how much the voice varies, in sound and in timing. */
-        const val NOISE_SCALE = 0.667f
-        const val NOISE_SCALE_W = 0.8f
+        private const val NOISE_SCALE = 0.667f
+        private const val NOISE_SCALE_W = 0.8f
+
+        /**
+         * Whether the sherpa-onnx this app is built with can read a text with a Piper voice. From 2.0
+         * on it no longer turns text into sounds itself and answers with no audio: a voice would be
+         * downloaded for nothing. The first read loads the library, so not on the main thread.
+         */
+        val readsText: Boolean by lazy { runCatching { readsText(VersionInfo.version) }.getOrDefault(false) }
+
+        internal fun readsText(sherpaVersion: String): Boolean = sherpaVersion.substringBefore('.') == "1"
     }
 
     private val lock = Mutex()
@@ -36,6 +46,7 @@ internal class PiperSpeaker(private val store: PiperStore) {
     /** Renders [text] with [voiceId] into a WAV file at [out]; false if the voice cannot speak. */
     suspend fun synthesize(voiceId: String, text: String, out: File, speed: Float): Boolean =
         withContext(Dispatchers.Default) {
+            if (!readsText) return@withContext false
             lock.withLock {
                 // Throwable: a missing native library is an Error, and must only mean "use another voice".
                 runCatching {

@@ -402,6 +402,7 @@ fun MainScreen(
     val automixStyle by viewModel.automixStyle.collectAsState()
     val djVoiceName by viewModel.djVoiceName.collectAsState()
     val djVoices by viewModel.djVoices.collectAsState()
+    val djNaturalVoices by viewModel.djNaturalVoices.collectAsState()
     val piperStatus by viewModel.piperStatus.collectAsState()
     val djState by viewModel.djState.collectAsState()
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -1120,6 +1121,7 @@ fun MainScreen(
                                     automixStyle = automixStyle,
                                     djVoiceName = djVoiceName,
                                     djVoices = djVoices,
+                                    djNaturalVoices = djNaturalVoices,
                                     onDjVoiceChange = viewModel::setDjVoiceName,
                                     onLoadDjVoices = viewModel::loadDjVoices,
                                     onPreviewDjVoice = viewModel::previewDjVoice,
