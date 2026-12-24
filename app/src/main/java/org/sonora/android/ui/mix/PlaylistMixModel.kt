@@ -2,11 +2,13 @@ package org.sonora.android.ui.mix
 
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.sonora.android.api.Track
 import org.sonora.android.data.MusicRepository
 import org.sonora.android.data.Playlist
@@ -166,9 +168,12 @@ class PlaylistMixModel internal constructor(
     /** Analyses what the playlist's transitions still need, in the background; songs done before are skipped. */
     fun analyze(playlist: Playlist) = playback.analyzePlaylist(playlist.id, playlist.tracks)
 
+    /** A long playlist's analyses are hundreds of files: reading them must not hold the screen up. */
     private fun refreshInfo(trackIds: List<String>) {
-        val found = trackIds.associateWith { infoOf(it) }.filterValues { it.bpm != null || it.key != null }
-        if (found.isNotEmpty()) _info.update { it + found }
+        scope.launch(Dispatchers.IO) {
+            val found = trackIds.associateWith { infoOf(it) }.filterValues { it.bpm != null || it.key != null }
+            if (found.isNotEmpty()) _info.update { it + found }
+        }
     }
 
     private fun infoOf(track: Track): MixTrackInfo = infoOf(track.id)
@@ -194,17 +199,18 @@ class PlaylistMixModel internal constructor(
         _editorFull.value = EditorFull()
         _editorLoading.value = true
         editorJob = scope.launch {
-            val tail = playback.mixAnalysis(from.id, AutomixAnalyzer.Part.TAIL)
+            val tail = savedAnalysis(from, AutomixAnalyzer.Part.TAIL)
                 ?: runCatching { playback.analyzeForMix(from, AutomixAnalyzer.Part.TAIL) }.getOrNull()
-            val head = playback.mixAnalysis(to.id, AutomixAnalyzer.Part.HEAD)
+            val head = savedAnalysis(to, AutomixAnalyzer.Part.HEAD)
                 ?: runCatching { playback.analyzeForMix(to, AutomixAnalyzer.Part.HEAD) }.getOrNull()
             // runCatching swallows a cancel: stop here when a newer open or a close came meanwhile.
             kotlinx.coroutines.yield()
             refreshInfo(listOf(from.id, to.id))
+            val (outgoing, incoming) = withContext(Dispatchers.IO) { infoOf(from) to infoOf(to) }
             _editor.value = TransitionEditorData(
                 playlistId = playlist.id,
-                outgoing = EditorSide(from, tail?.waveform, infoOf(from), tail?.grid, tail?.energy, tail?.loudness),
-                incoming = EditorSide(to, head?.waveform, infoOf(to), head?.grid, head?.energy, head?.loudness),
+                outgoing = EditorSide(from, tail?.waveform, outgoing, tail?.grid, tail?.energy, tail?.loudness),
+                incoming = EditorSide(to, head?.waveform, incoming, head?.grid, head?.energy, head?.loudness),
                 saved = repository.playlistMix(playlist.id).transition(from.id, to.id)
             )
             _editorLoading.value = false
@@ -214,9 +220,13 @@ class PlaylistMixModel internal constructor(
         }
     }
 
+    /** What was found before about this stretch of [track]; it may be read from a file. */
+    private suspend fun savedAnalysis(track: Track, part: AutomixAnalyzer.Part) =
+        withContext(Dispatchers.IO) { playback.mixAnalysis(track.id, part) }
+
     private suspend fun analyzeWhole(track: Track, publish: (FullSong) -> Unit) {
         val part = AutomixAnalyzer.Part.FULL
-        playback.mixAnalysis(track.id, part)?.let {
+        savedAnalysis(track, part)?.let {
             publish(FullSong(it.waveform, it.grid, it.energy, done = true))
             return
         }
@@ -357,7 +367,7 @@ class PlaylistMixModel internal constructor(
 
     /** The order Smart Reorder suggests for [playlist], or null when too little is known to suggest one. */
     fun suggestOrder(playlist: Playlist): List<Track>? {
-        val infos = playlist.tracks.map { track -> infoOf(track).takeIf { it.bpm != null } }
+        val infos = playlist.tracks.map { track -> _info.value[track.id]?.takeIf { it.bpm != null } }
         if (infos.count { it != null } < 3) return null
         val order = MixOrder.suggest(infos)
         if (order == playlist.tracks.indices.toList()) return null
@@ -365,7 +375,7 @@ class PlaylistMixModel internal constructor(
     }
 
     /** True when every song of [playlist] has been analysed at least at one end. */
-    fun knowsAll(playlist: Playlist): Boolean = playlist.tracks.all { infoOf(it).bpm != null }
+    fun knowsAll(playlist: Playlist): Boolean = playlist.tracks.all { _info.value[it.id]?.bpm != null }
 
     fun applyOrder(playlist: Playlist, tracks: List<Track>) {
         repository.savePlaylist(playlist.copy(tracks = tracks, updatedAt = System.currentTimeMillis()))
