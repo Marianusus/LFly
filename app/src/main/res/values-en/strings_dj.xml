@@ -32,5 +32,6 @@
     <string name="dj_voice_downloading">Downloading %1$d%%</string>
     <string name="dj_voice_download_failed">Download failed: tap to try again</string>
     <string name="dj_voice_delete">Delete</string>
+    <string name="dj_voice_unavailable">Not available in this version</string>
     <string name="dj_voice_size">%1$d MB</string>
 </resources>

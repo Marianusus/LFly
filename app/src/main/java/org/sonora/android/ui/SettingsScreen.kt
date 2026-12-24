@@ -1322,15 +1322,19 @@ private fun DjVoiceDialog(
                 }
                 items(natural, key = { "piper_" + it.id }) { voice ->
                     val key = PiperCatalog.preferenceKey(voice)
-                    PiperVoiceRow(
-                        voice = voice,
-                        status = settings.piperStatus[voice.id] ?: PiperStatus(),
-                        selected = settings.naturalVoices && settings.selected == key,
-                        onSelect = { onSelect(key) },
-                        onDownload = { settings.onDownload(voice.id) },
-                        onDelete = { settings.onDelete(voice.id) },
-                        onPreview = { settings.onPreview(key) }
-                    )
+                    if (settings.naturalVoices) {
+                        PiperVoiceRow(
+                            voice = voice,
+                            status = settings.piperStatus[voice.id] ?: PiperStatus(),
+                            selected = settings.selected == key,
+                            onSelect = { onSelect(key) },
+                            onDownload = { settings.onDownload(voice.id) },
+                            onDelete = { settings.onDelete(voice.id) },
+                            onPreview = { settings.onPreview(key) }
+                        )
+                    } else {
+                        SilentPiperVoiceRow(voice = voice, onDelete = { settings.onDelete(voice.id) })
+                    }
                 }
                 item(key = "phone_header") { DjVoiceHeader(stringResource(R.string.dj_voice_phone_header)) }
                 if (settings.voices.isEmpty()) {
@@ -1424,6 +1428,29 @@ private fun PiperVoiceRow(
     )
     if (status.installed && !selected) {
         TextButton(onClick = onDelete, modifier = Modifier.padding(start = 44.dp)) {
+            Text(text = stringResource(R.string.dj_voice_delete), color = SonoraTextSecondary)
+        }
+    }
+}
+
+/** A natural voice left by an earlier version: nothing here can make it speak, it can only be removed. */
+@Composable
+private fun SilentPiperVoiceRow(voice: PiperVoice, onDelete: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = voice.speaker, style = MaterialTheme.typography.bodyLarge, color = SonoraTextPrimary)
+            Text(
+                text = stringResource(R.string.dj_voice_unavailable),
+                style = MaterialTheme.typography.bodyMedium,
+                color = SonoraTextSecondary
+            )
+        }
+        TextButton(onClick = onDelete) {
             Text(text = stringResource(R.string.dj_voice_delete), color = SonoraTextSecondary)
         }
     }

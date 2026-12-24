@@ -32,5 +32,6 @@
     <string name="dj_voice_downloading">Se descarcă %1$d%%</string>
     <string name="dj_voice_download_failed">Descărcare eșuată: atinge pentru a reîncerca</string>
     <string name="dj_voice_delete">Șterge</string>
+    <string name="dj_voice_unavailable">Indisponibilă în această versiune</string>
     <string name="dj_voice_size">%1$d MB</string>
 </resources>
