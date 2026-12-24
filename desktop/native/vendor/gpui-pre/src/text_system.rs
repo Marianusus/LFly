@@ -530,13 +530,13 @@ impl TextSystem {
 
     /// Get the rasterized size and location of a specific, rendered glyph.
     pub(crate) fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
-        // LFly patch: a blurred glyph is the sharp one, grown by the blur's reach.
-        if params.blur > 0 {
-            let sharp = self.raster_bounds(&RenderGlyphParams { blur: 0, ..params.clone() })?;
+        // LFly patch: a blurred or padded glyph is the sharp one, grown by its margin.
+        if params.margin() > 0 {
+            let sharp = self.raster_bounds(&params.sharp())?;
             if sharp.size.width.0 <= 0 || sharp.size.height.0 <= 0 {
                 return Ok(sharp);
             }
-            let pad = blur_reach(params.blur) as i32;
+            let pad = params.margin() as i32;
             return Ok(Bounds {
                 origin: Point { x: DevicePixels(sharp.origin.x.0 - pad), y: DevicePixels(sharp.origin.y.0 - pad) },
                 size: Size { width: DevicePixels(sharp.size.width.0 + 2 * pad), height: DevicePixels(sharp.size.height.0 + 2 * pad) },
@@ -557,15 +557,15 @@ impl TextSystem {
         &self,
         params: &RenderGlyphParams,
     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
-        // LFly patch: blurred glyphs are the sharp mask, padded and blurred here, so every
-        // platform's text system gets them.
-        if params.blur > 0 {
-            let sharp_params = RenderGlyphParams { blur: 0, ..params.clone() };
+        // LFly patch: blurred and padded glyphs are the sharp mask, padded and blurred here, so
+        // every platform's text system gets them.
+        if params.margin() > 0 {
+            let sharp_params = params.sharp();
             let sharp_bounds = self.raster_bounds(&sharp_params)?;
             let (sharp_size, mask) = self
                 .platform_text_system
                 .rasterize_glyph(&sharp_params, sharp_bounds)?;
-            return Ok(blur_mask(sharp_size, &mask, params.blur));
+            return Ok(blur_mask(sharp_size, &mask, params.blur, params.margin()));
         }
         let raster_bounds = self.raster_bounds(params)?;
         self.platform_text_system
@@ -1137,6 +1137,21 @@ pub struct RenderGlyphParams {
     /// LFly patch: a Gaussian blur of the glyph, its sigma in half device pixels (0: sharp).
     /// Only for monochrome glyphs without subpixel rendering.
     pub blur: u8,
+    /// LFly patch: two empty pixels on every side, for a sprite that is drawn scaled. Only for
+    /// monochrome glyphs without subpixel rendering.
+    pub padded: bool,
+}
+
+impl RenderGlyphParams {
+    /// LFly patch: how many pixels the blur and the padding add on every side of the sharp glyph.
+    fn margin(&self) -> usize {
+        blur_reach(self.blur) + if self.padded { 2 } else { 0 }
+    }
+
+    /// LFly patch: the same glyph, sharp and with nothing around it.
+    fn sharp(&self) -> Self {
+        Self { blur: 0, padded: false, ..self.clone() }
+    }
 }
 
 impl Eq for RenderGlyphParams {}
@@ -1152,6 +1167,7 @@ impl Hash for RenderGlyphParams {
         self.subpixel_rendering.hash(state);
         self.dilation.hash(state);
         self.blur.hash(state);
+        self.padded.hash(state);
     }
 }
 
@@ -1426,15 +1442,21 @@ fn blur_reach(blur: u8) -> usize {
     (blur as f32 * 0.5 * 3.).ceil() as usize
 }
 
-/// LFly patch: a one-byte mask of [size], padded by the blur's reach on every side and blurred
-/// with a separable Gaussian of sigma [blur] / 2 device pixels.
-fn blur_mask(size_in: Size<DevicePixels>, mask: &[u8], blur: u8) -> (Size<DevicePixels>, Vec<u8>) {
+/// LFly patch: a one-byte mask of [size], padded by [pad] pixels on every side (at least the
+/// blur's reach) and blurred with a separable Gaussian of sigma [blur] / 2 device pixels.
+fn blur_mask(size_in: Size<DevicePixels>, mask: &[u8], blur: u8, pad: usize) -> (Size<DevicePixels>, Vec<u8>) {
     let (w, h) = (size_in.width.0.max(0) as usize, size_in.height.0.max(0) as usize);
-    let pad = blur_reach(blur);
     let (ow, oh) = (w + 2 * pad, h + 2 * pad);
     let out_size = Size { width: DevicePixels(ow as i32), height: DevicePixels(oh as i32) };
     if w == 0 || h == 0 || mask.len() < w * h {
         return (out_size, vec![0; ow * oh]);
+    }
+    if blur == 0 {
+        let mut out = vec![0u8; ow * oh];
+        for y in 0..h {
+            out[(y + pad) * ow + pad..][..w].copy_from_slice(&mask[y * w..][..w]);
+        }
+        return (out_size, out);
     }
     let sigma = blur as f32 * 0.5;
     let kernel: Vec<f32> = {

@@ -93,6 +93,9 @@ so:
 - `gpui-pre/src/window.rs`: `Window::paint_glyph_fx(origin, font, glyph, size, color, blur, scale,
   pivot)`, like `paint_glyph` but always a grayscale `MonochromeSprite` (sharp, blurred or scaled
   glyphs look alike), blurred glyphs on whole pixels, the scale a sprite transform about `pivot`.
+  Its tiles have two more empty pixels on every side (`RenderGlyphParams::padded`) and the sprite
+  leaves the outermost one out: a scaled sprite is read with linear filtering, and at the edge of
+  its tile it took in a line of the next glyph in the atlas (small marks beside the words).
 
 ## Windows resize edges (`WM_NCHITTEST`)
 

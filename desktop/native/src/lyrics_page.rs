@@ -52,7 +52,12 @@ impl LyricsPage {
 impl Render for LyricsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let track = self.model.read(cx).current().cloned();
-        let bg = self.look.read(cx).scheme.bg;
+        let bg = {
+            // The lyrics are white: a dark base under them even in the light looks (nothing playing,
+            // a song without a cover, the cover still on its way), as in the full player.
+            let scheme = &self.look.read(cx).scheme;
+            if scheme.light { crate::theme::Rgb::hex(0x101014) } else { scheme.bg }
+        };
         let (w, h, pw) = (self.width, self.height, self.page_width);
         let playing = self.model.read(cx).playing();
         self.ambient.update(cx, |a, _| {

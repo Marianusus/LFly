@@ -840,9 +840,12 @@ impl Lfly {
         };
         let n = self.nav.read(cx);
         let (can_back, can_forward, on_search) = (n.can_back(), n.can_forward(), n.route == Route::Search);
+        let on_lyrics = n.route == Route::Lyrics;
         let nav = self.nav.clone();
         let (n1, n2, n3) = (nav.clone(), nav.clone(), nav);
         let maximized = window.is_maximized();
+        // The lyrics page is dark in every look: light window buttons on it.
+        let (win_text, win_text2) = if on_lyrics { (white(), white().opacity(0.7)) } else { (text, text2) };
         let view = cx.entity_id();
         div()
             .id("topbar")
@@ -931,7 +934,7 @@ impl Lfly {
             // The free space moves the window (Tauri: data-tauri-drag-region).
             .child(window_drag(div().id("drag").flex_1().h(px(38.))))
             // With the panel open the window controls sit at its top instead.
-            .when(!panel_open && !SYSTEM_WINDOW_BUTTONS, |d| d.child(window_controls("tb", maximized, text, text2)))
+            .when(!panel_open && !SYSTEM_WINDOW_BUTTONS, |d| d.child(window_controls("tb", maximized, win_text, win_text2)))
     }
 
     /// The Console's strip: the headphones, "Flying back" to the app, at the top left, after the system's

@@ -914,13 +914,16 @@ impl Render for Lyrics {
                 let sign = if self.offset > 0. { "+" } else if self.offset < 0. { "−" } else { "±" };
                 format!("{sign}{} s", crate::i18n::decimal(self.offset.abs() / 1000., 1))
             };
+            // In the side panel (274 px in a small window) everything stands closer, or the
+            // capsule would be wider than the panel.
+            let (step_w, value_w, step_pad, word_pad, gap, rule) = if side { (24., 50., 5., 8., 1., 1.) } else { (28., 58., 8., 10., 2., 2.) };
             let nudge = |id: &'static str, label: SharedString, ms: f64, min_w: f32, moved: bool| {
                 let me = me.clone();
                 div()
                     .id(id)
                     .min_w(px(min_w))
                     .h(px(28.))
-                    .px(px(8.))
+                    .px(px(step_pad))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -957,21 +960,21 @@ impl Render for Lyrics {
                                 .p(px(3.))
                                 .flex()
                                 .items_center()
-                                .gap(px(2.))
+                                .gap(px(gap))
                                 .text_size(px(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(text)
                                 .when(show_offset, |d| {
-                                    d.child(nudge("lyr-earlier", "−".into(), -250., 28., false))
-                                        .child(nudge("lyr-reset", offset_label.into(), 0., 58., self.offset != 0.))
-                                        .child(nudge("lyr-later", "+".into(), 250., 28., false))
-                                        .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(sep))
+                                    d.child(nudge("lyr-earlier", "−".into(), -250., step_w, false))
+                                        .child(nudge("lyr-reset", offset_label.into(), 0., value_w, self.offset != 0.))
+                                        .child(nudge("lyr-later", "+".into(), 250., step_w, false))
+                                        .child(div().w(px(1.)).h(px(16.)).mx(px(rule)).bg(sep))
                                 })
                                 .child(
                                     div()
                                         .id("lyr-translate")
                                         .h(px(28.))
-                                        .px(px(10.))
+                                        .px(px(word_pad))
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -989,7 +992,7 @@ impl Render for Lyrics {
                                     div()
                                         .id("lyr-source-btn")
                                         .h(px(28.))
-                                        .px(px(10.))
+                                        .px(px(word_pad))
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -1008,12 +1011,12 @@ impl Render for Lyrics {
                                 )
                                 // The side panel's way to the page: a rule, then "expand".
                                 .when_some(self.nav.clone().filter(|_| side), |d, nav| {
-                                    d.child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(sep)).child(
+                                    d.child(div().w(px(1.)).h(px(16.)).mx(px(rule)).bg(sep)).child(
                                         div()
                                             .id("lyr-expand")
-                                            .min_w(px(28.))
+                                            .min_w(px(26.))
                                             .h(px(28.))
-                                            .px(px(8.))
+                                            .px(px(6.))
                                             .flex()
                                             .items_center()
                                             .justify_center()

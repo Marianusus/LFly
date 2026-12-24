@@ -815,6 +815,12 @@ pub(crate) fn fmt_duration(ms: i64) -> String {
     format!("{}:{:02}", total_s / 60, total_s % 60)
 }
 
+/// A message shown in a row of its own height (the list of friends, a quote): its line breaks,
+/// which `truncate` keeps, become spaces.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn is_emoji_only(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed.chars().count() > 6 {
@@ -1306,7 +1312,7 @@ impl ChatPage {
             } else if let Some(ref last) = t.last_message {
                 let prefix = if last.from_me { format!("{}: ", tr("Tu")) } else { String::new() };
                 if !last.text.is_empty() {
-                    format!("{prefix}{}", last.text)
+                    format!("{prefix}{}", one_line(&last.text))
                 } else if let Some(ref trk) = last.track {
                     format!("{prefix}♪ {}", trk.title)
                 } else if let Some(ref pl) = last.playlist {
@@ -2340,7 +2346,7 @@ impl ChatPage {
                                         .truncate()
                                         .text_size(px(12.))
                                         .text_color(ink.text2)
-                                        .child(trf("Risposta a: {0}", &[&rp.text])),
+                                        .child(trf("Risposta a: {0}", &[&one_line(&rp.text)])),
                                 )
                                 .child(
                                     div()
@@ -3240,7 +3246,7 @@ impl ChatPage {
                         .text_size(px(12.))
                         .text_color(ink.text2)
                         .truncate()
-                        .child(r.text.clone()),
+                        .child(one_line(&r.text)),
                 )
         });
 
@@ -3475,7 +3481,7 @@ fn render_note_item(
                                 .text_size(px(10.5))
                                 .font_weight(if faint { FontWeight::NORMAL } else { FontWeight::MEDIUM })
                                 .text_color(if faint { ink.text3 } else { ink.text })
-                                .child(text.to_string()),
+                                .child(one_line(text)),
                         ),
                 )
                 .child(
@@ -3557,7 +3563,14 @@ fn render_note_item(
 
 #[cfg(test)]
 mod tests {
-    use super::{columns, Columns, CHAT_MIN, COLUMN_GAP, DRAWER_W, LIST_MIN, LIST_W, PAGE_PAD};
+    use super::{columns, one_line, Columns, CHAT_MIN, COLUMN_GAP, DRAWER_W, LIST_MIN, LIST_W, PAGE_PAD};
+
+    #[test]
+    fn a_preview_is_one_line() {
+        assert_eq!(one_line("Riga uno\nRiga due\r\n\r\nRiga quattro"), "Riga uno Riga due Riga quattro");
+        assert_eq!(one_line("  ciao  "), "ciao");
+        assert_eq!(one_line("\n"), "");
+    }
 
     /// The conversation keeps room to be read and written in, whatever the window's width and
     /// whether a panel is open; the columns never go past the page.

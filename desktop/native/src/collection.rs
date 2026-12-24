@@ -345,7 +345,10 @@ impl Collection {
                     .flex_none()
                     .rounded(px(12.))
                     .overflow_hidden()
-                    .shadow(vec![BoxShadow { color: black().opacity(0.45), offset: point(px(0.), px(18.)), blur_radius: px(48.), spread_radius: px(0.), inset: false }])
+                    // Not under the empty box, which is see-through.
+                    .when(liked_art || dl_art || cover.is_some(), |d| {
+                        d.shadow(vec![BoxShadow { color: black().opacity(0.45), offset: point(px(0.), px(18.)), blur_radius: px(48.), spread_radius: px(0.), inset: false }])
+                    })
                     .when(liked_art, |d| {
                         d.bg(linear_gradient(140., linear_color_stop(crate::theme::mix(s.accent, crate::theme::Rgb::hex(0xffffff), 0.2).hsla(1.), 0.), linear_color_stop(crate::theme::mix(s.accent, crate::theme::Rgb::hex(0x3a0ca3), 0.45).hsla(1.), 1.)))
                             .flex()
@@ -375,7 +378,8 @@ impl Collection {
                     .items_start()
                     .gap(px(6.))
                     .child(div().text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(s.text2).child(h.kind.to_uppercase()))
-                    .child(div().text_size(px(title_size)).line_height(relative(1.04)).font_weight(FontWeight::EXTRA_BOLD).text_color(s.text).line_clamp(2).text_ellipsis().child(h.title.clone()))
+                    // Clamped, so clipped: the room below is for the tails of g, p, q.
+                    .child(div().text_size(px(title_size)).line_height(relative(1.04)).pb(px(title_size * 0.08)).mb(px(title_size * -0.08)).font_weight(FontWeight::EXTRA_BOLD).text_color(s.text).line_clamp(2).text_ellipsis().child(h.title.clone()))
                     .children(h.byline.clone().map(|(name, route)| {
                         div()
                             .id("byline")

@@ -5151,6 +5151,7 @@ impl Window {
             subpixel_rendering,
             dilation,
             blur: 0,
+            padded: false,
         };
 
         let raster_bounds = self.text_system().raster_bounds(&params)?;
@@ -5243,19 +5244,24 @@ impl Window {
             subpixel_rendering: false,
             dilation,
             blur,
+            padded: true,
         };
 
         let raster_bounds = self.text_system().raster_bounds(&params)?;
         if !raster_bounds.is_zero() {
-            let tile = self
+            let mut tile = self
                 .sprite_atlas
                 .get_or_insert_with(params.clone().into(), &mut || {
                     let (size, bytes) = self.text_system().rasterize_glyph(&params)?;
                     Ok(Some((size, Cow::Owned(bytes))))
                 })?
                 .expect("Callback above only errors or returns Some");
+            // The outermost pixels, always empty, stay out of the sprite: a scaled one reads
+            // between pixels, and at its edge it would take in the next glyph of the atlas.
+            let edge = Point::new(DevicePixels(1), DevicePixels(1));
+            tile.bounds = Bounds::from_corners(tile.bounds.origin + edge, tile.bounds.bottom_right() - edge);
             let bounds = Bounds {
-                origin: integer_origin + raster_bounds.origin.map(Into::into),
+                origin: integer_origin + (raster_bounds.origin + edge).map(Into::into),
                 size: tile.bounds.size.map(Into::into),
             };
             let content_mask = self.snapped_content_mask();
@@ -5330,6 +5336,7 @@ impl Window {
             subpixel_rendering: false,
             dilation: 0,
             blur: 0,
+            padded: false,
         };
 
         let raster_bounds = self.text_system().raster_bounds(&params)?;

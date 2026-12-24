@@ -258,13 +258,16 @@ impl Render for PlayerBar {
                     .rounded(px(14.))
                     .overflow_hidden()
                     .bg(c.text.opacity(0.08))
-                    .shadow(vec![BoxShadow {
-                        color: black().opacity(0.35),
-                        offset: point(px(0.), px(4.)),
-                        blur_radius: px(14.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
+                    // Only under a cover: the empty box is see-through and would show it as a stain.
+                    .when(cover.is_some() || prev_art.is_some(), |d| {
+                        d.shadow(vec![BoxShadow {
+                            color: black().opacity(0.35),
+                            offset: point(px(0.), px(4.)),
+                            blur_radius: px(14.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        }])
+                    })
                     .relative()
                     // The cover before, under the new one while it fades in.
                     .children(prev_art.map(|i| div().absolute().inset_0().child(img(i).size_full().object_fit(ObjectFit::Cover).rounded(px(14.)))))

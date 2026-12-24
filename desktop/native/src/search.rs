@@ -870,7 +870,7 @@ impl Render for Search {
                                                 .flex()
                                                 .flex_col()
                                                 .gap(px(8.))
-                                                .child(div().when(!round, |d| d.pr(px(64.))).text_size(px(30.)).line_height(relative(1.1)).font_weight(FontWeight::EXTRA_BOLD).line_clamp(2).text_ellipsis().child(top.title.clone()))
+                                                .child(div().when(!round, |d| d.pr(px(64.))).text_size(px(30.)).line_height(relative(1.1)).pb(px(2.)).mb(px(-2.)).font_weight(FontWeight::EXTRA_BOLD).line_clamp(2).text_ellipsis().child(top.title.clone()))
                                                 .child(
                                                     div()
                                                         .flex()

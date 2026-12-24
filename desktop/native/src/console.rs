@@ -232,6 +232,9 @@ impl Console {
 /// space to move the window, its buttons.
 pub const STRIP_H: f32 = 52.;
 
+/// The round corners of the Console's card, inside its border.
+const CARD_R: f32 = 17.;
+
 impl Render for Console {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The whole window (the Console has it to itself): under its own strip with the
@@ -320,8 +323,9 @@ impl Render for Console {
                     .size_full()
                     .flex()
                     .flex_col()
-                    // The app's card corners, the app's tint (c()).
-                    .rounded(px(18.))
+                    // The app's card corners, the app's tint (c()). GPUI clips to the box, not to
+                    // its round corners: what stands in them is rounded too (CARD_R).
+                    .rounded(px(CARD_R + 1.))
                     .overflow_hidden()
                     .bg(c(BG))
                     .border_1()
@@ -649,6 +653,7 @@ impl Render for Decks {
             .flex_col()
             .gap(px(2.))
             .bg(c(0x0c0d0f))
+            .rounded_t(px(CARD_R))
             .py(px(1.))
             .child(self.dropzone(0, cx).child(strip(&dj.decks[0], 0, pos[0], self.zoom, w, strip_h, marks[0])))
             .child(self.dropzone(1, cx).child(strip(&dj.decks[1], 1, pos[1], self.zoom, w, strip_h, marks[1])));
@@ -684,6 +689,7 @@ impl Render for Decks {
             .flex()
             .flex_col()
             .bg(c(PANEL))
+            .rounded_t(px(CARD_R))
             .child(strips)
             .child(heads)
             .child(overviews)
@@ -713,8 +719,19 @@ fn strip(d: &Deck, deck: usize, pos: f64, half: f64, w: f32, h: f32, ap_mark: Op
             // [half] seconds each side of the playhead (the wheel zooms).
             let px_per_s = (width / 2.) / half as f32;
             let x_of = |t: f64| width / 2. + ((t - pos) as f32) * px_per_s;
+            // The first waveform is at the top of the card: in its round corners it starts lower.
             let rect = |x: f32, y: f32, ww: f32, hh: f32, color: Hsla, window: &mut Window| {
-                window.paint_quad(fill(Bounds::new(point(x0 + px(x), y0 + px(y)), size(px(ww), px(hh))), color));
+                let edge = x.min(width - x - ww);
+                let quad = |y: f32, hh: f32| fill(Bounds::new(point(x0 + px(x), y0 + px(y)), size(px(ww), px(hh))), color);
+                if deck != 0 || edge >= CARD_R {
+                    window.paint_quad(quad(y, hh));
+                } else if ww < CARD_R {
+                    let cut = (corner_cut(edge) - y).clamp(0., hh);
+                    window.paint_quad(quad(y + cut, hh - cut));
+                } else {
+                    let round = |near: bool| if near { px(CARD_R) } else { px(0.) };
+                    window.paint_quad(quad(y, hh).corner_radii(Corners { top_left: round(x < 1.), top_right: round(width - x - ww < 1.), ..Default::default() }));
+                }
             };
             if loaded {
                 // The autopilot's mix: a green band from where it starts to where it ends.
@@ -792,6 +809,12 @@ fn strip(d: &Deck, deck: usize, pos: f64, half: f64, w: f32, h: f32, ap_mark: Op
     )
     .w(px(w))
     .h(px(h))
+}
+
+/// How far down the card's round corner reaches [edge] pixels in from its side.
+fn corner_cut(edge: f32) -> f32 {
+    let d = CARD_R - edge.clamp(0., CARD_R);
+    CARD_R - (CARD_R * CARD_R - d * d).max(0.).sqrt()
 }
 
 /// A waveform column's colour from where its energy is, as DJ software colours it: bass red,
@@ -2437,6 +2460,7 @@ impl Browser {
             .flex_col()
             .border_color(c(LINE))
             .bg(c(0x16181b))
+            .when(!self.upnext_left, |d| d.rounded_br(px(CARD_R)))
             .drag_over::<DraggedTrack>(|st, _, _, _| st.bg(c(UPNEXT).opacity(0.08)))
             .on_drop(cx.listener(|b, d: &DraggedTrack, _, cx| b.add_upnext(d.track.clone(), None, cx)))
             .child(header)
@@ -2505,6 +2529,7 @@ impl Render for Browser {
             .border_r_1()
             .border_color(c(LINE))
             .bg(c(0x16181b))
+            .rounded_bl(px(CARD_R))
             .drag_over::<PanelMove>(|st, _, _, _| st.bg(c(UPNEXT).opacity(0.06)))
             .on_drop(cx.listener(|b, _: &PanelMove, _, cx| {
                 b.upnext_left = true;
@@ -2748,6 +2773,7 @@ impl Render for Browser {
             .size_full()
             .flex()
             .bg(c(BG))
+            .rounded_b(px(CARD_R))
             .child(tree)
             .children(left)
             .child(middle)

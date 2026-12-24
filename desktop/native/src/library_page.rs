@@ -196,6 +196,8 @@ pub fn library_item(
     let accent = s.accent.hsla(1.);
     let art_size = if list { 52. } else { width - 20. };
     let radius = if list { 10. } else { 12. };
+    // No shadow under a cover still on its way: the empty box is see-through.
+    let solid = !matches!(art, Art::Cover(None));
     let art_el = match art {
         Art::Icon(name, tone) => artwork(name, tone, art_size, radius, s),
         Art::Cover(img_) => div()
@@ -206,7 +208,7 @@ pub fn library_item(
             .children(img_.map(|i| crate::covers::fade(i.id(), img(i).size_full().object_fit(ObjectFit::Cover).rounded(px(radius))))),
     }
     .flex_none()
-    .when(!list, |d| d.shadow(vec![BoxShadow { color: black().opacity(0.3), offset: point(px(0.), px(10.)), blur_radius: px(26.), spread_radius: px(0.), inset: false }]));
+    .when(!list && solid, |d| d.shadow(vec![BoxShadow { color: black().opacity(0.3), offset: point(px(0.), px(10.)), blur_radius: px(26.), spread_radius: px(0.), inset: false }]));
     let on_accent = s.on_accent.hsla(1.);
     let play_btn = |size: f32, icon_size: f32, inline: bool, play: Action| {
         div()
