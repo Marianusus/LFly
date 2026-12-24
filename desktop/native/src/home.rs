@@ -581,7 +581,8 @@ impl Render for Home {
                     .cursor_pointer()
                     .hover(|d| d.bg(s.surface2.hsla(0.85))).active(|d| d.bg(s.surface2.hsla(1.)))
                     .on_click(move |_, _, cx| nav.update(cx, |n, cx| n.go(route.clone(), cx)))
-                    .child(div().size(px(56.)).flex_none().bg(s.text.opacity(0.08)).children(cover.map(|i| crate::covers::fade(i.id(), img(i).size_full().object_fit(ObjectFit::Cover).rounded_l(px(14.))))))
+                    // Inside the border: a corner one pixel tighter than the tile's.
+                    .child(div().w(px(56.)).h_full().flex_none().rounded_l(px(13.)).bg(s.text.opacity(0.08)).children(cover.map(|i| crate::covers::fade(i.id(), img(i).size_full().object_fit(ObjectFit::Cover).rounded_l(px(13.))))))
                     .child(
                         div()
                             .min_w_0()

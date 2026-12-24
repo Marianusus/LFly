@@ -414,7 +414,7 @@ impl ChatPage {
             self.close_modal(cx);
             return true;
         }
-        let any = self.drawer.take().is_some() || self.reply_to.take().is_some();
+        let any = std::mem::take(&mut self.add_open) || self.drawer.take().is_some() || self.reply_to.take().is_some();
         if any {
             cx.notify();
         }

@@ -1852,12 +1852,12 @@ impl ChatPage {
                                 .unwrap_or_else(|| tr("Nessun brano allegato").to_string()),
                         ),
                 )
-                .child(small_pill("note-pick-trk", tr("Scegli"), ink, move |_, window, cx| {
+                .child(div().flex_none().child(small_pill("note-pick-trk", tr("Scegli"), ink, move |_, window, cx| {
                     let _ = me_pick_song.update(cx, |this, cx| {
                         this.note_draft = draft.clone();
                         this.open_song_picker(SongPickTarget::NoteTrack, window, cx);
                     });
-                }))
+                })))
                 .when(track.is_some(), |d| {
                     d.child(
                         div()
@@ -2271,14 +2271,15 @@ impl ChatPage {
                         .border_color(ink.border)
                         .child(Input::new(&self.song_search_input).appearance(false)),
                 )
-                .child(small_pill("sp-go", tr("Cerca"), ink, move |_, _, cx| {
+                // As wide as its word: the room is for what is typed.
+                .child(div().flex_none().child(small_pill("sp-go", tr("Cerca"), ink, move |_, _, cx| {
                     let _ = me_search.update(cx, |this, cx| {
                         let q = this.song_search_input.read(cx).value().trim().to_string();
                         if !q.is_empty() {
                             this.run_song_search(q, cx);
                         }
                     });
-                })),
+                }))),
         )
         .child(
             div()
@@ -2832,6 +2833,8 @@ fn field_box(label: &str, state: &Entity<gpui_kit::component::input::InputState>
         )
 }
 
+/// A small button that shares its row's width with the ones beside it (alone beside a text, in a
+/// `flex_none` box: as wide as its word).
 fn small_pill(
     id: &'static str,
     label: &str,

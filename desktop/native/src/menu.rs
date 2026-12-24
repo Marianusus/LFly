@@ -190,6 +190,9 @@ impl Render for Menu {
         let speed_h = if speed_row && self.speed_sub { 32. * SPEEDS.len() as f32 + 6. } else { 0. };
         let height = 12. + 50. + (3 + usize::from(player)) as f32 * 11. + 32. * rows as f32 + sub_h + sleep_h + speed_h;
         let (ww, wh) = (f32::from(self.size.width), f32::from(self.size.height));
+        // Never taller than the window: what does not fit scrolls.
+        let tallest = (wh - 16.).max(120.);
+        let height = height.min(tallest);
         let (mx, my) = (f32::from(open.at.x - self.origin.x), f32::from(open.at.y - self.origin.y));
         let left = mx + WIDTH > ww - 8.;
         let up = my + height > wh - 8.;
@@ -539,7 +542,7 @@ impl Render for Menu {
                             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     })
                     .child(glass::glass_layer(look, px(18.), glass::Pointer::default()))
-                    .child(div().relative().child(menu)),
+                    .child(div().id("cm-rows").relative().max_h(px(tallest)).overflow_y_scroll().child(menu)),
             )
             .into_any_element()
     }
