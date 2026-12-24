@@ -2,6 +2,8 @@ package org.sonora.android.ui.collection
 
 import org.sonora.android.ui.theme.dialogEnter
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,7 +21,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -45,9 +47,9 @@ fun PlaylistEditDialog(
     onSave: (name: String, description: String?, coverUrl: String?) -> Unit,
 ) {
     val scheme = LocalBackgroundScheme.current
-    var name by remember(playlist.id) { mutableStateOf(playlist.name) }
-    var description by remember(playlist.id) { mutableStateOf(playlist.description ?: "") }
-    var coverUrl by remember(playlist.id) { mutableStateOf(playlist.coverUrl ?: "") }
+    var name by rememberSaveable(playlist.id) { mutableStateOf(playlist.name) }
+    var description by rememberSaveable(playlist.id) { mutableStateOf(playlist.description ?: "") }
+    var coverUrl by rememberSaveable(playlist.id) { mutableStateOf(playlist.coverUrl ?: "") }
     AlertDialog(
         modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
@@ -61,7 +63,7 @@ fun PlaylistEditDialog(
             )
         },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },

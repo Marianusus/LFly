@@ -14,11 +14,13 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import org.sonora.android.R
@@ -43,6 +45,7 @@ class PlaylistPageState internal constructor(
     val listState: LazyListState,
     val reorderState: ReorderableLazyListState,
     keys: List<String>,
+    editing: MutableState<Boolean>,
 ) {
     /** Stable row keys for the tracks, in order. */
     var trackKeys by mutableStateOf(keys)
@@ -50,7 +53,8 @@ class PlaylistPageState internal constructor(
     var isReorderMode by mutableStateOf(false)
     var menuExpanded by mutableStateOf(false)
     var descriptionExpanded by mutableStateOf(false)
-    var showEditDialog by mutableStateOf(false)
+    /** Outlives a turned phone, with what is being typed in the dialog. */
+    var showEditDialog by editing
     var showMergeDialog by mutableStateOf(false)
     var showDeleteDialog by mutableStateOf(false)
 
@@ -77,7 +81,8 @@ fun rememberPlaylistPageState(
         val mapped = mapQueueReorderByKey(currentKeys, from.key, to.key, tracksBaseIndex)
         if (mapped != null) move?.invoke(mapped.first, mapped.second)
     }
-    val state = remember(listState, reorderState) { PlaylistPageState(listState, reorderState, keys) }
+    val editing = rememberSaveable(playlist.id) { mutableStateOf(false) }
+    val state = remember(listState, reorderState, editing) { PlaylistPageState(listState, reorderState, keys, editing) }
     state.trackKeys = keys
     val shown = remember { arrayOf(playlist.id) }
     LaunchedEffect(playlist.id) {

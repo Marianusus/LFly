@@ -78,6 +78,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.sonora.android.R
@@ -93,6 +94,7 @@ import org.sonora.android.playback.PlaybackState
 import org.sonora.android.ui.Spicy
 import org.sonora.android.ui.SpicyInterlude
 import org.sonora.android.ui.SpicyLine
+import org.sonora.android.ui.readFromRight
 import org.sonora.android.ui.SpicyState
 import org.sonora.android.ui.TranslationLanguageDialog
 import org.sonora.android.ui.components.LFlyDropdownMenu
@@ -150,7 +152,7 @@ internal fun LyricsViewGemini(
     /** False in a short window: the words get the room of the song's title. */
     titled: Boolean = true,
 ) {
-    val livePosition = rememberLivePosition(playbackState.positionMs, playbackState.isPlaying)
+    val livePosition = rememberLivePosition(playbackState.positionMs, playbackState.isPlaying, playbackState.speed)
     val effectivePosition = remember(livePosition, lyricsOffsetMs) {
         derivedStateOf { (livePosition.value + lyricsOffsetMs).coerceAtLeast(0L) }
     }
@@ -625,6 +627,7 @@ private fun GeminiSyncedLyricsList(
             val words = remember(timed, highlightMode) {
                 spicyWords(line, timed, highlightMode)
             }
+            val fromRight = remember(line) { readFromRight(line.text) == true }
 
             Column(
                 modifier = Modifier
@@ -647,7 +650,7 @@ private fun GeminiSyncedLyricsList(
                         }
                         scaleX = lineScale
                         scaleY = lineScale
-                        transformOrigin = TransformOrigin(0f, 0.5f)
+                        transformOrigin = TransformOrigin(if (fromRight) 1f else 0f, 0.5f)
                     },
             ) {
                 if (line.text.isBlank()) {
@@ -675,7 +678,7 @@ private fun GeminiSyncedLyricsList(
                 } else {
                     Text(
                         text = line.text,
-                        style = lineStyle,
+                        style = lineStyle.copy(textDirection = TextDirection.Content),
                         color = Color.White.copy(alpha = lineAlpha),
                         textAlign = TextAlign.Start,
                         modifier = Modifier.fillMaxWidth(),
@@ -692,10 +695,11 @@ private fun GeminiSyncedLyricsList(
                             fontSize = 21.sp,
                             lineHeight = 27.sp,
                             letterSpacing = interTracking(21f),
+                            textDirection = TextDirection.Content,
                         ),
                         color = Color.White.copy(alpha = if (isActive) 0.68f else 0.28f),
                         textAlign = TextAlign.Start,
-                        modifier = Modifier.padding(top = 4.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                     )
                 }
 
@@ -709,10 +713,11 @@ private fun GeminiSyncedLyricsList(
                             fontSize = 17.sp,
                             lineHeight = 23.sp,
                             letterSpacing = interTracking(17f),
+                            textDirection = TextDirection.Content,
                         ),
                         color = Color.White.copy(alpha = if (isActive) 0.78f else if (isPast) 0.30f else 0.32f),
                         textAlign = TextAlign.Start,
-                        modifier = Modifier.padding(top = 5.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
                     )
                 }
             }
@@ -741,6 +746,7 @@ private fun GeminiPlainLyricsBody(lyrics: Lyrics) {
             fontSize = 28.sp,
             lineHeight = 36.sp,
             letterSpacing = interTracking(28f),
+            textDirection = TextDirection.Content,
         )
     }
 
@@ -762,6 +768,7 @@ private fun GeminiPlainLyricsBody(lyrics: Lyrics) {
                             text = line.text,
                             style = plainStyle,
                             color = Color.White,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                         val tr = line.translation?.takeIf { it.isNotBlank() }
                         if (tr != null) {
@@ -772,9 +779,10 @@ private fun GeminiPlainLyricsBody(lyrics: Lyrics) {
                                     fontWeight = FontWeight.Normal,
                                     fontSize = 16.sp,
                                     lineHeight = 22.sp,
+                                    textDirection = TextDirection.Content,
                                 ),
                                 color = Color.White.copy(alpha = 0.65f),
-                                modifier = Modifier.padding(top = 3.dp),
+                                modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
                             )
                         }
                     }
@@ -785,6 +793,7 @@ private fun GeminiPlainLyricsBody(lyrics: Lyrics) {
                 text = lyrics.plainLyrics.orEmpty(),
                 style = plainStyle,
                 color = Color.White,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
         Spacer(Modifier.height(36.dp))

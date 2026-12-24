@@ -110,6 +110,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -193,7 +194,7 @@ fun LyricsView(
 ) {
     val scheme = LocalBackgroundScheme.current
     // Frame-rate live position (see LyricsClock). Kept as state: only the sung line reads it.
-    val livePosition = rememberLivePosition(playbackState.positionMs, playbackState.isPlaying)
+    val livePosition = rememberLivePosition(playbackState.positionMs, playbackState.isPlaying, playbackState.speed)
     val effectivePosition = remember(livePosition, lyricsOffsetMs) {
         derivedStateOf { (livePosition.value + lyricsOffsetMs).coerceAtLeast(0L) }
     }
@@ -478,8 +479,10 @@ fun LyricsView(
                                                     color = Color.White,
                                                     lineHeight = 30.sp,
                                                     fontSize = 22.sp,
-                                                    fontWeight = FontWeight.Medium
-                                                )
+                                                    fontWeight = FontWeight.Medium,
+                                                    textDirection = TextDirection.Content
+                                                ),
+                                                modifier = Modifier.fillMaxWidth()
                                             )
                                             val tr = line.translation?.takeIf { it.isNotBlank() }
                                             if (tr != null) {
@@ -488,10 +491,11 @@ fun LyricsView(
                                                     style = MaterialTheme.typography.bodyMedium.copy(
                                                         fontWeight = FontWeight.Normal,
                                                         fontSize = 15.sp,
-                                                        lineHeight = 22.sp
+                                                        lineHeight = 22.sp,
+                                                        textDirection = TextDirection.Content
                                                     ),
                                                     color = Color.White.copy(alpha = 0.65f),
-                                                    modifier = Modifier.padding(top = 2.dp),
+                                                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                                                 )
                                             }
                                         }
@@ -512,8 +516,10 @@ fun LyricsView(
                                         color = Color.White,
                                         lineHeight = 34.sp,
                                         fontSize = 22.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
+                                        fontWeight = FontWeight.Medium,
+                                        textDirection = TextDirection.Content
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                         }
@@ -804,10 +810,11 @@ private fun SyncedLyricsList(
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 20.sp,
-                                lineHeight = 28.sp
+                                lineHeight = 28.sp,
+                                textDirection = TextDirection.Content
                             ),
                             color = Color.White.copy(alpha = if (isActive) 0.6f else Spicy.DIM),
-                            modifier = Modifier.padding(top = 4.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                             textAlign = TextAlign.Start
                         )
                     }
@@ -819,10 +826,11 @@ private fun SyncedLyricsList(
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontWeight = FontWeight.Normal,
                                 fontSize = 15.sp,
-                                lineHeight = 22.sp
+                                lineHeight = 22.sp,
+                                textDirection = TextDirection.Content
                             ),
                             color = Color.White.copy(alpha = 0.65f),
-                            modifier = Modifier.padding(top = 3.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
                             textAlign = TextAlign.Start
                         )
                     }

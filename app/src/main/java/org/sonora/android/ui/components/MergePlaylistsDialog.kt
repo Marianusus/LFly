@@ -73,7 +73,9 @@ fun MergePlaylistsDialog(target: Playlist, onDismiss: () -> Unit) {
             Text(
                 stringResource(R.string.playlist_merge_title, target.name),
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                color = scheme.onBackground
+                color = scheme.onBackground,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
             )
         },
         text = {
@@ -82,12 +84,16 @@ fun MergePlaylistsDialog(target: Playlist, onDismiss: () -> Unit) {
                     Text(stringResource(R.string.playlist_merge_none), color = scheme.onBackgroundSecondary)
                     return@Column
                 }
-                Text(
-                    stringResource(if (isSynced(target)) R.string.playlist_merge_body_new else R.string.playlist_merge_body),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.onBackgroundSecondary
-                )
-                LazyColumn(modifier = Modifier.heightIn(max = 340.dp).padding(top = 8.dp)) {
+                // The switch below keeps its place in a low window: the list takes what is left.
+                LazyColumn(modifier = Modifier.weight(1f, fill = false).heightIn(max = 400.dp)) {
+                    item(key = "body") {
+                        Text(
+                            stringResource(if (isSynced(target)) R.string.playlist_merge_body_new else R.string.playlist_merge_body),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = scheme.onBackgroundSecondary,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
                     items(others, key = { it.id }) { playlist ->
                         val selected = playlist.id in chosen
                         Row(

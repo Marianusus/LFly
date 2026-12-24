@@ -239,6 +239,7 @@ internal fun AmbientScreen(
                         lyricLines = lyrics?.lines.orEmpty(),
                         highlightMode = highlightMode,
                         isPlaying = playbackState.isPlaying,
+                        speed = playbackState.speed,
                         readPositionMs = readPositionMs,
                         modifier = Modifier
                             .fillMaxSize()
@@ -348,6 +349,7 @@ private fun NowPlayingColumn(
     lyricLines: List<LyricLine>,
     highlightMode: HighlightMode,
     isPlaying: Boolean,
+    speed: Float,
     readPositionMs: () -> Long,
     modifier: Modifier = Modifier
 ) {
@@ -368,6 +370,7 @@ private fun NowPlayingColumn(
                 lines = lyricLines,
                 highlightMode = highlightMode,
                 isPlaying = isPlaying,
+                speed = speed,
                 readPositionMs = readPositionMs,
             )
         }
@@ -430,11 +433,12 @@ private fun SpicyAmbientLyric(
     lines: List<LyricLine>,
     highlightMode: HighlightMode,
     isPlaying: Boolean,
+    speed: Float,
     readPositionMs: () -> Long,
     modifier: Modifier = Modifier
 ) {
     val motion = sonoraMotion()
-    val positionMs = rememberLivePositionMs(readPositionMs(), isPlaying)
+    val positionMs = rememberLivePositionMs(readPositionMs(), isPlaying, speed)
     val current = activeLineIndex(lines, positionMs)
     // Before a late first line: the intro dots (as on the lyrics page), else the first line waits.
     val introMs = lines.firstOrNull()?.timeMs ?: 0L

@@ -2,6 +2,8 @@ package org.sonora.android.ui.components
 
 import org.sonora.android.ui.theme.dialogEnter
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,7 +32,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,7 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import org.sonora.android.R
 import org.sonora.android.api.TikTokAudioImporter
 import org.sonora.android.api.TikTokVideo
@@ -69,13 +72,31 @@ private sealed interface TikTokStep {
     data class Failed(val message: String) : TikTokStep
 }
 
+/** The video being read or saved. */
+private val tikTokRun = ImportRun<TikTokStep>(TikTokStep.Idle)
+
+/** What the import window keeps of the TikTok side. */
+internal object TikTokRun {
+    /** The shared link already being read, so a turned phone does not read it again. */
+    internal var sharedLink: String? = null
+
+    fun clear() {
+        sharedLink = null
+        tikTokRun.clear()
+    }
+}
+
 /** The dialog opened when a TikTok link is shared to LFly. */
 @Composable
 fun TikTokImportDialog(link: String, onDismiss: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
+    val close = {
+        TikTokRun.clear()
+        onDismiss()
+    }
     AlertDialog(
         modifier = Modifier.dialogEnter(),
-        onDismissRequest = { if (!busy) onDismiss() },
+        onDismissRequest = { if (!busy) close() },
         containerColor = SonoraOpaqueSurfaceCard,
         shape = RoundedCornerShape(20.dp),
         title = {
@@ -84,7 +105,11 @@ fun TikTokImportDialog(link: String, onDismiss: () -> Unit) {
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = SonoraTextPrimary)
             )
         },
-        text = { TikTokImportBody(initialLink = link, onBusyChange = { busy = it }, onClose = onDismiss) },
+        text = {
+            Box(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                TikTokImportBody(initialLink = link, onBusyChange = { busy = it }, onClose = close)
+            }
+        },
         confirmButton = {},
         dismissButton = {}
     )
@@ -101,11 +126,10 @@ fun TikTokImportBody(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val importer = remember(context) { TikTokAudioImporter(tempDir = context.cacheDir) }
-    var link by remember { mutableStateOf(initialLink) }
-    var step by remember { mutableStateOf<TikTokStep>(TikTokStep.Idle) }
+    var link by rememberSaveable { mutableStateOf(initialLink) }
+    val step = tikTokRun.state
     val notALink = stringResource(R.string.tiktok_not_a_link)
 
     LaunchedEffect(step) { onBusyChange(step is TikTokStep.Reading || step is TikTokStep.Saving) }
@@ -113,35 +137,40 @@ fun TikTokImportBody(
     fun read() {
         val url = TikTokAudioImporter.extractTikTokUrl(link)
         if (url == null) {
-            step = TikTokStep.Failed(notALink)
+            tikTokRun.start(TikTokStep.Failed(notALink)) {}
             return
         }
-        step = TikTokStep.Reading
-        scope.launch {
-            step = importer.resolve(url).fold(
+        tikTokRun.start(TikTokStep.Reading) { tell ->
+            val answer = importer.resolve(url).fold(
                 onSuccess = { TikTokStep.Ready(it) },
                 onFailure = { TikTokStep.Failed(context.plainWords(it, R.string.tiktok_error_refused)) }
             )
+            tell(answer)
         }
     }
 
     fun save(video: TikTokVideo) {
-        step = TikTokStep.Saving(video, 0f)
-        scope.launch {
+        tikTokRun.start(TikTokStep.Saving(video, 0f)) { tell ->
             val musicDir = context.getExternalFilesDir("music") ?: File(context.filesDir, "music")
-            step = importer.import(video, musicDir) { p -> step = TikTokStep.Saving(video, p) }.fold(
+            val end = importer.import(video, musicDir) { p -> tell(TikTokStep.Saving(video, p)) }.fold(
                 onSuccess = {
                     MusicRepository.getInstance(context).syncLocalMusic()
                     TikTokStep.Done(video)
                 },
                 onFailure = { TikTokStep.Failed(context.plainWords(it, R.string.tiktok_error_refused)) }
             )
+            tell(end)
         }
     }
 
-    // A shared link is read at once: the listener already chose the video.
-    LaunchedEffect(Unit) {
-        if (initialLink.isNotBlank()) read()
+    // A shared link is read at once: the listener already chose the video. One shared while another
+    // is being saved waits for it.
+    LaunchedEffect(initialLink) {
+        if (initialLink.isBlank() || TikTokRun.sharedLink == initialLink) return@LaunchedEffect
+        snapshotFlow { tikTokRun.state }.first { it !is TikTokStep.Saving }
+        TikTokRun.sharedLink = initialLink
+        link = initialLink
+        read()
     }
 
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -231,7 +260,7 @@ fun TikTokImportBody(
                     Text(stringResource(R.string.tiktok_done), color = SonoraTextPrimary, style = MaterialTheme.typography.bodyMedium)
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { link = ""; step = TikTokStep.Idle }) {
+                    TextButton(onClick = { link = ""; tikTokRun.clear() }) {
                         Text(stringResource(R.string.tiktok_another), color = SonoraTextSecondary)
                     }
                     Button(

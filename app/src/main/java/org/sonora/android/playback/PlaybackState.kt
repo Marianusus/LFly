@@ -12,6 +12,8 @@ data class PlaybackState(
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
+    /** How fast the song goes on this phone; 1 when the music plays on another device. */
+    val speed: Float = 1f,
     val queue: List<Track> = emptyList(),
     val currentIndex: Int = -1,
     /**

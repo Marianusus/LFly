@@ -47,7 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,9 +66,7 @@ import androidx.compose.ui.unit.sp
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import coil.compose.AsyncImage
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import org.sonora.android.R
 import org.sonora.android.api.PlainError
 import org.sonora.android.api.SpotifyDataExportImporter
@@ -101,11 +99,12 @@ sealed class SpotifyImportState {
     data class Error(val message: String) : SpotifyImportState()
 }
 
+internal val spotifyRun = ImportRun<SpotifyImportState>(SpotifyImportState.Idle)
+
 /**
  * Body of the Spotify transfer flow (pills + states + actions), without any dialog chrome.
  *
- * Rendered inside the unified [ImportDialog]. All state is local to this composable, so switching
- * source (Spotify <-> YouTube Music) resets it, which is the desired behaviour.
+ * Rendered inside the unified [ImportDialog], which resets it when another source is chosen.
  */
 @Composable
 fun SpotifyImportBody(
@@ -117,13 +116,11 @@ fun SpotifyImportBody(
     onPlayPlaylist: ((Playlist) -> Unit)? = null,
     dataExportImporter: SpotifyDataExportImporter = remember { SpotifyDataExportImporter() }
 ) {
-    val coroutineScope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
     val appContext = LocalContext.current
-    var inputUrl by remember { mutableStateOf("") }
-    var importMode by remember { mutableStateOf(SpotifyImportMode.LINK) }
-    var importState by remember { mutableStateOf<SpotifyImportState>(SpotifyImportState.Idle) }
-    var importJob by remember { mutableStateOf<Job?>(null) }
+    var inputUrl by rememberSaveable { mutableStateOf("") }
+    var importMode by rememberSaveable { mutableStateOf(SpotifyImportMode.LINK) }
+    val importState = spotifyRun.state
 
     LaunchedEffect(importState) {
         onBusyChange(importState is SpotifyImportState.Importing)
@@ -141,17 +138,16 @@ fun SpotifyImportBody(
     // Picker for the official Spotify data export (ZIP or JSON).
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            importState = SpotifyImportState.Importing(0, 0, appContext.getString(R.string.import_spotify_reading_export))
-            importJob = coroutineScope.launch {
+            spotifyRun.start(
+                SpotifyImportState.Importing(0, 0, appContext.getString(R.string.import_spotify_reading_export))
+            ) { tell ->
                 val result = runCatching {
                     appContext.contentResolver.openInputStream(uri)?.use { stream ->
                         dataExportImporter.importFromExport(
                             input = stream,
                             repository = repository,
                             likedSongs = appContext.getString(R.string.spotify_liked_songs),
-                            onProgress = { cur, tot, title ->
-                                importState = SpotifyImportState.Importing(cur, tot, title)
-                            }
+                            onProgress = { cur, tot, title -> tell(SpotifyImportState.Importing(cur, tot, title)) }
                         ).getOrThrow()
                     } ?: throw PlainError(R.string.import_spotify_error_open_file, "The chosen file does not open")
                 }
@@ -159,13 +155,11 @@ fun SpotifyImportBody(
                 ensureActive()
                 result.fold(
                     onSuccess = { playlists ->
-                        importState = SpotifyImportState.Success(playlists)
+                        tell(SpotifyImportState.Success(playlists))
                         playlists.forEach { onPlaylistImported?.invoke(it) }
                     },
                     onFailure = { err ->
-                        importState = SpotifyImportState.Error(
-                            appContext.plainWords(err, R.string.import_spotify_error_export_failed)
-                        )
+                        tell(SpotifyImportState.Error(appContext.plainWords(err, R.string.import_spotify_error_export_failed)))
                     }
                 )
             }
@@ -629,28 +623,21 @@ fun SpotifyImportBody(
                             onClick = {
                                 val url = inputUrl.trim()
                                 if (url.isNotBlank()) {
-                                    importState = SpotifyImportState.Importing(
-                                        0,
-                                        0,
-                                        appContext.getString(R.string.import_spotify_initializing)
-                                    )
-                                    importJob = coroutineScope.launch {
+                                    spotifyRun.start(
+                                        SpotifyImportState.Importing(0, 0, appContext.getString(R.string.import_spotify_initializing))
+                                    ) { tell ->
                                         val result = importer.importAndSavePlaylist(
                                             urlOrId = url,
                                             repository = repository,
-                                            onProgress = { cur, tot, title ->
-                                                importState = SpotifyImportState.Importing(cur, tot, title)
-                                            }
+                                            onProgress = { cur, tot, title -> tell(SpotifyImportState.Importing(cur, tot, title)) }
                                         )
                                         result.fold(
                                             onSuccess = { playlist ->
-                                                importState = SpotifyImportState.Success(listOf(playlist))
+                                                tell(SpotifyImportState.Success(listOf(playlist)))
                                                 onPlaylistImported?.invoke(playlist)
                                             },
                                             onFailure = { err ->
-                                                importState = SpotifyImportState.Error(
-                                                    appContext.plainWords(err, R.string.import_spotify_error_fetch_playlist)
-                                                )
+                                                tell(SpotifyImportState.Error(appContext.plainWords(err, R.string.import_spotify_error_fetch_playlist)))
                                             }
                                         )
                                     }
@@ -673,10 +660,7 @@ fun SpotifyImportBody(
 
                 is SpotifyImportState.Importing -> {
                     TextButton(
-                        onClick = {
-                            importJob?.cancel()
-                            importState = SpotifyImportState.Idle
-                        }
+                        onClick = { spotifyRun.clear() }
                     ) {
                         Text(stringResource(R.string.import_spotify_action_cancel), color = SonoraTextSecondary)
                     }
@@ -712,7 +696,7 @@ fun SpotifyImportBody(
 
                 is SpotifyImportState.Error -> {
                     Button(
-                        onClick = { importState = SpotifyImportState.Idle },
+                        onClick = { spotifyRun.clear() },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = SpotifyBrandGreen,
                             contentColor = Color.Black

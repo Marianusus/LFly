@@ -63,7 +63,8 @@ fun UpdatePrompt() {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(stringResource(R.string.update_body, update.version, current), color = SonoraTextPrimary)
-                UpdateNotes(update)
+                // The notes take what the rest leaves: in a low window they hid the progress below them.
+                UpdateNotes(update, Modifier.weight(1f, fill = false))
                 UpdateProgress(state)
             }
         },
@@ -83,14 +84,14 @@ fun UpdatePrompt() {
 }
 
 @Composable
-private fun UpdateNotes(update: AppUpdate) {
+private fun UpdateNotes(update: AppUpdate, modifier: Modifier = Modifier) {
     val notes = remember(update.notes) { plainNotes(update.notes) }
     if (notes.isBlank()) return
     Text(
         text = notes,
         style = MaterialTheme.typography.bodySmall,
         color = SonoraTextSecondary,
-        modifier = Modifier
+        modifier = modifier
             .heightIn(max = 220.dp)
             .verticalScroll(rememberScrollState())
     )

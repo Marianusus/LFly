@@ -50,4 +50,28 @@ class LyricsClockTest {
         clock.frame(5_000_000_000L)
         assertEquals(1_000L, clock.positionMs)
     }
+
+    /** The player reports 4 times a second where the song is; the frames count in between. */
+    private fun furthestOff(speed: Float): Long {
+        val clock = LyricsClock(0L)
+        var t = 1L
+        clock.frame(t, speed)
+        var worst = 0L
+        for (k in 1..600) {
+            t += frame
+            val real = (k * frame / 1e6 * speed).toLong()
+            if (k % 15 == 0) clock.sample(real)
+            val shown = clock.frame(t, speed)
+            if (k > 120) worst = maxOf(worst, kotlin.math.abs(real - shown))
+        }
+        return worst
+    }
+
+    @Test
+    fun aSongPlayedFasterOrSlowerIsFollowedAtItsOwnSpeed() {
+        for (speed in listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)) {
+            val off = furthestOff(speed)
+            assertTrue("at ${speed}x the lyrics are $off ms off", off <= 40L)
+        }
+    }
 }

@@ -3,6 +3,8 @@ package org.sonora.android.ui.settings
 import org.sonora.android.ui.theme.dialogEnter
 
 import android.text.format.DateUtils
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
@@ -191,7 +193,7 @@ internal fun DiscordSection() {
             onDismissRequest = { editAppId = false },
             title = { Text(stringResource(R.string.discord_app_id)) },
             text = {
-                androidx.compose.foundation.layout.Column {
+                androidx.compose.foundation.layout.Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Text(stringResource(R.string.discord_app_id_body))
                     OutlinedTextField(
                         value = text,

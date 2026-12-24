@@ -89,6 +89,7 @@ import org.sonora.android.ui.theme.SonoraTheme
 import org.sonora.android.ui.theme.SonoraTextPrimary
 import org.sonora.android.ui.theme.SonoraTextSecondary
 import org.sonora.android.ui.theme.SonoraTextTertiary
+import org.sonora.android.ui.theme.fainter
 import java.util.Locale
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -133,7 +134,7 @@ fun TrackItem(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(
-                if (isCurrentTrack) SonoraSurfaceHighlight.copy(alpha = 0.5f)
+                if (isCurrentTrack) SonoraSurfaceHighlight.fainter(0.5f)
                 else androidx.compose.ui.graphics.Color.Transparent
             )
             .then(
@@ -229,19 +230,20 @@ fun TrackItem(
 
             val subtitleStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp)
             if (!track.album.isNullOrBlank() && track.album != track.title) {
+                // The artist first: a long album name takes what is left, never the artist's place.
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ArtistLinks(
                         track = track,
                         style = subtitleStyle,
-                        color = SonoraTextSecondary,
-                        modifier = Modifier.weight(1f, fill = false)
+                        color = SonoraTextSecondary
                     )
                     Text(
                         text = " • ${track.album}",
                         style = subtitleStyle,
                         color = SonoraTextTertiary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
             } else {

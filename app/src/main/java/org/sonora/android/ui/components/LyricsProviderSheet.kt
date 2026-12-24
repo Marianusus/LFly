@@ -89,8 +89,8 @@ fun LyricsProviderSheet(
                 }
                 items(orderedSources, key = { it.name }) { source ->
                     ProviderRow(
-                        title = source.label,
-                        detail = source.detail,
+                        title = sourceName(source),
+                        detail = stringResource(source.detailRes),
                         state = states[source] ?: LyricsProviderState.NOT_FETCHED,
                         selected = active == source,
                         onClick = { onSelect(source) },

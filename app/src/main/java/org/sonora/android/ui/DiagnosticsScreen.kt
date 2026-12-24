@@ -461,7 +461,13 @@ fun ProviderHealthCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = provider.status.name,
+                        text = stringResource(
+                            when (provider.status) {
+                                HealthStatus.ONLINE -> R.string.diagnostics_status_online
+                                HealthStatus.DEGRADED -> R.string.diagnostics_status_degraded
+                                HealthStatus.OFFLINE -> R.string.diagnostics_status_offline
+                            }
+                        ),
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
                             color = statusColor

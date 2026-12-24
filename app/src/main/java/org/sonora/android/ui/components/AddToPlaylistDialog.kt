@@ -7,7 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -147,144 +146,148 @@ fun AddToPlaylistDialog(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Track Preview Banner
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = SonoraSurfaceHighlight),
-                shape = RoundedCornerShape(12.dp)
+            // The song and the button scroll with the playlists: fixed above them, they left no room
+            // for the list on a phone on its side.
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 540.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(SonoraSurfaceCard),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (!track.artworkUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = track.artworkUrl,
-                                contentDescription = track.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
+                item(key = "song") {
+                    Column {
+                        // Track Preview Banner
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = SonoraSurfaceHighlight),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(SonoraSurfaceCard),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (!track.artworkUrl.isNullOrBlank()) {
+                                        AsyncImage(
+                                            model = track.artworkUrl,
+                                            contentDescription = track.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.MusicNote,
+                                            contentDescription = null,
+                                            tint = SonoraTextTertiary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.width(12.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 15.sp,
+                                            color = SonoraTextPrimary
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = track.artist,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 13.sp,
+                                            color = SonoraTextSecondary
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        // "+ Nuova playlist" Pill Button
+                        Button(
+                            onClick = { showCreateDialog = true },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SonoraEmerald,
+                                contentColor = Color.Black
+                            ),
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Icon(
-                                imageVector = Icons.Default.MusicNote,
+                                imageVector = Icons.Default.Add,
                                 contentDescription = null,
-                                tint = SonoraTextTertiary,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.add_to_playlist_new_playlist),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
                             )
                         }
-                    }
 
-                    Spacer(modifier = Modifier.width(12.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = track.title,
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp,
-                                color = SonoraTextPrimary
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = track.artist,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 13.sp,
-                                color = SonoraTextSecondary
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        HorizontalDivider(color = SonoraDivider, thickness = 0.8.dp)
+                        Spacer(modifier = Modifier.height(10.dp))
                     }
                 }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // "+ Nuova playlist" Pill Button
-            Button(
-                onClick = { showCreateDialog = true },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = SonoraEmerald,
-                    contentColor = Color.Black
-                ),
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.add_to_playlist_new_playlist),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(color = SonoraDivider, thickness = 0.8.dp)
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Playlists List
-            if (selectablePlaylists.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                            contentDescription = null,
-                            tint = SonoraTextTertiary,
-                            modifier = Modifier.size(48.dp)
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = stringResource(R.string.add_to_playlist_empty_title),
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.Medium,
-                                color = SonoraTextSecondary
-                            )
-                        )
-                        Text(
-                            text = stringResource(R.string.add_to_playlist_empty_body),
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                color = SonoraTextTertiary
-                            )
-                        )
+                if (selectablePlaylists.isEmpty()) {
+                    item(key = "none") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                    contentDescription = null,
+                                    tint = SonoraTextTertiary,
+                                    modifier = Modifier.size(48.dp)
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = stringResource(R.string.add_to_playlist_empty_title),
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        color = SonoraTextSecondary
+                                    )
+                                )
+                                Text(
+                                    text = stringResource(R.string.add_to_playlist_empty_body),
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        color = SonoraTextTertiary
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 380.dp),
-                    contentPadding = PaddingValues(vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    items(selectablePlaylists, key = { it.id }) { playlist ->
-                        val isAlreadyIn = playlist.tracks.any { it.id == track.id }
-                        PlaylistItemRow(
-                            playlist = playlist,
-                            isAlreadyInPlaylist = isAlreadyIn,
-                            onClick = { onPlaylistSelect(playlist) }
-                        )
-                    }
+                items(selectablePlaylists, key = { "playlist:" + it.id }) { playlist ->
+                    val isAlreadyIn = playlist.tracks.any { it.id == track.id }
+                    PlaylistItemRow(
+                        playlist = playlist,
+                        isAlreadyInPlaylist = isAlreadyIn,
+                        onClick = { onPlaylistSelect(playlist) }
+                    )
                 }
             }
         }

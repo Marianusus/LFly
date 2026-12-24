@@ -751,7 +751,7 @@ private fun TrackInfoRows(
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
             .clip(RoundedCornerShape(20.dp))
-            .background(scheme.glassTint.copy(alpha = 0.62f))
+            .background(scheme.glassTint)
             .padding(horizontal = 14.dp, vertical = 4.dp)
     ) {
         rows.forEachIndexed { index, (icon, row) ->

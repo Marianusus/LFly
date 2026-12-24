@@ -21,6 +21,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -757,7 +759,7 @@ private fun AppLanguageDialog(
             )
         },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 options.forEach { (tag, label) ->
                     Row(
                         modifier = Modifier
@@ -1495,7 +1497,7 @@ private fun AutomixStyleDialog(
             )
         },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 MixStyle.entries.forEachIndexed { index, option ->
                     if (index > 0) SettingsRowDivider()
                     SettingsChoiceRow(

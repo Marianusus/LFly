@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.CompletableDeferred
@@ -75,6 +76,7 @@ internal class TestPlayback : AutoCloseable {
         var item: MediaItem? = null
         var position = 0L
         var state = Player.STATE_IDLE
+        var speed: PlaybackParameters = PlaybackParameters.DEFAULT
         var playWhenReady = false
         val playing get() = playWhenReady && state == Player.STATE_READY
 
@@ -109,6 +111,8 @@ internal class TestPlayback : AutoCloseable {
                 "getPlayWhenReady" -> return@newProxyInstance playWhenReady
                 "isPlaying" -> return@newProxyInstance playing
                 "getCurrentPosition" -> return@newProxyInstance position
+                "setPlaybackParameters" -> speed = args[0] as PlaybackParameters
+                "getPlaybackParameters" -> return@newProxyInstance speed
             }
             when (method.returnType) {
                 Boolean::class.java -> false

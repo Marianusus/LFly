@@ -118,6 +118,7 @@ import org.sonora.android.ui.theme.SonoraTextPrimary
 import org.sonora.android.ui.theme.SonoraTheme
 import org.sonora.android.ui.theme.SonoraTextSecondary
 import org.sonora.android.ui.theme.SonoraTextTertiary
+import org.sonora.android.ui.theme.fainter
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -679,7 +680,7 @@ private fun GraphicEqualizerSection(
                     .fillMaxWidth()
                     .height(64.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(SonoraSurfaceHighlight.copy(alpha = 0.5f))
+                    .background(SonoraSurfaceHighlight.fainter(0.5f))
             )
 
             Spacer(modifier = Modifier.height(18.dp))
@@ -1029,7 +1030,7 @@ private fun VerticalEqualizerBandSlider(
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
-                .background(SonoraSurfaceHighlight.copy(alpha = 0.8f))
+                .background(SonoraSurfaceHighlight.fainter(0.8f))
                 .padding(horizontal = 6.dp, vertical = 2.dp)
         ) {
             Text(

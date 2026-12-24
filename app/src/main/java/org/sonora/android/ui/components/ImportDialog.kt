@@ -3,6 +3,8 @@ package org.sonora.android.ui.components
 import org.sonora.android.api.plainWords
 import org.sonora.android.ui.theme.dialogEnter
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,7 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,8 +63,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import org.sonora.android.R
 import org.sonora.android.api.YouTubePlaylistImporter
 import org.sonora.android.api.SpotifyPlaylistImporter
@@ -103,12 +103,21 @@ fun ImportDialog(
     repository: MusicRepository,
     onPlayPlaylist: ((Playlist) -> Unit)? = null
 ) {
-    var source by remember { mutableStateOf(ImportSource.SPOTIFY) }
+    var source by rememberSaveable { mutableStateOf(ImportSource.SPOTIFY) }
     var busy by remember { mutableStateOf(false) }
+    fun forget() {
+        spotifyRun.clear()
+        youTubeRun.clear()
+        TikTokRun.clear()
+    }
+    val close = {
+        forget()
+        onDismissRequest()
+    }
 
     AlertDialog(
         modifier = Modifier.dialogEnter(),
-        onDismissRequest = { if (!busy) onDismissRequest() },
+        onDismissRequest = { if (!busy) close() },
         containerColor = SonoraOpaqueSurfaceCard,
         shape = RoundedCornerShape(20.dp),
         title = {
@@ -156,7 +165,12 @@ fun ImportDialog(
                 SegmentedPills(
                     items = ImportSource.entries,
                     selected = source,
-                    onSelect = { if (!busy) source = it },
+                    onSelect = {
+                        if (!busy && it != source) {
+                            forget()
+                            source = it
+                        }
+                    },
                     label = {
                         when (it) {
                             ImportSource.SPOTIFY -> spotifySourceLabel
@@ -169,27 +183,29 @@ fun ImportDialog(
             }
         },
         text = {
-            when (source) {
-                ImportSource.SPOTIFY -> SpotifyImportBody(
-                    onDismissRequest = onDismissRequest,
-                    importer = spotifyImporter,
-                    repository = repository,
-                    onBusyChange = { busy = it },
-                    onPlayPlaylist = onPlayPlaylist
-                )
+            Box(modifier = Modifier.verticalScroll(remember(source) { ScrollState(0) })) {
+                when (source) {
+                    ImportSource.SPOTIFY -> SpotifyImportBody(
+                        onDismissRequest = close,
+                        importer = spotifyImporter,
+                        repository = repository,
+                        onBusyChange = { busy = it },
+                        onPlayPlaylist = onPlayPlaylist
+                    )
 
-                ImportSource.YOUTUBE -> YouTubeImportBody(
-                    onDismissRequest = onDismissRequest,
-                    importer = youTubeImporter,
-                    repository = repository,
-                    onBusyChange = { busy = it },
-                    onPlayPlaylist = onPlayPlaylist
-                )
+                    ImportSource.YOUTUBE -> YouTubeImportBody(
+                        onDismissRequest = close,
+                        importer = youTubeImporter,
+                        repository = repository,
+                        onBusyChange = { busy = it },
+                        onPlayPlaylist = onPlayPlaylist
+                    )
 
-                ImportSource.TIKTOK -> TikTokImportBody(
-                    onBusyChange = { busy = it },
-                    onClose = onDismissRequest
-                )
+                    ImportSource.TIKTOK -> TikTokImportBody(
+                        onBusyChange = { busy = it },
+                        onClose = close
+                    )
+                }
             }
         },
         confirmButton = {},
@@ -208,6 +224,8 @@ sealed class YouTubeImportState {
     data class Error(val message: String) : YouTubeImportState()
 }
 
+internal val youTubeRun = ImportRun<YouTubeImportState>(YouTubeImportState.Idle)
+
 /**
  * Body of the YouTube Music playlist transfer flow (link only, no login, no 100-track cap).
  */
@@ -220,12 +238,10 @@ fun YouTubeImportBody(
     onPlaylistImported: ((Playlist) -> Unit)? = null,
     onPlayPlaylist: ((Playlist) -> Unit)? = null
 ) {
-    val coroutineScope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
     val appContext = LocalContext.current
-    var inputUrl by remember { mutableStateOf("") }
-    var importState by remember { mutableStateOf<YouTubeImportState>(YouTubeImportState.Idle) }
-    var importJob by remember { mutableStateOf<Job?>(null) }
+    var inputUrl by rememberSaveable { mutableStateOf("") }
+    val importState = youTubeRun.state
 
     LaunchedEffect(importState) {
         onBusyChange(importState is YouTubeImportState.Importing)
@@ -560,28 +576,21 @@ fun YouTubeImportBody(
                         onClick = {
                             val url = inputUrl.trim()
                             if (url.isNotBlank()) {
-                                importState = YouTubeImportState.Importing(
-                                    0,
-                                    0,
-                                    appContext.getString(R.string.import_initializing)
-                                )
-                                importJob = coroutineScope.launch {
+                                youTubeRun.start(
+                                    YouTubeImportState.Importing(0, 0, appContext.getString(R.string.import_initializing))
+                                ) { tell ->
                                     val result = importer.importAndSavePlaylist(
                                         urlOrId = url,
                                         repository = repository,
-                                        onProgress = { cur, tot, title ->
-                                            importState = YouTubeImportState.Importing(cur, tot, title)
-                                        }
+                                        onProgress = { cur, tot, title -> tell(YouTubeImportState.Importing(cur, tot, title)) }
                                     )
                                     result.fold(
                                         onSuccess = { playlist ->
-                                            importState = YouTubeImportState.Success(playlist)
+                                            tell(YouTubeImportState.Success(playlist))
                                             onPlaylistImported?.invoke(playlist)
                                         },
                                         onFailure = { err ->
-                                            importState = YouTubeImportState.Error(
-                                                appContext.plainWords(err, R.string.import_error_fetch_playlist)
-                                            )
+                                            tell(YouTubeImportState.Error(appContext.plainWords(err, R.string.import_error_fetch_playlist)))
                                         }
                                     )
                                 }
@@ -603,10 +612,7 @@ fun YouTubeImportBody(
 
                 is YouTubeImportState.Importing -> {
                     TextButton(
-                        onClick = {
-                            importJob?.cancel()
-                            importState = YouTubeImportState.Idle
-                        }
+                        onClick = { youTubeRun.clear() }
                     ) {
                         Text(stringResource(R.string.import_action_cancel), color = SonoraTextSecondary)
                     }
@@ -642,7 +648,7 @@ fun YouTubeImportBody(
 
                 is YouTubeImportState.Error -> {
                     Button(
-                        onClick = { importState = YouTubeImportState.Idle },
+                        onClick = { youTubeRun.clear() },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = YouTubeBrandRed,
                             contentColor = Color.White

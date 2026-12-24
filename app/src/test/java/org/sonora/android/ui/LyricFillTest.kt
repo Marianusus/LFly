@@ -3,6 +3,7 @@ package org.sonora.android.ui
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.sonora.android.api.WordTiming
 
 class LyricFillTest {
     @Test
@@ -32,5 +33,34 @@ class LyricFillTest {
         assertEquals(0f, LyricFill.lift(1_000, 1_400, Long.MAX_VALUE), 0f) // a line not followed
         val falling = LyricFill.lift(1_000, 1_400, 1_910)
         assertTrue(falling > 0f && falling < 1f)
+    }
+
+    private fun words(vararg texts: String) = texts.mapIndexed { i, t -> WordTiming(t, i * 100L, i * 100L + 100L) }
+
+    @Test
+    fun `the first letter says which way a text is read`() {
+        assertEquals(true, readFromRight("حبيبي يا نور العين"))
+        assertEquals(true, readFromRight("… שלום"))
+        assertEquals(true, readFromRight("\u06F1\u06F2 دلم"))
+        assertEquals(false, readFromRight("Nel blu dipinto di blu"))
+        assertEquals(false, readFromRight("さくら"))
+        assertEquals(null, readFromRight("99 …"))
+        assertEquals(null, readFromRight(""))
+    }
+
+    @Test
+    fun `English words inside an Arabic line keep their own order`() {
+        val line = words("يلا", "let's", "go", "2", "night", "يا", "حبيبي", "!")
+        val runs = lyricRuns(line, lineFromRight = true)
+        assertEquals(listOf(true, false, true), runs.map { it.fromRight })
+        assertEquals(listOf("let's", "go", "2", "night"), runs[1].words.map { it.text })
+        assertEquals(line, runs.flatMap { it.words })
+    }
+
+    @Test
+    fun `a line of one language is one run`() {
+        assertEquals(1, lyricRuns(words("Volare,", "oh", "–", "oh"), lineFromRight = false).size)
+        assertEquals(1, lyricRuns(words("♪", "حبيبي", "3"), lineFromRight = true).size)
+        assertTrue(lyricRuns(emptyList(), lineFromRight = false).isEmpty())
     }
 }

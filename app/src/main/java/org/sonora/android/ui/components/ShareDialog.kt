@@ -7,6 +7,8 @@ import android.content.Intent
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +60,7 @@ import org.sonora.android.ui.theme.SonoraSurfaceHighlight
 import org.sonora.android.ui.theme.SonoraTextPrimary
 import org.sonora.android.ui.theme.SonoraTextSecondary
 import org.sonora.android.ui.theme.SonoraTextTertiary
+import org.sonora.android.ui.theme.fainter
 import java.net.URLEncoder
 
 enum class SharePlatform(
@@ -110,6 +113,7 @@ fun ShareTrackDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(20.dp)
             ) {
                 // Header Row
@@ -162,7 +166,7 @@ fun ShareTrackDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(SonoraSurfaceHighlight.copy(alpha = 0.7f))
+                        .background(SonoraSurfaceHighlight.fainter(0.7f))
                         .padding(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -299,7 +303,7 @@ private fun SharePlatformRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(SonoraSurfaceHighlight.copy(alpha = 0.5f))
+            .background(SonoraSurfaceHighlight.fainter(0.5f))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -338,32 +342,31 @@ private fun SharePlatformRow(
     }
 }
 
-private fun launchShareIntent(context: Context, track: Track, platform: SharePlatform) {
-    val queryEncoded = try {
-        URLEncoder.encode("${track.title} ${track.artist}", "UTF-8")
-    } catch (_: Exception) {
-        "${track.title} ${track.artist}"
-    }
+private val YOUTUBE_VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
 
-    val platformUrl = when (platform) {
-        SharePlatform.YOUTUBE_MUSIC -> "https://music.youtube.com/search?q=$queryEncoded"
-        SharePlatform.YOUTUBE -> "https://www.youtube.com/results?search_query=$queryEncoded"
+/** The song's own page on [platform] where LFly knows it, else a search for it by name. */
+internal fun shareUrl(track: Track, platform: SharePlatform): String {
+    val query = URLEncoder.encode("${track.title} ${track.artist}", "UTF-8")
+    val video = track.id.takeIf { it.startsWith("yt_") }?.removePrefix("yt_")?.takeIf(YOUTUBE_VIDEO_ID::matches)
+    return when (platform) {
+        SharePlatform.YOUTUBE_MUSIC ->
+            if (video != null) "https://music.youtube.com/watch?v=$video" else "https://music.youtube.com/search?q=$query"
+        SharePlatform.YOUTUBE ->
+            if (video != null) "https://www.youtube.com/watch?v=$video" else "https://www.youtube.com/results?search_query=$query"
         SharePlatform.DEEZER -> {
-            val cleanId = track.id.removePrefix("dz_").removePrefix("deezer_")
-            if (cleanId.all { it.isDigit() } && cleanId.isNotBlank()) {
-                "https://www.deezer.com/track/$cleanId"
-            } else {
-                "https://www.deezer.com/search/$queryEncoded"
-            }
+            val id = track.id.removePrefix("dz_").removePrefix("deezer_")
+            if (id.isNotEmpty() && id.all { it in '0'..'9' }) "https://www.deezer.com/track/$id" else "https://www.deezer.com/search/$query"
         }
     }
+}
 
+private fun launchShareIntent(context: Context, track: Track, platform: SharePlatform) {
     val shareText = context.getString(
         R.string.share_text,
         track.title,
         track.artist,
         context.getString(platform.titleRes),
-        platformUrl
+        shareUrl(track, platform)
     )
 
     val sendIntent = Intent(Intent.ACTION_SEND).apply {

@@ -107,6 +107,12 @@ val SonoraSurfaceSubtle: Color
     get() = SonoraTheme.colors.surfaceSubtle
 
 /**
+ * This colour at [share] of its own strength. The surfaces are see-through tints (white at 15%, black
+ * at 12%): giving one a fixed alpha of 0.5 would make it a grey block that hides the text on it.
+ */
+fun Color.fainter(share: Float): Color = copy(alpha = alpha * share)
+
+/**
  * An opaque version of [SonoraSurfaceCard]: the translucent glass tint composited over the app
  * background. Used where a see-through panel would be wrong (e.g. import dialogs).
  */

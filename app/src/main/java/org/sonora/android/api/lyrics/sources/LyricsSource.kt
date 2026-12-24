@@ -13,98 +13,80 @@ import kotlinx.coroutines.withContext
  */
 enum class LyricsSource(
     val label: String,
-    val detail: String,
     val wordSynced: Boolean,
     val hidden: Boolean = false,
     val requiresKey: Boolean = false,
 ) {
     LRC_RED(
         "lrc.red",
-        "Apple timings by recording, syllable by syllable",
         wordSynced = true,
     ),
     BINI_LYRICS(
         "BiniLyrics",
-        "Apple timings matched on the recording itself",
         wordSynced = true,
     ),
     BETTER_LYRICS(
         "BetterLyrics",
-        "Apple Music timings, word by word",
         wordSynced = true,
     ),
     BETTER_LYRICS_PORTATO(
         "BetterLyrics Portato",
-        "QQ Music karaoke timings through BetterLyrics",
         wordSynced = true,
     ),
     PAXSENIX(
         "PaxSenix",
-        "Apple Music timings through the keyless provider",
         wordSynced = true,
     ),
     PAXSENIX_SPOTIFY(
         "PaxSenix: Spotify",
-        "Spotify lyrics with PaxSenix fallback; API key required",
         wordSynced = false,
         requiresKey = true,
     ),
     PAXSENIX_MUSIXMATCH(
         "PaxSenix: Musixmatch",
-        "Musixmatch timings with PaxSenix fallback; API key required",
         wordSynced = true,
         requiresKey = true,
     ),
     LYRICS_PLUS(
         "LyricsPlus",
-        "Syllable by syllable, on community mirrors",
         wordSynced = true,
     ),
     SIMP_MUSIC(
         "SimpMusic",
-        "Matched on the video, so never the wrong edit",
         wordSynced = true,
         hidden = true,
     ),
     UNISON(
         "Unison",
-        "Contributed by listeners, so it has what nobody licensed",
         wordSynced = true,
     ),
     YOUTUBE_TRANSCRIPT(
         "YouTube captions",
-        "Timed captions matched to the exact playing video",
         wordSynced = false,
     ),
     YOUTUBE_MUSIC(
         "YouTube Music",
-        "Plain lyrics from the playing video's Lyrics tab",
         wordSynced = false,
     ),
     MEGALOBIZ(
         "Megalobiz",
-        "Community-made, whole-line LRC",
         wordSynced = false,
         hidden = true,
     ),
     KUGOU(
         "KuGou",
-        "Whole lines, strong outside the English catalogue",
         wordSynced = false,
     ),
     LRCLIB(
         "LRCLIB",
-        "Whole lines only, and always up",
         wordSynced = false,
     ),
     MUSIXMATCH(
         "Musixmatch",
-        "Whole lines, from the biggest lyrics database",
         wordSynced = false,
     ),
     GENIUS(
         "Genius",
-        "Plain text fallback, massive web catalogue",
         wordSynced = false,
     ),
     ;

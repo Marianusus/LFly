@@ -1003,6 +1003,7 @@ class PlaybackManager private constructor(private val context: Context) {
                 isLoading = false,
                 positionMs = pos,
                 durationMs = dur,
+                speed = 1f,
             )
         }
         notifyExternalStateObserver(forcePosition)
@@ -3170,7 +3171,8 @@ class PlaybackManager private constructor(private val context: Context) {
                         _playbackState.update { state ->
                             state.copy(
                                 positionMs = pos,
-                                durationMs = if (dur > 0) dur else state.durationMs
+                                durationMs = if (dur > 0) dur else state.durationMs,
+                                speed = p.playbackParameters.speed
                             )
                         }
                     }

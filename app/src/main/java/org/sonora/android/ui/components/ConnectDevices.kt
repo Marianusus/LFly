@@ -2,6 +2,8 @@ package org.sonora.android.ui.components
 
 import org.sonora.android.ui.theme.dialogEnter
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.height
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.runtime.setValue
@@ -202,7 +204,7 @@ fun ConnectRequestDialog() {
         onDismissRequest = current.refuse,
         title = { Text(stringResource(R.string.connect_request_title, current.deviceName)) },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(stringResource(R.string.connect_request_body))
                 Text(
                     text = current.code,

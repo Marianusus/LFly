@@ -150,6 +150,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -1677,7 +1678,8 @@ private fun CurrentLyricStrip(
     val textStyle = MaterialTheme.typography.bodyLarge.copy(
         fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
-        lineHeight = 22.sp
+        lineHeight = 22.sp,
+        textDirection = TextDirection.Content
     )
 
     Box(
@@ -1704,6 +1706,10 @@ private fun CurrentLyricStrip(
             contentAlignment = Alignment.CenterStart,
             label = "currentLyric"
         ) { line ->
+            val fromRight = remember(line) { readFromRight(line) == true }
+            // Where the words stand in the row: the light goes along them, not along the whole row.
+            var from by remember(line) { mutableFloatStateOf(0f) }
+            var to by remember(line) { mutableFloatStateOf(0f) }
             Box(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = line,
@@ -1714,7 +1720,12 @@ private fun CurrentLyricStrip(
                         else -> ink
                     },
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = {
+                        from = it.getLineLeft(0)
+                        to = it.getLineRight(0)
+                    },
+                    modifier = Modifier.fillMaxWidth()
                 )
                 if (timed && !isLoading) {
                     Text(
@@ -1732,8 +1743,11 @@ private fun CurrentLyricStrip(
                         modifier = Modifier
                             .matchParentSize()
                             .drawWithContent {
-                                clipRect(right = size.width * reveal) {
-                                    this@drawWithContent.drawContent()
+                                val lit = (to - from) * reveal
+                                when {
+                                    reveal >= 1f -> drawContent()
+                                    fromRight -> clipRect(left = to - lit) { this@drawWithContent.drawContent() }
+                                    else -> clipRect(right = from + lit) { this@drawWithContent.drawContent() }
                                 }
                             }
                     )
