@@ -53,6 +53,10 @@
     <string name="drive_syncing">Sincronizzo…</string>
     <string name="drive_sync_now">Sincronizza ora</string>
     <string name="drive_denied">Google non ha concesso l\'accesso a Drive</string>
+    <string name="drive_unavailable">Google Drive non si collega. Riprova più tardi.</string>
+    <string name="drive_reconnect">Google chiede di nuovo il permesso: spegni e riaccendi questo interruttore.</string>
+    <string name="drive_full">Il tuo Google Drive è pieno: libera spazio per sincronizzare.</string>
+    <string name="drive_failed">Sincronizzazione non riuscita. LFly riprova tra poco.</string>
     <string name="libsync_toggle">Sulla stessa rete Wi-Fi</string>
     <string name="libsync_off">Spenta</string>
     <string name="libsync_never">Attiva: si allinea quando LFly è aperto sul computer, con lo stesso account</string>

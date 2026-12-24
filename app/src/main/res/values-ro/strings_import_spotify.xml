@@ -35,6 +35,9 @@
     <string name="import_spotify_error_title">Transferul a eșuat</string>
     <string name="import_spotify_initializing">Se inițializează...</string>
     <string name="import_spotify_error_fetch_playlist">Nu se poate prelua playlistul de la Spotify</string>
+    <string name="import_spotify_error_link">Acesta nu este linkul unui playlist Spotify.</string>
+    <string name="import_spotify_error_no_songs">Nu s-a găsit nicio melodie. Verifică dacă playlistul există și este public.</string>
+    <string name="import_spotify_error_export_empty">Nu s-a găsit nicio melodie. Alege fișierul ZIP al exportului de date Spotify (Account data).</string>
     <string name="import_spotify_action_transfer">Transferă</string>
     <string name="import_spotify_action_cancel">Anulează</string>
     <string name="import_spotify_action_play_now">Ascultă acum</string>

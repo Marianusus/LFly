@@ -37,6 +37,8 @@
     <string name="tiktok_done">Gata: îl găsești în Bibliotecă, la melodiile descărcate.</string>
     <string name="tiktok_another">Încă unul</string>
     <string name="tiktok_close">Închide</string>
-    <string name="tiktok_error">Nu l-am putut importa: %1$s</string>
-    <string name="tiktok_not_a_link">acesta nu este un link TikTok</string>
+    <string name="tiktok_error_gone">Videoclipul nu mai există, este privat sau TikTok nu îl arată aplicației.</string>
+    <string name="tiktok_error_no_audio">Acest videoclip nu are sunet de salvat.</string>
+    <string name="tiktok_error_refused">TikTok nu a dat sunetul. Încearcă din nou mai târziu.</string>
+    <string name="tiktok_not_a_link">Acesta nu este un link TikTok.</string>
 </resources>

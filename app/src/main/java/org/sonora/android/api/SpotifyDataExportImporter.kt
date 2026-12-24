@@ -5,13 +5,14 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.sonora.android.R
 import org.sonora.android.data.MusicRepository
 import org.sonora.android.data.Playlist
 import java.io.BufferedInputStream
-import java.io.IOException
 import java.io.InputStream
 import java.util.zip.ZipInputStream
 
@@ -33,7 +34,7 @@ data class SpotifyExportCollection(
  * authentication and no API key required.
  *
  * Recognised files inside the ZIP (or a single JSON document):
- *  - `YourLibrary.json` -> the saved/liked songs (imported as "Brani che ti piacciono").
+ *  - `YourLibrary.json` -> the saved/liked songs, a playlist with the name Spotify gives them.
  *  - `Playlist*.json` / `Playlists.json` -> one native Sonora playlist per source playlist.
  *
  * The export has no album art or durations, so generated [Track]s carry title/artist/album only;
@@ -50,19 +51,19 @@ open class SpotifyDataExportImporter(
 
     /**
      * Full pipeline: parses the export and persists every discovered collection as a native
-     * [Playlist], reporting aggregate progress across all tracks.
+     * [Playlist], reporting aggregate progress across all tracks. The saved songs, which have no
+     * name in the export, become the playlist [likedSongs].
      */
     suspend fun importFromExport(
         input: InputStream,
         repository: MusicRepository = this.repository ?: error("MusicRepository must be provided"),
+        likedSongs: String = LIKED_PLAYLIST_NAME,
         onProgress: (suspend (current: Int, total: Int, trackTitle: String) -> Unit)? = null
     ): Result<List<Playlist>> = withContext(Dispatchers.IO) {
         try {
-            val collections = parseCollections(input)
+            val collections = parseCollections(input, likedSongs)
             if (collections.isEmpty()) {
-                return@withContext Result.failure(
-                    IOException("Nessun brano trovato. Assicurati di aver selezionato il file ZIP dell'esportazione dati di Spotify (Account data).")
-                )
+                return@withContext Result.failure(PlainError(R.string.import_spotify_error_export_empty, "No songs in the export"))
             }
 
             val total = collections.sumOf { it.tracks.size }
@@ -88,6 +89,8 @@ open class SpotifyDataExportImporter(
 
             Log.i(TAG, "Imported ${saved.size} playlist(s) / $total tracks from Spotify export")
             Result.success(saved)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Spotify export import error: ${e.message}", e)
             Result.failure(e)
@@ -97,14 +100,17 @@ open class SpotifyDataExportImporter(
     /**
      * Parses a ZIP export or a standalone JSON document into raw collections without saving.
      */
-    suspend fun parseCollections(input: InputStream): List<SpotifyExportCollection> = withContext(Dispatchers.IO) {
+    suspend fun parseCollections(
+        input: InputStream,
+        likedSongs: String = LIKED_PLAYLIST_NAME
+    ): List<SpotifyExportCollection> = withContext(Dispatchers.IO) {
         val buffered = if (input is BufferedInputStream) input else BufferedInputStream(input, 64 * 1024)
         try {
             if (isZip(buffered)) {
-                parseZip(buffered)
+                parseZip(buffered, likedSongs)
             } else {
                 val text = buffered.readBytes().toString(Charsets.UTF_8)
-                parseJsonDocument("input.json", text)
+                parseJsonDocument("input.json", text, likedSongs)
             }
         } finally {
             runCatching { buffered.close() }
@@ -121,7 +127,7 @@ open class SpotifyDataExportImporter(
         return b0 == 0x50 && b1 == 0x4B
     }
 
-    private fun parseZip(input: InputStream): List<SpotifyExportCollection> {
+    private fun parseZip(input: InputStream, likedSongs: String): List<SpotifyExportCollection> {
         val collections = mutableListOf<SpotifyExportCollection>()
         ZipInputStream(input).use { zip ->
             var entry = zip.nextEntry
@@ -132,7 +138,7 @@ open class SpotifyDataExportImporter(
                     (lower == "yourlibrary.json" || lower.startsWith("playlist"))
                 ) {
                     val text = runCatching { zip.readBytes().toString(Charsets.UTF_8) }.getOrDefault("")
-                    collections.addAll(parseJsonDocument(baseName, text))
+                    collections.addAll(parseJsonDocument(baseName, text, likedSongs))
                 }
                 zip.closeEntry()
                 entry = zip.nextEntry
@@ -141,7 +147,7 @@ open class SpotifyDataExportImporter(
         return collections
     }
 
-    private fun parseJsonDocument(fileName: String, text: String): List<SpotifyExportCollection> {
+    private fun parseJsonDocument(fileName: String, text: String, likedSongs: String): List<SpotifyExportCollection> {
         if (text.isBlank()) return emptyList()
         return try {
             val root = JsonParser.parseString(text)
@@ -154,7 +160,7 @@ open class SpotifyDataExportImporter(
             if (libraryTracks != null && hasLibraryTrackShape(libraryTracks)) {
                 val tracks = libraryTracks.mapNotNull { parseLibraryTrack(it) }
                 if (tracks.isNotEmpty()) {
-                    out.add(SpotifyExportCollection(LIKED_PLAYLIST_NAME, tracks))
+                    out.add(SpotifyExportCollection(likedSongs, tracks))
                 }
             }
 

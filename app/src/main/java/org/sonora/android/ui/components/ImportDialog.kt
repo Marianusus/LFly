@@ -1,6 +1,6 @@
 package org.sonora.android.ui.components
 
-import org.sonora.android.ui.plainWords
+import org.sonora.android.api.plainWords
 import org.sonora.android.ui.theme.dialogEnter
 
 import androidx.compose.foundation.background

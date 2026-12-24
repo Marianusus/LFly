@@ -6,7 +6,11 @@
     <string name="update_later">Mai târziu</string>
     <string name="update_downloading">Descarc actualizarea… %1$d%%</string>
     <string name="update_installing">Confirmă instalarea în fereastra Android.</string>
-    <string name="update_failed">Actualizarea a eșuat: %1$s</string>
+    <string name="update_failed">Actualizarea a eșuat. %1$s</string>
+    <string name="update_check_failed">Nu pot căuta actualizări. %1$s</string>
+    <string name="update_error_space">Nu este destul spațiu pe telefon.</string>
+    <string name="update_error_refused">Android nu a acceptat fișierul.</string>
+    <string name="update_error_later">Încearcă din nou mai târziu.</string>
     <string name="update_check">Caută actualizări</string>
     <string name="update_checking">Caut actualizări…</string>
     <string name="update_up_to_date">Ai deja ultima versiune</string>

@@ -70,7 +70,7 @@ internal fun LFlyAccountSection() {
                 Button(onClick = {
                     error = null
                     (context as? Activity)?.let { activity ->
-                        scope.launch { LFlyAccount.signIn(activity).onFailure { error = it.message } }
+                        scope.launch { LFlyAccount.signIn(activity).onFailure { error = LFlyAccount.signInProblem(activity, it) } }
                     }
                 }) { Text(stringResource(R.string.account_sign_in_google)) }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }

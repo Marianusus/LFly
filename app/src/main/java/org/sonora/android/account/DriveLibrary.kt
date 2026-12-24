@@ -11,6 +11,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.sonora.android.R
+import org.sonora.android.api.PlainError
 import org.sonora.android.data.LibraryLists
 import org.sonora.android.data.MusicRepository
 
@@ -90,6 +92,7 @@ internal class DriveLibrary(
     private fun call(token: String, request: Request.Builder): String =
         http.newCall(request.header("Authorization", "Bearer $token").build()).execute().use { r ->
             val body = r.body?.string().orEmpty()
+            if (r.code == 403 && "storageQuotaExceeded" in body) throw PlainError(R.string.drive_full, "Drive is full")
             if (!r.isSuccessful) error("Drive ${r.code}: ${body.take(200)}")
             body
         }

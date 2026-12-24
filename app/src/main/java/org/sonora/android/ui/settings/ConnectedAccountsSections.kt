@@ -344,9 +344,9 @@ internal fun DriveSyncSection() {
         )
         SettingsRowDivider(hasLeading = true)
         val subtitle = when {
-            !status.enabled -> stringResource(R.string.drive_off)
+            !status.enabled -> stringResource(status.message ?: R.string.drive_off)
             status.phase == org.sonora.android.account.DriveSync.Phase.SYNCING -> stringResource(R.string.drive_syncing)
-            status.phase == org.sonora.android.account.DriveSync.Phase.ERROR && status.message != null -> status.message!!
+            status.phase == org.sonora.android.account.DriveSync.Phase.ERROR && status.message != null -> stringResource(status.message!!)
             status.lastSync != null -> stringResource(
                 R.string.drive_last,
                 DateUtils.getRelativeTimeSpanString(status.lastSync!!, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
@@ -369,7 +369,7 @@ internal fun DriveSyncSection() {
                     pending.onSuccess { intent ->
                         if (intent == null) org.sonora.android.account.DriveSync.enable(repository)
                         else consent.launch(androidx.activity.result.IntentSenderRequest.Builder(intent.intentSender).build())
-                    }
+                    }.onFailure { org.sonora.android.account.DriveSync.onNotAuthorized(it) }
                 }
             }
         )

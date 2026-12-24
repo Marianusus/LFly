@@ -6,7 +6,11 @@
     <string name="update_later">Later</string>
     <string name="update_downloading">Downloading the update… %1$d%%</string>
     <string name="update_installing">Confirm the installation in Android\'s window.</string>
-    <string name="update_failed">Update failed: %1$s</string>
+    <string name="update_failed">Update failed. %1$s</string>
+    <string name="update_check_failed">Cannot look for updates. %1$s</string>
+    <string name="update_error_space">There is not enough space on the phone.</string>
+    <string name="update_error_refused">Android did not accept the file.</string>
+    <string name="update_error_later">Try again later.</string>
     <string name="update_check">Check for updates</string>
     <string name="update_checking">Checking for updates…</string>
     <string name="update_up_to_date">You have the latest version</string>

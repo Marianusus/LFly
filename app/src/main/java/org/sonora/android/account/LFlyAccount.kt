@@ -7,6 +7,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.auth.FirebaseAuth
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.tasks.await
 import org.sonora.android.R
+import org.sonora.android.api.plainWords
 
 /** Who is signed in to LFly (Firebase, with their Google account). */
 data class LFlyUser(
@@ -77,6 +79,14 @@ object LFlyAccount {
         val user = result.user?.toLFly() ?: error("Sign-in without a user")
         AccountDeletions.onSignedIn(activity, user.uid)
         user
+    }
+
+    /** What to tell the listener when [signIn] fails; null when they closed Google's window themselves. */
+    fun signInProblem(context: Context, error: Throwable): String? = when {
+        // Google calls it a cancellation also when it turns the sign-in down by itself ("reauth failed").
+        error is GetCredentialCancellationException && error.message?.contains("reauth", ignoreCase = true) != true -> null
+        error is NoCredentialException -> context.getString(R.string.account_sign_in_no_google)
+        else -> context.plainWords(error, R.string.account_sign_in_failed)
     }
 
     /**

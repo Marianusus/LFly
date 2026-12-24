@@ -29,6 +29,8 @@
     <string name="account_lfly_title">Account LFly</string>
     <string name="account_lfly_body">Accedi con Google per chattare con gli amici. È separato dall\'account YouTube Music.</string>
     <string name="account_sign_out">Esci</string>
+    <string name="account_sign_in_failed">Accesso non riuscito. Riprova più tardi.</string>
+    <string name="account_sign_in_no_google">Su questo telefono non c\'è un account Google: aggiungilo dalle impostazioni di Android.</string>
     <string name="chat_messages">Messaggi</string>
     <string name="chat_search">Cerca</string>
     <string name="chat_note_share">Condividi cosa ascolti</string>

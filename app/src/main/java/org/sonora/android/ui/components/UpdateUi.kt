@@ -104,7 +104,10 @@ private fun UpdateProgress(state: UpdateState) {
             LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
         }
         is UpdateState.Installing -> Text(stringResource(R.string.update_installing), color = SonoraTextSecondary)
-        is UpdateState.Failed -> Text(stringResource(R.string.update_failed, state.message), color = MaterialTheme.colorScheme.error)
+        is UpdateState.Failed -> Text(
+            stringResource(if (state.update == null) R.string.update_check_failed else R.string.update_failed, stringResource(state.reason)),
+            color = MaterialTheme.colorScheme.error
+        )
         else -> Unit
     }
 }

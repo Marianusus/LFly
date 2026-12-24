@@ -50,6 +50,8 @@ class SpotifyDataExportImporterTest {
         assertEquals(1, collections.size)
         val liked = collections.first()
         assertEquals(SpotifyDataExportImporter.LIKED_PLAYLIST_NAME, liked.name)
+        // In the language of the app.
+        assertEquals("Liked Songs", importer.parseCollections(yourLibraryJson.byteInputStream(), "Liked Songs").first().name)
         assertEquals(2, liked.tracks.size)
         assertEquals("Blinding Lights", liked.tracks[0].title)
         assertEquals("The Weeknd", liked.tracks[0].artist)

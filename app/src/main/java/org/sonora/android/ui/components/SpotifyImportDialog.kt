@@ -67,10 +67,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.sonora.android.R
+import org.sonora.android.api.PlainError
 import org.sonora.android.api.SpotifyDataExportImporter
 import org.sonora.android.api.SpotifyPlaylistImporter
+import org.sonora.android.api.plainWords
 import org.sonora.android.data.MusicRepository
 import org.sonora.android.data.Playlist
 import org.sonora.android.ui.theme.SonoraDivider
@@ -79,7 +82,6 @@ import org.sonora.android.ui.theme.SonoraSurfaceHighlight
 import org.sonora.android.ui.theme.SonoraTextPrimary
 import org.sonora.android.ui.theme.SonoraTextSecondary
 import org.sonora.android.ui.theme.SonoraTextTertiary
-import java.io.IOException
 
 private val SpotifyBrandGreen = Color(0xFF1DB954)
 
@@ -146,12 +148,15 @@ fun SpotifyImportBody(
                         dataExportImporter.importFromExport(
                             input = stream,
                             repository = repository,
+                            likedSongs = appContext.getString(R.string.spotify_liked_songs),
                             onProgress = { cur, tot, title ->
                                 importState = SpotifyImportState.Importing(cur, tot, title)
                             }
                         ).getOrThrow()
-                    } ?: throw IOException(appContext.getString(R.string.import_spotify_error_open_file))
+                    } ?: throw PlainError(R.string.import_spotify_error_open_file, "The chosen file does not open")
                 }
+                // "Annulla" was pressed: that is no error to tell.
+                ensureActive()
                 result.fold(
                     onSuccess = { playlists ->
                         importState = SpotifyImportState.Success(playlists)
@@ -159,7 +164,7 @@ fun SpotifyImportBody(
                     },
                     onFailure = { err ->
                         importState = SpotifyImportState.Error(
-                            err.message ?: appContext.getString(R.string.import_spotify_error_export_failed)
+                            appContext.plainWords(err, R.string.import_spotify_error_export_failed)
                         )
                     }
                 )
@@ -644,7 +649,7 @@ fun SpotifyImportBody(
                                             },
                                             onFailure = { err ->
                                                 importState = SpotifyImportState.Error(
-                                                    err.message ?: appContext.getString(R.string.import_spotify_error_fetch_playlist)
+                                                    appContext.plainWords(err, R.string.import_spotify_error_fetch_playlist)
                                                 )
                                             }
                                         )

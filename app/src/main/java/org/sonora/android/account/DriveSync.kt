@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import androidx.annotation.StringRes
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
@@ -26,7 +27,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import org.sonora.android.R
 import org.sonora.android.api.HttpClientProvider
+import org.sonora.android.api.PlainError
+import org.sonora.android.api.plainWords
 import org.sonora.android.data.MusicRepository
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -55,7 +59,8 @@ object DriveSync {
 
     enum class Phase { OFF, IDLE, SYNCING, ERROR }
 
-    data class Status(val enabled: Boolean, val phase: Phase, val lastSync: Long?, val message: String? = null)
+    /** [message] says what went wrong, in the listener's language. */
+    data class Status(val enabled: Boolean, val phase: Phase, val lastSync: Long?, @StringRes val message: Int? = null)
 
     private val _status = MutableStateFlow(Status(false, Phase.OFF, null))
     val status: StateFlow<Status> = _status.asStateFlow()
@@ -106,10 +111,10 @@ object DriveSync {
                 combine(repository.favorites, repository.playlists, repository.history) { _, _, _ -> }
                     .drop(1)
                     .debounce(10_000)
-                    .collect { sync(repository, interactive = false) }
+                    .collect { sync(repository) }
             }
             while (true) {
-                sync(repository, interactive = false)
+                sync(repository)
                 delay(EVERY_MS)
             }
         }
@@ -128,8 +133,15 @@ object DriveSync {
     fun onConsent(context: Context, data: Intent?, repository: MusicRepository): Boolean {
         val ok = runCatching { Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(data).accessToken != null }
             .getOrDefault(false)
-        if (ok) enable(repository) else _status.value = _status.value.copy(phase = Phase.ERROR, message = "Accesso a Drive non concesso")
+        if (ok) enable(repository) else _status.update { it.copy(phase = Phase.ERROR, message = R.string.drive_denied) }
         return ok
+    }
+
+    /** Google could not even be asked: without a word, the switch would seem not to work. */
+    fun onNotAuthorized(error: Throwable) {
+        if (error is CancellationException) return
+        Log.w(TAG, "Access to Drive could not be asked", error)
+        _status.update { it.copy(phase = Phase.ERROR, message = plainWords(error, R.string.drive_unavailable)) }
     }
 
     fun enable(repository: MusicRepository) {
@@ -158,43 +170,43 @@ object DriveSync {
     }
 
     fun syncNow(repository: MusicRepository) {
-        scope.launch { sync(repository, interactive = true) }
+        scope.launch { sync(repository) }
     }
 
     private suspend fun authorization(context: Context): AuthorizationResult =
         suspendCancellableCoroutine { cont ->
             Identity.getAuthorizationClient(context).authorize(request).addOnCompleteListener { task ->
                 if (task.isSuccessful) cont.resume(task.result)
-                else cont.resumeWithException(task.exception ?: IllegalStateException("Google non ha risposto"))
+                else cont.resumeWithException(task.exception ?: IllegalStateException("Google did not answer"))
             }
         }
 
     private suspend fun token(): String {
         // One that never comes would keep every later sync waiting.
-        val result = withTimeoutOrNull(GOOGLE_WAIT_MS) { authorization(app) } ?: error("Google non ha risposto")
-        if (result.hasResolution()) error("Riapri Impostazioni e ricollega Google Drive")
-        return result.accessToken ?: error("Google non ha dato l'accesso a Drive")
+        val result = withTimeoutOrNull(GOOGLE_WAIT_MS) { authorization(app) } ?: error("Google did not answer")
+        if (result.hasResolution()) throw PlainError(R.string.drive_reconnect, "Google wants to ask the listener again")
+        return result.accessToken ?: throw PlainError(R.string.drive_denied, "No access token for Drive")
     }
 
-    private suspend fun sync(repository: MusicRepository, interactive: Boolean) = running.withLock {
+    private suspend fun sync(repository: MusicRepository) = running.withLock {
         if (!_status.value.enabled) return@withLock
         _status.update { it.copy(phase = Phase.SYNCING, message = null) }
         try {
             val done = library.sync(repository, token())
             val now = System.currentTimeMillis()
             prefs().edit().putLong("lastSync", now).apply()
-            settle(Phase.IDLE, if (interactive) (if (done.here) "Libreria aggiornata dal computer" else "Libreria già allineata") else null, now)
+            settle(Phase.IDLE, null, now)
             Log.i(TAG, "Synced: here ${if (done.here) "updated" else "unchanged"}, Drive ${if (done.there) "updated" else "unchanged"}")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             Log.w(TAG, "Sync failed", e)
-            settle(Phase.ERROR, e.message ?: "Sincronizzazione non riuscita")
+            settle(Phase.ERROR, plainWords(e, R.string.drive_failed))
         }
     }
 
     /** How a sync ended, unless the listener turned it off in the meantime. */
-    private fun settle(phase: Phase, message: String?, at: Long? = null) = _status.update {
+    private fun settle(phase: Phase, @StringRes message: Int?, at: Long? = null) = _status.update {
         if (it.enabled) it.copy(phase = phase, message = message, lastSync = at ?: it.lastSync) else it
     }
 }

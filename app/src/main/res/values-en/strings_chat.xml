@@ -29,6 +29,8 @@
     <string name="account_lfly_title">LFly account</string>
     <string name="account_lfly_body">Sign in with Google to chat with friends. It is separate from the YouTube Music account.</string>
     <string name="account_sign_out">Sign out</string>
+    <string name="account_sign_in_failed">Sign-in failed. Try again later.</string>
+    <string name="account_sign_in_no_google">There is no Google account on this phone: add one from Android\'s settings.</string>
     <string name="chat_messages">Messages</string>
     <string name="chat_search">Search</string>
     <string name="chat_note_share">Share what you play</string>

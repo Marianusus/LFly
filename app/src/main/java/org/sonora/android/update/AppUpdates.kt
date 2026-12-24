@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
 import android.util.Log
+import androidx.annotation.StringRes
 import com.google.gson.JsonArray
 import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
@@ -22,6 +23,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.sonora.android.R
+import org.sonora.android.api.plainWords
+import org.sonora.android.data.NetworkMonitor
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -43,7 +47,8 @@ sealed interface UpdateState {
     data class Downloading(val update: AppUpdate, val progress: Float) : UpdateState
     /** Handed to Android's installer, which asks the listener to confirm. */
     data class Installing(val update: AppUpdate) : UpdateState
-    data class Failed(val message: String, val update: AppUpdate? = null) : UpdateState
+    /** [reason] is the text for the listener; without an [update] it was the check that failed. */
+    data class Failed(@StringRes val reason: Int, val update: AppUpdate? = null) : UpdateState
 }
 
 /**
@@ -184,7 +189,7 @@ object AppUpdates {
             }.onFailure {
                 Log.w(TAG, "update check failed: ${it.message}")
                 // A quiet check that fails says nothing, and leaves what an earlier one found.
-                if (manual) _state.value = UpdateState.Failed(it.message ?: "")
+                if (manual) _state.value = UpdateState.Failed(reasonOf(it))
             }
         }
     }
@@ -219,7 +224,7 @@ object AppUpdates {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "update failed: ${e.message}")
-                _state.value = UpdateState.Failed(e.message ?: "", update)
+                _state.value = UpdateState.Failed(reasonOf(e), update)
             }
         }
     }
@@ -250,11 +255,11 @@ object AppUpdates {
     }
 
     /** Android's installer ended session [sessionId] without installing it. */
-    internal fun onInstallEnded(context: Context, sessionId: Int, status: Int, message: String) {
+    internal fun onInstallEnded(context: Context, sessionId: Int, status: Int) {
         // Of an attempt that a newer one replaced.
         val ended = handed?.takeIf { it.sessionId == sessionId } ?: return
         handed = null
-        _state.value = stateAfter(status, message, ended.update)
+        _state.value = stateAfter(status, ended.update)
         if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
             putOff(context, ended.update)
         } else {
@@ -264,8 +269,22 @@ object AppUpdates {
     }
 
     /** The listener who says no to Android has not met an error: the update is still there. */
-    internal fun stateAfter(status: Int, message: String, update: AppUpdate): UpdateState =
-        if (status == PackageInstaller.STATUS_FAILURE_ABORTED) UpdateState.Available(update) else UpdateState.Failed(message, update)
+    internal fun stateAfter(status: Int, update: AppUpdate): UpdateState = when (status) {
+        PackageInstaller.STATUS_FAILURE_ABORTED -> UpdateState.Available(update)
+        PackageInstaller.STATUS_FAILURE_STORAGE -> UpdateState.Failed(R.string.update_error_space, update)
+        else -> UpdateState.Failed(R.string.update_error_refused, update)
+    }
+
+    /** Why a check, a download or the hand-over to Android failed, for the listener. */
+    @StringRes
+    internal fun reasonOf(error: Throwable, online: Boolean = NetworkMonitor.isOnline.value): Int {
+        // The same words from the file system and from the installer, on every Android.
+        val full = generateSequence(error) { it.cause }.take(6).any {
+            val said = it.message.orEmpty()
+            "ENOSPC" in said || "not enough space" in said || "INSTALL_FAILED_INSUFFICIENT_STORAGE" in said
+        }
+        return if (full) R.string.update_error_space else plainWords(error, R.string.update_error_later, online)
+    }
 
     private fun fetchLatest(current: String): AppUpdate? {
         val request = Request.Builder()
@@ -393,9 +412,8 @@ class InstallStatusReceiver : BroadcastReceiver() {
             }
             PackageInstaller.STATUS_SUCCESS -> Unit
             else -> {
-                val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "status $status"
-                Log.w("AppUpdates", "not installed: $message")
-                AppUpdates.onInstallEnded(context, sessionId, status, message)
+                Log.w("AppUpdates", "not installed: ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "status $status"}")
+                AppUpdates.onInstallEnded(context, sessionId, status)
             }
         }
     }

@@ -7,6 +7,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.sonora.android.R
+import java.io.IOException
+import java.net.UnknownHostException
 
 class AppUpdatesTest {
 
@@ -60,8 +63,17 @@ class AppUpdatesTest {
     @Test
     fun sayingNoToAndroidKeepsTheUpdateOnOffer() {
         val update = AppUpdate("2.0", "", "https://dl/a.apk", 1L, "")
-        assertEquals(UpdateState.Available(update), AppUpdates.stateAfter(PackageInstaller.STATUS_FAILURE_ABORTED, "aborted", update))
-        assertEquals(UpdateState.Failed("no space", update), AppUpdates.stateAfter(PackageInstaller.STATUS_FAILURE_STORAGE, "no space", update))
+        assertEquals(UpdateState.Available(update), AppUpdates.stateAfter(PackageInstaller.STATUS_FAILURE_ABORTED, update))
+        assertEquals(UpdateState.Failed(R.string.update_error_space, update), AppUpdates.stateAfter(PackageInstaller.STATUS_FAILURE_STORAGE, update))
+        assertEquals(UpdateState.Failed(R.string.update_error_refused, update), AppUpdates.stateAfter(PackageInstaller.STATUS_FAILURE_CONFLICT, update))
+    }
+
+    @Test
+    fun aFailureSaysWhatToDoAboutIt() {
+        val noSpace = IOException("write failed: ENOSPC (No space left on device)")
+        assertEquals(R.string.update_error_space, AppUpdates.reasonOf(noSpace, online = true))
+        assertEquals(R.string.error_no_connection, AppUpdates.reasonOf(UnknownHostException("api.github.com"), online = true))
+        assertEquals(R.string.update_error_later, AppUpdates.reasonOf(IOException("GitHub HTTP 403"), online = true))
     }
 
     @Test

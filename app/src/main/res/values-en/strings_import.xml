@@ -37,6 +37,8 @@
     <string name="tiktok_done">Done: you will find it in your Library, with the downloaded songs.</string>
     <string name="tiktok_another">Another one</string>
     <string name="tiktok_close">Close</string>
-    <string name="tiktok_error">Could not import it: %1$s</string>
-    <string name="tiktok_not_a_link">this is not a TikTok link</string>
+    <string name="tiktok_error_gone">The video is gone, private, or TikTok does not show it to the app.</string>
+    <string name="tiktok_error_no_audio">This video has no audio to save.</string>
+    <string name="tiktok_error_refused">TikTok did not give the audio. Try again later.</string>
+    <string name="tiktok_not_a_link">This is not a TikTok link.</string>
 </resources>

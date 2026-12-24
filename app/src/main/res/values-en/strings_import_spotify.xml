@@ -35,6 +35,9 @@
     <string name="import_spotify_error_title">Transfer failed</string>
     <string name="import_spotify_initializing">Initializing...</string>
     <string name="import_spotify_error_fetch_playlist">Unable to fetch the playlist from Spotify</string>
+    <string name="import_spotify_error_link">This is not the link of a Spotify playlist.</string>
+    <string name="import_spotify_error_no_songs">No songs found. Check that the playlist exists and is public.</string>
+    <string name="import_spotify_error_export_empty">No songs found. Choose the ZIP file of Spotify\'s data export (Account data).</string>
     <string name="import_spotify_action_transfer">Transfer</string>
     <string name="import_spotify_action_cancel">Cancel</string>
     <string name="import_spotify_action_play_now">Listen now</string>

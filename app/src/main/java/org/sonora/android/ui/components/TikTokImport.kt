@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
 import org.sonora.android.R
 import org.sonora.android.api.TikTokAudioImporter
 import org.sonora.android.api.TikTokVideo
+import org.sonora.android.api.plainWords
 import org.sonora.android.data.MusicRepository
 import org.sonora.android.ui.theme.SonoraDivider
 import org.sonora.android.ui.theme.SonoraOpaqueSurfaceCard
@@ -119,7 +120,7 @@ fun TikTokImportBody(
         scope.launch {
             step = importer.resolve(url).fold(
                 onSuccess = { TikTokStep.Ready(it) },
-                onFailure = { TikTokStep.Failed(it.message.orEmpty()) }
+                onFailure = { TikTokStep.Failed(context.plainWords(it, R.string.tiktok_error_refused)) }
             )
         }
     }
@@ -133,7 +134,7 @@ fun TikTokImportBody(
                     MusicRepository.getInstance(context).syncLocalMusic()
                     TikTokStep.Done(video)
                 },
-                onFailure = { TikTokStep.Failed(it.message.orEmpty()) }
+                onFailure = { TikTokStep.Failed(context.plainWords(it, R.string.tiktok_error_refused)) }
             )
         }
     }
@@ -178,7 +179,7 @@ fun TikTokImportBody(
                 )
                 if (s is TikTokStep.Failed) {
                     Text(
-                        text = stringResource(R.string.tiktok_error, s.message),
+                        text = s.message,
                         style = MaterialTheme.typography.bodySmall,
                         color = TikTokPink
                     )

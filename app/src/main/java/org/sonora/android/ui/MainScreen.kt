@@ -134,6 +134,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.sonora.android.R
 import org.sonora.android.api.Track
+import org.sonora.android.api.plainWords
 import org.sonora.android.data.SearchHistoryEntry
 import org.sonora.android.data.SearchHistoryStore
 import org.sonora.android.data.SearchHistoryType

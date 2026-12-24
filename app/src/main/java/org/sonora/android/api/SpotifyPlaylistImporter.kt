@@ -8,6 +8,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.sonora.android.R
 import org.sonora.android.data.MusicRepository
 import org.sonora.android.data.Playlist
 import java.io.IOException
@@ -139,6 +140,8 @@ open class SpotifyPlaylistImporter(
                     html = response.body?.string()
                 } else {
                     Log.w(TAG, "Embed fetch returned HTTP ${response.code} for $playlistId")
+                    // Only "not found" is about the playlist: gone, or private.
+                    if (response.code != 404) throw IOException("Spotify answered HTTP ${response.code}")
                 }
             }
 
@@ -302,7 +305,7 @@ open class SpotifyPlaylistImporter(
 
             if (rawTracks.isEmpty()) {
                 return@withContext Result.failure(
-                    IOException("No tracks could be found in Spotify playlist '$playlistId'. Check if the playlist is public.")
+                    PlainError(R.string.import_spotify_error_no_songs, "No songs in Spotify playlist '$playlistId'")
                 )
             }
 
@@ -325,11 +328,12 @@ open class SpotifyPlaylistImporter(
     /**
      * Builds a stable, persistent Sonora [Track] from Spotify metadata.
      * Runtime stream URLs are never stored: the entry is resolved at playback time.
+     * Spotify's page does not say the albums, and the playlist is not one: its name in their place
+     * would lead the search for the song and its lyrics astray.
      */
     open suspend fun resolveTrack(
         spotifyTrack: SpotifyRawTrack,
-        fallbackCoverUrl: String? = null,
-        fallbackAlbum: String? = null
+        fallbackCoverUrl: String? = null
     ): Track = withContext(Dispatchers.IO) {
         val rawId = spotifyTrack.id.substringAfterLast(":").trim()
         val stableId = if (rawId.isNotBlank()) {
@@ -342,7 +346,7 @@ open class SpotifyPlaylistImporter(
             id = stableId,
             title = spotifyTrack.title,
             artist = spotifyTrack.artist,
-            album = fallbackAlbum,
+            album = spotifyTrack.album,
             durationMs = spotifyTrack.durationMs,
             coverUrl = spotifyTrack.coverUrl ?: fallbackCoverUrl,
             streamUrl = null,
@@ -370,7 +374,7 @@ open class SpotifyPlaylistImporter(
         try {
             val playlistId = resolvePlaylistId(urlOrId)
                 ?: return@withContext Result.failure(
-                    IllegalArgumentException("Invalid Spotify playlist URL: '$urlOrId'")
+                    PlainError(R.string.import_spotify_error_link, "Not a Spotify playlist: '$urlOrId'")
                 )
 
             val metaResult = fetchPlaylistMetadata(playlistId)
@@ -386,11 +390,7 @@ open class SpotifyPlaylistImporter(
 
             for ((index, rawTrack) in info.tracks.withIndex()) {
                 onProgress?.invoke(index + 1, total, rawTrack.title)
-                val resolved = resolveTrack(
-                    spotifyTrack = rawTrack,
-                    fallbackCoverUrl = info.coverUrl,
-                    fallbackAlbum = info.title
-                )
+                val resolved = resolveTrack(spotifyTrack = rawTrack, fallbackCoverUrl = info.coverUrl)
                 resolvedTracks.add(resolved)
                 delay(30) // Gentle delay to avoid upstream rate limits
             }
@@ -419,7 +419,7 @@ open class SpotifyPlaylistImporter(
     ): Result<Pair<SpotifyPlaylistInfo, List<Track>>> = withContext(Dispatchers.IO) {
         try {
             val playlistId = resolvePlaylistId(urlOrId)
-                ?: return@withContext Result.failure(IllegalArgumentException("Invalid Spotify playlist URL"))
+                ?: return@withContext Result.failure(PlainError(R.string.import_spotify_error_link, "Not a Spotify playlist: '$urlOrId'"))
 
             val metaResult = fetchPlaylistMetadata(playlistId)
             if (metaResult.isFailure) return@withContext Result.failure(metaResult.exceptionOrNull()!!)
@@ -430,7 +430,7 @@ open class SpotifyPlaylistImporter(
 
             for ((index, rawTrack) in info.tracks.withIndex()) {
                 onProgress?.invoke(index + 1, total, rawTrack.title)
-                val resolved = resolveTrack(rawTrack, info.coverUrl, info.title)
+                val resolved = resolveTrack(rawTrack, info.coverUrl)
                 resolvedTracks.add(resolved)
                 delay(30)
             }

@@ -11,6 +11,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.sonora.android.R
+import org.sonora.android.api.PlainError
 import java.io.InputStream
 import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
@@ -28,7 +30,7 @@ class DriveLibraryTest {
     private class File(val id: String, var content: String, var at: Int)
 
     /** Google Drive on 127.0.0.1: the files, and what to do while a request waits. */
-    private class Cloud(private val down: Boolean = false) {
+    private class Cloud(private val down: Boolean = false, private val full: Boolean = false) {
         val files = CopyOnWriteArrayList<File>()
         private val asked = ArrayList<String>()
         @Volatile var whileDownloading: (() -> Unit)? = null
@@ -83,6 +85,8 @@ class DriveLibraryTest {
                     files.removeIf { it.id == id }
                     "204 X" to ""
                 }
+                full -> "403 Forbidden" to
+                    """{"error":{"code":403,"message":"The user's Drive storage quota has been exceeded.","errors":[{"domain":"usageLimits","reason":"storageQuotaExceeded"}]}}"""
                 else -> {
                     beforeUpload.also { beforeUpload = null }?.invoke()
                     synchronized(this) {
@@ -127,6 +131,12 @@ class DriveLibraryTest {
         cloud.files += listOf(File("a", "{}", 1), File("b", "{}", 2))
         Device(cloud, "a").delete()
         assertTrue(cloud.files.isEmpty())
+    }
+
+    @Test
+    fun aFullDriveIsToldToTheListener() {
+        val error = runCatching { Device(Cloud(full = true), "abc").sync() }.exceptionOrNull()
+        assertEquals(R.string.drive_full, (error as PlainError).text)
     }
 
     @Test

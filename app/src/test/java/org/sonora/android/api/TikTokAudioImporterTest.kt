@@ -50,4 +50,19 @@ class TikTokAudioImporterTest {
         assertEquals("Some – One - A B song – live [tt123]", name)
         assertEquals(2, name.split(" - ").size)
     }
+
+    @Test
+    fun aLongNameInAnyScriptFitsTheFileSystem() {
+        for (letter in listOf("a", "ж", "愛", "😍")) {
+            val name = TikTokAudioImporter.fileBaseName(
+                TikTokVideo("7301234567890123456", letter.repeat(100), letter.repeat(100), null, null, null)
+            )
+            assertTrue(letter, "$name.m4a.part".toByteArray().size <= 255)
+            assertTrue(letter, name.endsWith(" [tt7301234567890123456]"))
+            // No half of an emoji is left, which could not be written as a name.
+            assertEquals(name, String(name.toByteArray(), Charsets.UTF_8))
+        }
+        val odd = TikTokAudioImporter.fileBaseName(TikTokVideo("1", "a" + "😍".repeat(100), "B", null, null, null))
+        assertEquals(odd, String(odd.toByteArray(), Charsets.UTF_8))
+    }
 }

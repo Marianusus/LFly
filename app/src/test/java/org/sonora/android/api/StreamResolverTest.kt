@@ -2,6 +2,7 @@ package org.sonora.android.api
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -154,6 +155,10 @@ class StreamResolverTest {
                 isPreview = false
             )
         )
+        // Its answer comes when the others have been asked too: they are, all at once.
+        fakeInvidious.beforeAnswer = {
+            while (fakeJioSaavn.resolveCount == 0 || fakeCobalt.resolveCount == 0) delay(5)
+        }
 
         // When
         val resolved = resolver.resolveStream(testTrack)
@@ -805,7 +810,7 @@ class StreamResolverTest {
 
     class FakeJioSaavnFallbackClient : JioSaavnFallbackClient() {
         var resultToReturn: Result<StreamSource>? = null
-        var resolveCount = 0
+        @Volatile var resolveCount = 0
         var lastTitleQueried: String? = null
         var lastArtistQueried: String? = null
 
@@ -825,7 +830,7 @@ class StreamResolverTest {
     class FakeCobaltAudioResolver : CobaltAudioResolver() {
         var resultToReturn: Result<StreamSource>? = null
         var videoIdResultToReturn: Result<StreamSource>? = null
-        var resolveCount = 0
+        @Volatile var resolveCount = 0
         var resolveByVideoIdCount = 0
 
         override suspend fun resolveStream(
@@ -852,6 +857,7 @@ class StreamResolverTest {
         var videoIdResultToReturn: Result<StreamSource>? = null
         var resolveCount = 0
         var resolveByVideoIdCount = 0
+        var beforeAnswer: suspend () -> Unit = {}
 
         override suspend fun resolveStream(
             title: String,
@@ -860,6 +866,7 @@ class StreamResolverTest {
             durationMs: Long?
         ): Result<StreamSource> {
             resolveCount++
+            beforeAnswer()
             return resultToReturn ?: Result.failure(IOException("Invidious unavailable"))
         }
 

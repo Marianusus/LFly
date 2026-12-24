@@ -1,9 +1,11 @@
-package org.sonora.android.ui
+package org.sonora.android.api
 
 import android.content.Context
 import androidx.annotation.StringRes
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.firebase.FirebaseNetworkException
 import org.sonora.android.R
-import org.sonora.android.api.PlainError
 import org.sonora.android.data.NetworkMonitor
 import java.io.EOFException
 import java.io.InterruptedIOException
@@ -20,7 +22,7 @@ internal fun Context.plainWords(error: Throwable, @StringRes otherwise: Int): St
     getString(plainWords(error, otherwise, NetworkMonitor.isOnline.value))
 
 @StringRes
-internal fun plainWords(error: Throwable, @StringRes otherwise: Int, online: Boolean): Int = when {
+internal fun plainWords(error: Throwable, @StringRes otherwise: Int, online: Boolean = NetworkMonitor.isOnline.value): Int = when {
     error is PlainError -> error.text
     !online || isConnectionTrouble(error) -> R.string.error_no_connection
     else -> otherwise
@@ -30,5 +32,6 @@ internal fun plainWords(error: Throwable, @StringRes otherwise: Int, online: Boo
 internal fun isConnectionTrouble(error: Throwable): Boolean =
     generateSequence(error) { it.cause }.take(6).any {
         it is UnknownHostException || it is SocketException || it is InterruptedIOException ||
-            it is SSLException || it is EOFException
+            it is SSLException || it is EOFException || it is FirebaseNetworkException ||
+            (it is ApiException && it.statusCode == CommonStatusCodes.NETWORK_ERROR)
     }

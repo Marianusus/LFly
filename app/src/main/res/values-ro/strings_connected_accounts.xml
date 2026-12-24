@@ -53,6 +53,10 @@
     <string name="drive_syncing">Se sincronizează…</string>
     <string name="drive_sync_now">Sincronizează acum</string>
     <string name="drive_denied">Google nu a permis accesul la Drive</string>
+    <string name="drive_unavailable">Google Drive nu se conectează. Încearcă din nou mai târziu.</string>
+    <string name="drive_reconnect">Google cere din nou permisiunea: oprește și repornește acest comutator.</string>
+    <string name="drive_full">Google Drive este plin: eliberează spațiu pentru sincronizare.</string>
+    <string name="drive_failed">Sincronizarea a eșuat. LFly reîncearcă în curând.</string>
     <string name="libsync_toggle">Pe aceeași rețea Wi-Fi</string>
     <string name="libsync_off">Oprită</string>
     <string name="libsync_never">Activă: se sincronizează cât LFly e deschis pe computer, cu același cont</string>

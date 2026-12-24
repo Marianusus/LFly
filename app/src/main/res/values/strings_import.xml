@@ -37,6 +37,8 @@
     <string name="tiktok_done">Fatto: lo trovi in Libreria, tra i brani scaricati.</string>
     <string name="tiktok_another">Un altro</string>
     <string name="tiktok_close">Chiudi</string>
-    <string name="tiktok_error">Non riesco a importarlo: %1$s</string>
-    <string name="tiktok_not_a_link">questo non è un link di TikTok</string>
+    <string name="tiktok_error_gone">Il video non c\'è più, è privato, o TikTok non lo mostra all\'app.</string>
+    <string name="tiktok_error_no_audio">Questo video non ha un audio da salvare.</string>
+    <string name="tiktok_error_refused">TikTok non ha dato l\'audio. Riprova più tardi.</string>
+    <string name="tiktok_not_a_link">Questo non è un link di TikTok.</string>
 </resources>

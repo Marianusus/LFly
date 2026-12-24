@@ -88,13 +88,14 @@ class SpotifyPlaylistImporterTest {
             coverUrl = "https://i.scdn.co/image/cover.jpg"
         )
 
-        val resolved = importer.resolveTrack(rawTrack, fallbackCoverUrl = "https://i.scdn.co/image/cover.jpg", fallbackAlbum = "Test Album")
+        val resolved = importer.resolveTrack(rawTrack, fallbackCoverUrl = "https://i.scdn.co/image/cover.jpg")
         assertNotNull(resolved)
         assertNotNull(resolved.title)
         assertNotNull(resolved.artist)
         assertEquals("spotify_test12345", resolved.id)
         assertEquals("Spotify", resolved.provider)
         assertNull("Imported track must never persist a runtime stream URL", resolved.streamUrl)
+        assertNull("The page does not say the album", resolved.album)
         assertEquals(listOf("Test Artist"), resolved.artists?.map { it.name })
     }
 
@@ -153,7 +154,7 @@ class SpotifyPlaylistImporterTest {
         assertEquals("sonora_track_1", tracks[0].id)
         assertEquals("Espresso", tracks[0].title)
         assertEquals("Sabrina Carpenter", tracks[0].artist)
-        assertEquals("Today's Top Hits", tracks[0].album)
+        assertNull("The playlist is not the album of its songs", tracks[0].album)
         assertEquals("SpotifyImport", tracks[0].provider)
 
         assertEquals("sonora_track_2", tracks[1].id)
@@ -171,14 +172,13 @@ class SpotifyPlaylistImporterTest {
 
         override suspend fun resolveTrack(
             spotifyTrack: SpotifyRawTrack,
-            fallbackCoverUrl: String?,
-            fallbackAlbum: String?
+            fallbackCoverUrl: String?
         ): Track {
             return Track(
                 id = "sonora_${spotifyTrack.id}",
                 title = spotifyTrack.title,
                 artist = spotifyTrack.artist,
-                album = fallbackAlbum ?: "Unknown Album",
+                album = spotifyTrack.album,
                 durationMs = spotifyTrack.durationMs,
                 coverUrl = spotifyTrack.coverUrl ?: fallbackCoverUrl,
                 streamUrl = spotifyTrack.previewUrl,

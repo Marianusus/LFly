@@ -14,6 +14,7 @@ import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.sonora.android.R
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -63,12 +64,13 @@ class TikTokAudioImporter(
     /** Reads the page behind [link] (short vm./vt. links included). */
     suspend fun resolve(link: String): Result<TikTokVideo> = withContext(Dispatchers.IO) {
         runCatching {
-            val url = extractTikTokUrl(link) ?: throw IOException("Not a TikTok link")
+            val url = extractTikTokUrl(link) ?: throw PlainError(R.string.tiktok_not_a_link, "Not a TikTok link")
             val html = get(url).use { response ->
+                if (response.code == 404) throw PlainError(R.string.tiktok_error_gone, "No such video")
                 if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
                 response.body?.string().orEmpty()
             }
-            parsePage(html) ?: throw IOException("Video not found or private")
+            parsePage(html) ?: throw PlainError(R.string.tiktok_error_gone, "Video not found or private")
         }
     }
 
@@ -94,7 +96,7 @@ class TikTokAudioImporter(
                 }
                 val audio = fromVideo ?: video.musicUrl?.let { url ->
                     File(musicDir, "$base.mp3").also { download(url, it, onProgress) }
-                } ?: throw IOException("No audio in this video")
+                } ?: throw PlainError(R.string.tiktok_error_no_audio, "No audio in this video")
                 video.coverUrl?.let { cover ->
                     runCatching { download(cover, File(musicDir, "$base.jpg")) {} }
                 }
@@ -111,8 +113,7 @@ class TikTokAudioImporter(
             .build()
     ).execute()
 
-    private fun download(url: String, target: File, onProgress: (Float) -> Unit) {
-        val partial = File(target.path + ".part")
+    private fun download(url: String, target: File, onProgress: (Float) -> Unit) = whole(target) { partial ->
         get(url).use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             val body = response.body ?: throw IOException("Empty answer")
@@ -131,15 +132,24 @@ class TikTokAudioImporter(
                 }
             }
         }
-        if (partial.length() == 0L) throw IOException("Empty file")
-        if (!partial.renameTo(target)) throw IOException("Cannot save ${target.name}")
+    }
+
+    /** [target] appears when [write] has written all of it; what a failure leaves halfway goes. */
+    private fun whole(target: File, write: (partial: File) -> Unit) {
+        val partial = File(target.path + ".part")
+        try {
+            write(partial)
+            if (partial.length() == 0L) throw IOException("Empty file")
+            if (!partial.renameTo(target)) throw IOException("Cannot save ${target.name}")
+        } finally {
+            partial.delete()
+        }
     }
 
     /** Copies the first audio track of [mp4] into [target] as it is (AAC in an m4a). */
-    private fun extractAudio(mp4: File, target: File) {
+    private fun extractAudio(mp4: File, target: File) = whole(target) { partial ->
         val extractor = MediaExtractor()
         var muxer: MediaMuxer? = null
-        val partial = File(target.path + ".part")
         try {
             extractor.setDataSource(mp4.absolutePath)
             val trackIndex = (0 until extractor.trackCount).firstOrNull {
@@ -170,10 +180,6 @@ class TikTokAudioImporter(
         } finally {
             runCatching { muxer?.release() }
             extractor.release()
-        }
-        if (partial.length() == 0L || !partial.renameTo(target)) {
-            partial.delete()
-            throw IOException("Cannot write the audio")
         }
     }
 
@@ -216,7 +222,7 @@ class TikTokAudioImporter(
                 .replace(Regex("""[#@]\S+"""), "")
                 .replace(Regex("""\s+"""), " ")
                 .trim()
-                .take(80)
+                .cut(80)
             val (title, artist) = if (original) {
                 caption.ifBlank { "TikTok $id" } to creator
             } else {
@@ -235,12 +241,27 @@ class TikTokAudioImporter(
 
         /** "Artist - Title [tt<id>]", safe as a file name. The marker tells the library it came from TikTok. */
         internal fun fileBaseName(video: TikTokVideo): String {
-            fun clean(s: String) = s.replace(Regex("""[\\/:*?"<>|\n\r\t]"""), " ")
+            // The file system takes names of 255 bytes: 60 letters of Japanese alone are 180.
+            fun clean(s: String, bytes: Int) = s.replace(Regex("""[\\/:*?"<>|\n\r\t]"""), " ")
                 .replace(" - ", " – ")
                 .replace(Regex("""\s+"""), " ")
                 .trim()
-                .take(60)
-            return "${clean(video.artist)} - ${clean(video.title)} [tt${video.id}]"
+                .cut(60, bytes)
+                .trim()
+            return "${clean(video.artist, 80)} - ${clean(video.title, 120)} [tt${video.id}]"
+        }
+
+        /** The beginning of the text, in at most [chars] characters and [bytes] bytes; no emoji cut in half. */
+        private fun String.cut(chars: Int, bytes: Int = Int.MAX_VALUE): String {
+            var end = 0
+            var size = 0
+            while (end < length) {
+                val point = codePointAt(end)
+                size += if (point < 0x80) 1 else if (point < 0x800) 2 else if (point < 0x10000) 3 else 4
+                if (end + Character.charCount(point) > chars || size > bytes) break
+                end += Character.charCount(point)
+            }
+            return substring(0, end)
         }
 
         private fun JsonObject.obj(key: String): JsonObject? = get(key)?.takeIf { it.isJsonObject }?.asJsonObject

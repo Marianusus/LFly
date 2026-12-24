@@ -224,8 +224,12 @@ fun ChatScreen(
                 .onFailure { addError = if (it is IllegalArgumentException) unknownCode else searchFailed }
         }
     }
+    var signInError by remember { mutableStateOf<String?>(null) }
     val signIn: () -> Unit = {
-        (context as? android.app.Activity)?.let { activity -> scope.launch { LFlyAccount.signIn(activity) } }
+        signInError = null
+        (context as? android.app.Activity)?.let { activity ->
+            scope.launch { LFlyAccount.signIn(activity).onFailure { signInError = LFlyAccount.signInProblem(activity, it) } }
+        }
     }
     val openPerson: (String) -> Unit = { uid ->
         when {
@@ -369,6 +373,7 @@ fun ChatScreen(
                 onOpenProfile = { go(ChatPlace.Profile(it)) },
                 onAddFriend = addFriend,
                 onSignIn = signIn,
+                signInError = signInError,
                 onPlayTrack = onPlayTrack,
             )
         }
@@ -395,6 +400,7 @@ private fun Inbox(
     onOpenProfile: (String?) -> Unit,
     onAddFriend: (String, String) -> Unit,
     onSignIn: () -> Unit,
+    signInError: String?,
     onPlayTrack: (Track) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -498,7 +504,7 @@ private fun Inbox(
             }
         }
         if (!signedIn) {
-            item(key = "sign_in") { SignInCard(onSignIn) }
+            item(key = "sign_in") { SignInCard(onSignIn, signInError) }
             item(key = "code") { MyCodeCard(myCode) }
         }
         if (addError != null) {
@@ -875,7 +881,7 @@ private fun EmptyInbox(onAdd: () -> Unit) {
 }
 
 @Composable
-private fun SignInCard(onSignIn: () -> Unit) {
+private fun SignInCard(onSignIn: () -> Unit, error: String?) {
     val scheme = LocalBackgroundScheme.current
     Column(
         modifier = Modifier
@@ -898,6 +904,10 @@ private fun SignInCard(onSignIn: () -> Unit) {
         )
         Spacer(Modifier.height(10.dp))
         Button(onClick = onSignIn) { Text(stringResource(R.string.account_sign_in_google)) }
+        error?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
     }
 }
 

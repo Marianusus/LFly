@@ -29,6 +29,8 @@
     <string name="account_lfly_title">Cont LFly</string>
     <string name="account_lfly_body">Conectează-te cu Google ca să vorbești cu prietenii. Este separat de contul YouTube Music.</string>
     <string name="account_sign_out">Deconectează-te</string>
+    <string name="account_sign_in_failed">Conectarea a eșuat. Încearcă din nou mai târziu.</string>
+    <string name="account_sign_in_no_google">Pe acest telefon nu există un cont Google: adaugă unul din setările Android.</string>
     <string name="chat_messages">Mesaje</string>
     <string name="chat_search">Caută</string>
     <string name="chat_note_share">Arată ce asculți</string>

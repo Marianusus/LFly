@@ -14,7 +14,7 @@
     <string name="import_spotify_export_steps">Come ottenerla: Spotify → Impostazioni account → Privacy → \"Scarica i tuoi dati\" → spunta \"Account data\". Riceverai via email uno ZIP da caricare qui.</string>
     <string name="import_spotify_choose_export_file">Scegli il file di esportazione</string>
     <string name="import_spotify_file_types">.zip o .json</string>
-    <string name="import_spotify_progress_importing">Importing %1$d/%2$d: %3$s...</string>
+    <string name="import_spotify_progress_importing">Importazione %1$d/%2$d: %3$s...</string>
     <string name="import_spotify_loading_metadata">Caricamento playlist e metadati...</string>
     <string name="import_spotify_progress_completed">%1$d%% completato</string>
     <string name="import_spotify_success_single">Playlist trasferita con successo!</string>
@@ -35,6 +35,9 @@
     <string name="import_spotify_error_title">Trasferimento fallito</string>
     <string name="import_spotify_initializing">Inizializzazione...</string>
     <string name="import_spotify_error_fetch_playlist">Impossibile recuperare la playlist da Spotify</string>
+    <string name="import_spotify_error_link">Questo non è il link di una playlist di Spotify.</string>
+    <string name="import_spotify_error_no_songs">Nessun brano trovato. Controlla che la playlist esista e sia pubblica.</string>
+    <string name="import_spotify_error_export_empty">Nessun brano trovato. Scegli il file ZIP dell\'esportazione dati di Spotify (Account data).</string>
     <string name="import_spotify_action_transfer">Trasferisci</string>
     <string name="import_spotify_action_cancel">Annulla</string>
     <string name="import_spotify_action_play_now">Ascolta ora</string>
