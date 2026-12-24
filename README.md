@@ -63,7 +63,7 @@ It blends songs on the beat like a DJ, lights up lyrics word by word, and lets f
 | Desktop | Rust, GPUI (native GPU rendering, no WebView), `lfly-core` / `lfly-audio` |
 | Networking & Sync | OkHttp, Gson, Firebase Auth / Firestore (optional social features), WebRTC, LFly Connect |
 | Lyrics & Translation | Custom lyrics engine, Kugou / LRCLIB / YouTube providers, ML Kit Translate & Google Translate |
-| On-device Audio AI | Beat This (ONNX Runtime) for beats and downbeats, sherpa-onnx with Piper voices for the DJ |
+| On-device Audio AI | Beat This (ONNX Runtime) for beats and downbeats, sherpa-onnx with Piper voices for the DJ (switched off for now) |
 
 ## Getting started
 
@@ -88,7 +88,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - The backdrop/Liquid Glass engine is **[Kyant0/backdrop](https://github.com/Kyant0/backdrop)** (Apache‑2.0), integrated following BitChord/EchoMusic's glass glue (GPL‑3.0).
 - Audio streaming uses public YouTube Music InnerTube endpoints and public **[Monochrome](https://monochrome.tf)** endpoints.
 - Beat and downbeat tracking uses **[Beat This](https://github.com/CPJKU/beat_this)** (MIT) on **[ONNX Runtime](https://onnxruntime.ai)** (MIT).
-- The DJ's natural voices run on **[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)** (Apache‑2.0) with **[Piper](https://github.com/rhasspy/piper)** voice models (MIT), downloaded on demand; each voice keeps the license in its model card.
+- The DJ's natural voices (switched off for now) run on **[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)** (Apache‑2.0) with **[Piper](https://github.com/rhasspy/piper)** voice models (MIT), downloaded on demand; each voice keeps the license in its model card.
 
 ## Support
 
