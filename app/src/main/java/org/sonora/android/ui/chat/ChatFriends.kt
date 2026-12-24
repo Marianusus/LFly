@@ -68,11 +68,11 @@ internal fun ChatFriendsScreen(
     onOpenPerson: (String) -> Unit,
 ) {
     val scheme = LocalBackgroundScheme.current
-    val theirs by remember(uid) { uid?.let { ProfileStore.friendsOf(it) } ?: flowOf(null) }.collectAsState(initial = null)
+    val theirs = rememberAnswer(uid) { uid?.let { ProfileStore.friendsOf(it) } }
     val owner by remember(uid) { uid?.let { ProfileStore.profile(it) } ?: flowOf(null) }.collectAsState(initial = null)
     val list: List<FriendEntry>? = if (uid == null) {
         threads.mapNotNull { t -> t.friend.uid?.let { FriendEntry(it, t.friend.name, t.friend.username.orEmpty()) } }
-    } else theirs
+    } else theirs.value
     val name = ownerName ?: owner?.name.orEmpty()
     val myFriends = remember(threads) { threads.mapNotNull { it.friend.uid }.toSet() }
     var query by rememberSaveable { mutableStateOf("") }
@@ -109,6 +109,8 @@ internal fun ChatFriendsScreen(
                 }
             }
         }
+        // Still asking whether they show it.
+        if (uid != null && !theirs.known) return@LazyColumn
         if (list == null) {
             item(key = "locked") {
                 Column(
@@ -208,7 +210,7 @@ private fun FriendRow(entry: FriendEntry, tag: String?, onClick: () -> Unit, mod
                 overflow = TextOverflow.Ellipsis
             )
             if (entry.username.isNotBlank()) {
-                Text(entry.name, style = MaterialTheme.typography.bodyMedium, color = scheme.onBackgroundSecondary, maxLines = 1)
+                Text(entry.name, style = MaterialTheme.typography.bodyMedium, color = scheme.onBackgroundSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (tag != null) {

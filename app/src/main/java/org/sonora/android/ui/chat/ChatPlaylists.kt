@@ -70,6 +70,7 @@ import org.sonora.android.account.LFlyAccount
 import org.sonora.android.api.Track
 import org.sonora.android.chat.ChatHub
 import org.sonora.android.chat.SharedPlaylist
+import org.sonora.android.chat.upTo
 import org.sonora.android.data.Playlist
 
 private val SheetBg = Color(0xFF1C1C1E)
@@ -381,7 +382,7 @@ fun SendPlaylistToChatSheet(playlist: Playlist, onDismiss: () -> Unit) {
                 if (words.isEmpty()) Text(stringResource(R.string.chat_message_hint), color = Secondary, fontSize = 15.sp)
                 BasicTextField(
                     value = words,
-                    onValueChange = { words = it.take(500) },
+                    onValueChange = { words = it.upTo(500) },
                     textStyle = TextStyle(fontFamily = LFlyFont, color = Color.White, fontSize = 15.sp),
                     cursorBrush = SolidColor(Color.White),
                     modifier = Modifier.fillMaxWidth()

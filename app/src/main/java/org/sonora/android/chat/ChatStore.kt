@@ -150,7 +150,7 @@ data class SharedPlaylist(val name: String, val cover: String?, val tracks: List
         const val MAX_TRACKS = 200
 
         fun of(name: String, cover: String?, tracks: List<Track>) = SharedPlaylist(
-            name = name.trim().take(100),
+            name = name.trim().upTo(100),
             cover = cover?.takeIf { it.startsWith("http") },
             // Only what a friend needs to find the songs again, not this phone's local files.
             tracks = tracks.take(MAX_TRACKS).map { it.copy(streamUrl = null) },

@@ -173,7 +173,7 @@ class FirestoreChatBackend(
         val existing = existingPrivate?.takeIf { it.isNotBlank() } ?: legacyPublic?.takeIf { it.isNotBlank() }
         val base = buildMap<String, Any?> {
             put("photo", me.photoUrl)
-            if (doc.getString("name").isNullOrBlank()) put("name", me.name.take(60))
+            if (doc.getString("name").isNullOrBlank()) put("name", me.name.upTo(60))
             if (legacyPublic != null) put("code", FieldValue.delete())
         }
         if (!existing.isNullOrBlank()) {
@@ -245,7 +245,7 @@ class FirestoreChatBackend(
             ref.set(
                 mapOf(
                     "members" to listOf(me.uid, uid).sorted(),
-                    "names" to mapOf(me.uid to me.name.take(60), uid to name.trim().take(40)),
+                    "names" to mapOf(me.uid to me.name.upTo(60), uid to name.trim().upTo(40)),
                     "inviteCode" to normalized,
                     "createdAt" to FieldValue.serverTimestamp(),
                 )
@@ -277,7 +277,7 @@ class FirestoreChatBackend(
         val chat = db.collection("chats").document(friendId)
         val message = mutableMapOf<String, Any?>(
             "from" to me.uid,
-            "text" to words.take(4000),
+            "text" to words.upTo(4000),
             "sentAt" to FieldValue.serverTimestamp(),
         )
         track?.let { message["track"] = trackToMap(it) }
@@ -289,7 +289,7 @@ class FirestoreChatBackend(
         }
         replyTo?.let { r ->
             val other = chats[friendId]?.other.orEmpty()
-            message["replyTo"] = mapOf("id" to r.id, "text" to r.text.take(200), "from" to if (r.fromMe) me.uid else other)
+            message["replyTo"] = mapOf("id" to r.id, "text" to r.text.upTo(200), "from" to if (r.fromMe) me.uid else other)
         }
         lastSend = scope.launch {
             sendLock.withLock { deliver(friendId, chat, message, words, track, image, playlist, audio) }
@@ -393,7 +393,7 @@ class FirestoreChatBackend(
 
     override fun setNickname(friendId: String, name: String) {
         val other = chats[friendId]?.other ?: return
-        val clean = name.trim().take(40)
+        val clean = name.trim().upTo(40)
         // Empty: back to the name the friend chose.
         updateChat(friendId, mapOf(FieldPath.of("names", other) to clean))
     }
@@ -686,7 +686,7 @@ class FirestoreChatBackend(
 
         internal fun toNote(doc: DocumentSnapshot): FriendNote? {
             if (!doc.exists()) return null
-            val text = doc.getString("text").orEmpty().take(FriendNote.MAX_CHARS)
+            val text = doc.getString("text").orEmpty().upTo(FriendNote.MAX_CHARS)
             @Suppress("UNCHECKED_CAST")
             val track = (doc.get("track") as? Map<String, Any?>)?.let { mapToTrack(it) }
             if (text.isBlank() && track == null) return null
@@ -694,7 +694,7 @@ class FirestoreChatBackend(
             val tags = (doc.get("tags") as? List<Any?>).orEmpty().mapNotNull { t ->
                 val m = t as? Map<String, Any?> ?: return@mapNotNull null
                 val uid = m["uid"] as? String ?: return@mapNotNull null
-                NoteTag(uid, (m["name"] as? String).orEmpty().take(40))
+                NoteTag(uid, (m["name"] as? String).orEmpty().upTo(40))
             }.take(FriendNote.MAX_TAGS)
             return FriendNote(text, track, doc.millis(FieldPath.of("at")), tags)
         }

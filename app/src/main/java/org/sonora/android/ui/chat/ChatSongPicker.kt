@@ -65,6 +65,7 @@ import org.sonora.android.api.Track
 import org.sonora.android.api.YouTubeMusicClient
 import org.sonora.android.chat.ChatHub
 import org.sonora.android.chat.VoiceNotePlayer
+import org.sonora.android.chat.upTo
 import org.sonora.android.data.MusicRepository
 
 private val PickerBg = Color(0xFF1A1A1E)
@@ -202,7 +203,7 @@ internal fun ChatSongPickerSheet(
                 } else if (!loading && shown.isEmpty() && query.trim().length >= 2) {
                     item {
                         Text(
-                            stringResource(R.string.chat_info_search_none),
+                            stringResource(R.string.search_empty_results_title),
                             color = PickerSecondary,
                             modifier = Modifier.padding(20.dp)
                         )
@@ -343,7 +344,7 @@ fun SendTrackToChatSheet(track: Track, onDismiss: () -> Unit) {
                 if (words.isEmpty()) Text(stringResource(R.string.chat_message_hint), color = PickerSecondary, fontSize = 15.sp)
                 BasicTextField(
                     value = words,
-                    onValueChange = { words = it.take(500) },
+                    onValueChange = { words = it.upTo(500) },
                     textStyle = TextStyle(fontFamily = LFlyFont, color = Color.White, fontSize = 15.sp),
                     cursorBrush = SolidColor(ChatPink),
                     modifier = Modifier.fillMaxWidth()

@@ -87,6 +87,7 @@ import org.sonora.android.R
 import org.sonora.android.api.Track
 import org.sonora.android.chat.Moment
 import org.sonora.android.chat.ProfileStore
+import org.sonora.android.chat.upTo
 import java.io.File
 
 /** A moment in the profile grid: the photo, with the song's cover in the corner. */
@@ -146,53 +147,60 @@ internal fun NewMomentCell(onClick: () -> Unit, modifier: Modifier = Modifier) {
 }
 
 /**
+ * The moment being made. It stays while LFly runs: the camera is often held on its side, and each
+ * turn of the phone makes the screen again, which must not lose the photo or post it twice.
+ */
+private object MomentDraft {
+    var image by mutableStateOf<String?>(null)
+    var caption by mutableStateOf("")
+    var withSong by mutableStateOf(true)
+    var reading by mutableStateOf(false)
+    var posting by mutableStateOf(false)
+    /** What went wrong with the photo, or with posting it. */
+    var problem by mutableStateOf<String?>(null)
+    /** Set once posted, until the page has closed its sheet. */
+    var posted by mutableStateOf(false)
+
+    fun clear() {
+        image = null
+        caption = ""
+        withSong = true
+        problem = null
+    }
+}
+
+/**
  * Taking a moment, from the camera or the gallery, then the Snap-like screen to post it with the
  * song playing. Shown while [open]; [onDone] closes it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MomentFlow(open: Boolean, currentTrack: Track?, onDone: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var image by remember { mutableStateOf<String?>(null) }
-    var reading by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    var shot by remember { mutableStateOf<Uri?>(null) }
-
-    fun read(uri: Uri) {
-        reading = true
-        scope.launch {
-            val encoded = withContext(Dispatchers.Default) { encodeMomentPhoto(context, uri) }
-            reading = false
-            if (encoded != null) image = encoded else failed = true
+    val draft = MomentDraft
+    val picker = rememberPhotoPicker(
+        onPhoto = {
+            draft.clear()
+            draft.image = it
+        },
+        onFailed = { draft.problem = it },
+        onReading = {
+            draft.reading = it
+            if (it) draft.problem = null
+        },
+    )
+    if (draft.posted) {
+        LaunchedEffect(Unit) {
+            draft.posted = false
+            onDone()
         }
     }
 
-    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val uri = shot
-        if (ok && uri != null) read(uri)
-    }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) shot?.let { camera.launch(it) }
-    }
-    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) read(uri)
-    }
-
-    fun takePhoto() {
-        val uri = newShotUri(context)
-        shot = uri
-        // The camera app may only be called once the camera is allowed, when LFly declares it.
-        if (declaresCamera(context) && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            permission.launch(Manifest.permission.CAMERA)
-        } else {
-            runCatching { camera.launch(uri) }.onFailure { failed = true }
-        }
-    }
-
-    if (open && image == null && !reading) {
+    if (open && draft.image == null && !draft.reading) {
         ModalBottomSheet(
-            onDismissRequest = onDone,
+            onDismissRequest = {
+                draft.problem = null
+                onDone()
+            },
             containerColor = Color(0xFF1C1C1E),
             contentColor = Color.White,
         ) {
@@ -209,28 +217,31 @@ internal fun MomentFlow(open: Boolean, currentTrack: Track?, onDone: () -> Unit)
                     fontSize = 13.sp,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
                 )
-                if (failed) {
-                    Text(stringResource(R.string.profile_photo_failed), color = Color(0xFFFF6B6B), fontSize = 13.sp, modifier = Modifier.padding(horizontal = 24.dp))
+                draft.problem?.let {
+                    Text(it, color = Color(0xFFFF6B6B), fontSize = 13.sp, modifier = Modifier.padding(horizontal = 24.dp))
                 }
                 Spacer(Modifier.height(8.dp))
-                SourceRow(Icons.Default.PhotoCamera, stringResource(R.string.moment_take)) { failed = false; takePhoto() }
+                SourceRow(Icons.Default.PhotoCamera, stringResource(R.string.moment_take)) {
+                    draft.problem = null
+                    picker.takePhoto()
+                }
                 SourceRow(Icons.Default.PhotoLibrary, stringResource(R.string.moment_pick)) {
-                    failed = false
-                    gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    draft.problem = null
+                    picker.pickGallery()
                 }
             }
         }
     }
-    if (open && reading) {
+    if (open && draft.reading) {
         Dialog(onDismissRequest = {}) { CircularProgressIndicator(color = Color.White) }
     }
-    image?.let { photo ->
+    draft.image?.let { photo ->
         MomentComposer(
             image = photo,
             track = currentTrack,
-            onRetake = { image = null },
+            onRetake = { draft.clear() },
             onClose = {
-                image = null
+                draft.clear()
                 onDone()
             },
         )
@@ -255,11 +266,8 @@ private fun SourceRow(icon: androidx.compose.ui.graphics.vector.ImageVector, tex
 /** The photo big, the song as a sticker, a caption band across it: then Post. */
 @Composable
 private fun MomentComposer(image: String, track: Track?, onRetake: () -> Unit, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    var caption by remember { mutableStateOf("") }
-    var withSong by remember { mutableStateOf(track != null) }
-    var posting by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf(false) }
+    val draft = MomentDraft
+    val failed = stringResource(R.string.moment_failed)
     val context = LocalContext.current
     val stamp = remember { momentStamp(context) }
     val filters = rememberPagerState { MomentFilter.entries.size }
@@ -295,10 +303,10 @@ private fun MomentComposer(image: String, track: Track?, onRetake: () -> Unit, o
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (caption.isEmpty()) Text(stringResource(R.string.moment_caption_hint), color = Color.White.copy(alpha = 0.6f), fontSize = 17.sp)
+                    if (draft.caption.isEmpty()) Text(stringResource(R.string.moment_caption_hint), color = Color.White.copy(alpha = 0.6f), fontSize = 17.sp)
                     BasicTextField(
-                        value = caption,
-                        onValueChange = { caption = it.take(ProfileStore.MOMENT_CAPTION) },
+                        value = draft.caption,
+                        onValueChange = { draft.caption = it.upTo(ProfileStore.MOMENT_CAPTION) },
                         textStyle = TextStyle(fontFamily = LFlyFont, color = Color.White, fontSize = 17.sp, textAlign = TextAlign.Center),
                         cursorBrush = SolidColor(Color.White),
                         modifier = Modifier.fillMaxWidth()
@@ -306,12 +314,12 @@ private fun MomentComposer(image: String, track: Track?, onRetake: () -> Unit, o
                 }
                 if (track != null) {
                     Box(Modifier.align(Alignment.BottomStart).padding(14.dp)) {
-                        RemovableSticker(withSong, track) { withSong = false }
+                        RemovableSticker(draft.withSong, track) { draft.withSong = false }
                     }
                 }
             }
-            if (error) {
-                Text(stringResource(R.string.moment_failed), color = Color(0xFFFF6B6B), fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+            draft.problem?.let {
+                Text(it, color = Color(0xFFFF6B6B), fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -333,23 +341,29 @@ private fun MomentComposer(image: String, track: Track?, onRetake: () -> Unit, o
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(Brush.horizontalGradient(listOf(ChatPurple, ChatPink)))
-                        .clickable(enabled = !posting) {
-                            posting = true
-                            error = false
-                            scope.launch {
+                        .clickable(enabled = !draft.posting) {
+                            draft.posting = true
+                            draft.problem = null
+                            ChatWork.scope.launch {
                                 val filter = MomentFilter.entries[filters.currentPage]
                                 val photo = if (filter == MomentFilter.ORIGINAL) image else withContext(Dispatchers.Default) {
                                     decodePhoto(image)?.let { encodeJpeg(applyMomentFilter(it, filter, stamp)) }
                                 } ?: image
-                                ProfileStore.postMoment(photo, track.takeIf { withSong }, caption)
-                                    .onSuccess { onClose() }
-                                    .onFailure { error = true }
-                                posting = false
+                                ProfileStore.postMoment(photo, track.takeIf { draft.withSong }, draft.caption)
+                                    .onSuccess {
+                                        // Closed meanwhile, and another photo taken: that one stays.
+                                        if (draft.image == image) {
+                                            draft.clear()
+                                            draft.posted = true
+                                        }
+                                    }
+                                    .onFailure { if (draft.image == image) draft.problem = failed }
+                                draft.posting = false
                             }
                         }
                         .padding(horizontal = 24.dp, vertical = 12.dp)
                 ) {
-                    if (posting) CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    if (draft.posting) CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     else Text(stringResource(R.string.moment_post), color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
@@ -491,10 +505,19 @@ internal fun MomentViewer(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ProfileAvatar(ownerName, ownerPhoto, ownerSeed, 34.dp)
                     Spacer(Modifier.width(10.dp))
-                    Text(ownerName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Spacer(Modifier.width(8.dp))
-                    Text(ago(moments[safePage].at, now), color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp)
-                    Spacer(Modifier.weight(1f))
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            ownerName,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(ago(moments[safePage].at, now), color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp, maxLines = 1)
+                    }
                     if (own) {
                         IconButton(onClick = {
                             val current = moments.getOrNull(pager.currentPage.coerceIn(0, moments.lastIndex)) ?: return@IconButton
@@ -509,57 +532,71 @@ internal fun MomentViewer(
     }
 }
 
-internal fun newShotUri(context: Context): Uri {
-    val dir = File(context.cacheDir, "moments").apply { mkdirs() }
-    val file = File(dir, "shot.jpg")
-    return FileProvider.getUriForFile(context, context.packageName + ".moments", file)
-}
+/** Where the camera app puts the photo: always the same file, the next photo takes its place. */
+private fun shotFile(context: Context): File = File(File(context.cacheDir, "moments").apply { mkdirs() }, "shot.jpg")
 
-internal fun declaresCamera(context: Context): Boolean = runCatching {
+private fun shotUri(context: Context): Uri =
+    FileProvider.getUriForFile(context, context.packageName + ".moments", shotFile(context))
+
+private fun declaresCamera(context: Context): Boolean = runCatching {
     @Suppress("DEPRECATION")
     context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
         .requestedPermissions.orEmpty().contains(Manifest.permission.CAMERA)
 }.getOrDefault(false)
 
 
-/** Taking a photo or choosing one, for the chat: [onPhoto] gets it as a small JPEG data URI. */
+/** Taking a photo or choosing one, for the chat and for moments. */
 internal class PhotoPicker(val takePhoto: () -> Unit, val pickGallery: () -> Unit)
 
+/**
+ * [onPhoto] gets the photo as a small JPEG data URI, [onFailed] why there is none, [onReading]
+ * whether one is being read. All three may be called after the screen was made again (the phone is
+ * often turned to take a photo): they must keep what they get outside it.
+ */
 @Composable
-internal fun rememberPhotoPicker(onPhoto: (String) -> Unit, onFailed: () -> Unit): PhotoPicker {
+internal fun rememberPhotoPicker(
+    onPhoto: (String) -> Unit,
+    onFailed: (String) -> Unit,
+    onReading: (Boolean) -> Unit = {},
+): PhotoPicker {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var shot by remember { mutableStateOf<Uri?>(null) }
-    val latest = androidx.compose.runtime.rememberUpdatedState(onPhoto)
-    val failed = androidx.compose.runtime.rememberUpdatedState(onFailed)
+    val unreadable = stringResource(R.string.profile_photo_failed)
+    val noCamera = stringResource(R.string.chat_camera_permission_needed)
     fun read(uri: Uri) {
-        scope.launch {
-            val encoded = withContext(Dispatchers.Default) { encodeMomentPhoto(context, uri) }
-            if (encoded != null) latest.value(encoded) else failed.value()
+        val app = context.applicationContext
+        onReading(true)
+        ChatWork.scope.launch {
+            val encoded = withContext(Dispatchers.Default) { encodeMomentPhoto(app, uri) }
+            if (encoded != null) onPhoto(encoded) else onFailed(unreadable)
+            onReading(false)
         }
     }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val uri = shot
-        if (ok && uri != null) read(uri)
+        if (ok) read(shotUri(context))
+    }
+    fun openCamera() {
+        // The photo before this one must not come back if the camera app leaves none.
+        shotFile(context).delete()
+        runCatching { camera.launch(shotUri(context)) }.onFailure { onFailed(unreadable) }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) shot?.let { camera.launch(it) }
+        if (granted) openCamera() else onFailed(noCamera)
     }
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) read(uri)
     }
-    return remember {
+    return remember(context, unreadable) {
         PhotoPicker(
             takePhoto = {
-                val uri = newShotUri(context)
-                shot = uri
+                // The camera app may only be called once the camera is allowed, when LFly declares it.
                 if (declaresCamera(context) && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                     permission.launch(Manifest.permission.CAMERA)
-                } else {
-                    runCatching { camera.launch(uri) }.onFailure { failed.value() }
-                }
+                } else openCamera()
             },
-            pickGallery = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            pickGallery = {
+                runCatching { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                    .onFailure { onFailed(unreadable) }
+            },
         )
     }
 }

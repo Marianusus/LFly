@@ -198,12 +198,9 @@ internal fun ChatConversation(
     val haptics = rememberLFlyHaptics()
     // Messages already here when the conversation opened stay still; new ones pop in.
     val initialIds = remember(friendId) { thread.messages.mapTo(HashSet()) { it.id } }
-    var highlight by remember(friendId, focus) { mutableStateOf(focus) }
-    var draft by rememberSaveable(friendId) { mutableStateOf("") }
-    var attach by remember(friendId) { mutableStateOf<Track?>(null) }
-    var replyTo by remember(friendId) { mutableStateOf<ChatReply?>(null) }
-    var photo by remember(friendId) { mutableStateOf<String?>(null) }
-    var attachList by remember(friendId) { mutableStateOf<SharedPlaylist?>(null) }
+    // Shown once: not again on the way back from the chat's info.
+    var highlight by rememberSaveable(friendId, focus) { mutableStateOf(focus) }
+    val draft = rememberSaveable(friendId, saver = ChatDraft.saver(friendId)) { ChatDraft.of(friendId) }
     var picking by remember { mutableStateOf(false) }
     var pickingSong by remember { mutableStateOf(false) }
     var opened by remember { mutableStateOf<Pair<SharedPlaylist, Boolean>?>(null) }
@@ -215,16 +212,14 @@ internal fun ChatConversation(
     val callState by ChatCallManager.state.collectAsState()
     val photoLabel = stringResource(R.string.chat_photo)
     val voiceLabel = stringResource(R.string.chat_voice_label)
-    val photoFailed = stringResource(R.string.profile_photo_failed)
     val copiedToast = stringResource(R.string.chat_copied)
-    val savedPhotoToast = stringResource(R.string.chat_photo_saved)
-    val failedPhotoToast = stringResource(R.string.chat_photo_save_failed)
+    val savePhoto = rememberPhotoSaver()
     val voiceTooShortToast = stringResource(R.string.chat_voice_too_short)
     val voicePermissionDenied = stringResource(R.string.chat_voice_permission_needed)
     val toastContext = androidx.compose.ui.platform.LocalContext.current
     val picker = rememberPhotoPicker(
-        onPhoto = { photo = it },
-        onFailed = { Toast.makeText(toastContext, photoFailed, Toast.LENGTH_SHORT).show() }
+        onPhoto = { draft.photo = it },
+        onFailed = { why -> Toast.makeText(toastContext, why, Toast.LENGTH_SHORT).show() }
     )
 
     // Voice note recording state
@@ -241,11 +236,11 @@ internal fun ChatConversation(
                     backend.send(
                         friendId = friendId,
                         text = "",
-                        replyTo = replyTo,
+                        replyTo = draft.replyTo,
                         audio = encoded.first,
                         audioDurationMs = encoded.second
                     )
-                    replyTo = null
+                    draft.replyTo = null
                 } else {
                     Toast.makeText(toastContext, voiceTooShortToast, Toast.LENGTH_SHORT).show()
                 }
@@ -372,9 +367,11 @@ internal fun ChatConversation(
         val added = (thread.messages.size - lastSeenCount).coerceAtLeast(0)
         lastSeenCount = thread.messages.size
         if (highlight != null) return@LaunchedEffect
-        val newestFromMe = thread.messages.lastOrNull()?.fromMe == true
+        // Just sent from here, not one sent before: the friend starting to type must not take
+        // away the older messages being read.
+        val justSent = added > 0 && thread.messages.lastOrNull()?.fromMe == true
         val count = listState.layoutInfo.totalItemsCount
-        if (count > 0 && (isNearBottom || newestFromMe)) {
+        if (count > 0 && (isNearBottom || justSent)) {
             if (reduceMotion) listState.scrollToItem(count - 1) else listState.animateScrollToItem(count - 1)
         } else if (added > 0 && !isNearBottom) {
             unseenBelow += added
@@ -414,7 +411,7 @@ internal fun ChatConversation(
         when {
             imeBottom < before -> followKeyboard = false
             imeBottom > before -> {
-                if (before == 0.dp) followKeyboard = replyTo == null || isNearBottom
+                if (before == 0.dp) followKeyboard = draft.replyTo == null || isNearBottom
                 if (followKeyboard) toNewest()
             }
         }
@@ -527,7 +524,7 @@ internal fun ChatConversation(
                                 haptics.play(Haptic.LongPress)
                                 menuMessage = row.message
                             },
-                            onReply = { replyTo = buildReplyFor(row.message) },
+                            onReply = { draft.replyTo = buildReplyFor(row.message) },
                             onJumpToReply = { targetId ->
                                 if (!targetId.startsWith("note-") && rows.any { it.key == targetId }) {
                                     highlight = targetId
@@ -591,49 +588,49 @@ internal fun ChatConversation(
         }
         // The strips above the composer slide up from it, and back down.
         var lastReply by remember { mutableStateOf<ChatReply?>(null) }
-        if (replyTo != null) lastReply = replyTo
-        AnimatedVisibility(visible = replyTo != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        if (draft.replyTo != null) lastReply = draft.replyTo
+        AnimatedVisibility(visible = draft.replyTo != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             lastReply?.let { r ->
                 ComposerStrip(
                     title = if (r.fromMe) stringResource(R.string.chat_replying_yourself) else stringResource(R.string.chat_replying_to, thread.friend.name),
                     body = r.text,
-                    onClose = { replyTo = null }
+                    onClose = { draft.replyTo = null }
                 )
             }
         }
         var lastAttach by remember { mutableStateOf<Track?>(null) }
-        if (attach != null) lastAttach = attach
-        AnimatedVisibility(visible = attach != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        if (draft.track != null) lastAttach = draft.track
+        AnimatedVisibility(visible = draft.track != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             lastAttach?.let { track ->
                 ComposerStrip(
                     title = stringResource(R.string.chat_share_playing),
                     body = track.title + " · " + track.artist,
                     cover = track.artworkUrl,
-                    onClose = { attach = null }
+                    onClose = { draft.track = null }
                 )
             }
         }
         var lastPhoto by remember { mutableStateOf<String?>(null) }
-        if (photo != null) lastPhoto = photo
-        AnimatedVisibility(visible = photo != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        if (draft.photo != null) lastPhoto = draft.photo
+        AnimatedVisibility(visible = draft.photo != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             lastPhoto?.let { p ->
                 ComposerStrip(
                     title = photoLabel,
                     body = stringResource(R.string.chat_photo_ready),
                     cover = remember(p) { photoModel(p) },
-                    onClose = { photo = null }
+                    onClose = { draft.photo = null }
                 )
             }
         }
         var lastList by remember { mutableStateOf<SharedPlaylist?>(null) }
-        if (attachList != null) lastList = attachList
-        AnimatedVisibility(visible = attachList != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        if (draft.playlist != null) lastList = draft.playlist
+        AnimatedVisibility(visible = draft.playlist != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             lastList?.let { p ->
                 ComposerStrip(
                     title = "🎵 " + p.name,
                     body = stringResource(R.string.chat_photo_ready),
                     cover = p.shownCover,
-                    onClose = { attachList = null }
+                    onClose = { draft.playlist = null }
                 )
             }
         }
@@ -659,25 +656,21 @@ internal fun ChatConversation(
             )
         } else {
             Composer(
-                draft = draft,
+                draft = draft.text,
                 onDraft = {
-                    if (draft.isEmpty() && it.isNotEmpty() && replyTo == null) scope.launch { toNewest() }
-                    draft = it
+                    if (draft.text.isEmpty() && it.isNotEmpty() && draft.replyTo == null) scope.launch { toNewest() }
+                    draft.text = it
                     backend.setTyping(friendId, it.isNotBlank())
                 },
                 canAttach = currentTrack != null,
-                onAttach = { attach = currentTrack },
+                onAttach = { draft.track = currentTrack },
                 onPickSong = { pickingSong = true },
                 onPickPlaylist = { picking = true },
                 onSend = { text ->
-                    backend.send(friendId, text, attach, replyTo, photo, attachList)
-                    draft = ""
-                    attach = null
-                    replyTo = null
-                    photo = null
-                    attachList = null
+                    backend.send(friendId, text, draft.track, draft.replyTo, draft.photo, draft.playlist)
+                    draft.clear()
                 },
-                hasAttachment = attach != null || photo != null || attachList != null,
+                hasAttachment = draft.attached,
                 onCamera = picker.takePhoto,
                 onGallery = picker.pickGallery,
                 onStartVoice = {
@@ -695,14 +688,14 @@ internal fun ChatConversation(
             currentTrack = currentTrack,
             onDismiss = { pickingSong = false },
             onPick = { track ->
-                attach = track
+                draft.track = track
                 pickingSong = false
             }
         )
     }
     if (picking) {
         PlaylistPickerSheet(myPlaylists, onDismiss = { picking = false }) { p ->
-            attachList = SharedPlaylist.of(p.name, p.coverUrl, p.tracks)
+            draft.playlist = SharedPlaylist.of(p.name, p.coverUrl, p.tracks)
             picking = false
         }
     }
@@ -734,17 +727,12 @@ internal fun ChatConversation(
             message = target,
             onDismiss = { menuMessage = null },
             onReact = { emoji -> backend.setReaction(friendId, target.id, emoji) },
-            onReply = { replyTo = buildReplyFor(target) },
+            onReply = { draft.replyTo = buildReplyFor(target) },
             onCopy = {
                 clipboard.setText(AnnotatedString(target.text))
                 Toast.makeText(toastContext, copiedToast, Toast.LENGTH_SHORT).show()
             },
-            onSavePhoto = {
-                target.image?.let { img ->
-                    val ok = saveChatPhotoToGallery(toastContext, img)
-                    Toast.makeText(toastContext, if (ok) savedPhotoToast else failedPhotoToast, Toast.LENGTH_SHORT).show()
-                }
-            },
+            onSavePhoto = { target.image?.let(savePhoto) },
             onDelete = { backend.deleteMessage(friendId, target.id) },
         )
     }

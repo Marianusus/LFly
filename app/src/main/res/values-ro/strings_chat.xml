@@ -44,6 +44,7 @@
     <string name="chat_sent_song">♪ %1$s</string>
     <string name="chat_you_prefix">Tu: %1$s</string>
     <string name="chat_scan_prompt">Încadrează codul QR din profilul LFly al prietenului</string>
+    <string name="chat_scan_not_a_friend">Acest cod QR nu este al unui profil LFly.</string>
     <string name="chat_scan_qr">Scanează QR</string>
     <string name="chat_time_now">acum</string>
     <string name="chat_time_min">%1$d min</string>
@@ -91,6 +92,7 @@
     <string name="chat_you">Tu</string>
     <string name="chat_info_since">Prieteni din %1$s</string>
     <string name="chat_info_profile">Profil</string>
+    <string name="chat_my_profile">Profilul tău</string>
     <string name="chat_info_search">Caută</string>
     <string name="chat_info_nickname">Poreclă</string>
     <string name="chat_info_search_hint">Caută în mesaje</string>
@@ -124,6 +126,7 @@
     <string name="profile_done">Gata</string>
     <string name="profile_search_artists">Caută un artist</string>
     <string name="profile_search_failed">Căutarea a eșuat. Verifică conexiunea.</string>
+    <string name="profile_no_artist">Niciun artist găsit pentru „%1$s”.</string>
     <string name="profile_tagged">Etichetat</string>
     <string name="account_lfly_privacy">Confidențialitatea chatului</string>
     <string name="account_lfly_privacy_footer">Doar prietenii tăi de pe LFly le văd. Dacă dezactivezi o opțiune, ce ai trimis se șterge.</string>
@@ -231,6 +234,7 @@
     <string name="chat_voice_record">Înregistrează vocal</string>
     <string name="chat_voice_too_short">Mesaj vocal prea scurt</string>
     <string name="chat_voice_permission_needed">Este necesară permisiunea microfonului pentru mesaje vocale</string>
+    <string name="chat_camera_permission_needed">E nevoie de permisiunea pentru cameră ca să faci fotografii</string>
     <string name="chat_filter_all">Toate</string>
     <string name="chat_filter_unread">Necitite</string>
     <string name="chat_filter_live">Online</string>
@@ -268,6 +272,8 @@
     <string name="chat_jam_leave">Ieși din Jam</string>
     <string name="chat_call_header_label">Apel vocal</string>
     <string name="chat_call_incoming_notif">Apel vocal primit…</string>
+    <string name="chat_call_answer">Răspunde</string>
+    <string name="chat_call_decline">Respinge</string>
     <string name="chat_call_in_progress">Apel vocal activ</string>
     <string name="chat_call_ringing">Sună…</string>
     <string name="chat_call_connecting">Se conectează…</string>

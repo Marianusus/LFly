@@ -44,6 +44,7 @@
     <string name="chat_sent_song">♪ %1$s</string>
     <string name="chat_you_prefix">You: %1$s</string>
     <string name="chat_scan_prompt">Point at your friend\'s LFly profile QR code</string>
+    <string name="chat_scan_not_a_friend">This QR code is not from an LFly profile.</string>
     <string name="chat_scan_qr">Scan QR</string>
     <string name="chat_time_now">now</string>
     <string name="chat_time_min">%1$dm</string>
@@ -91,6 +92,7 @@
     <string name="chat_you">You</string>
     <string name="chat_info_since">Friends since %1$s</string>
     <string name="chat_info_profile">Profile</string>
+    <string name="chat_my_profile">Your profile</string>
     <string name="chat_info_search">Search</string>
     <string name="chat_info_nickname">Nickname</string>
     <string name="chat_info_search_hint">Search messages</string>
@@ -124,6 +126,7 @@
     <string name="profile_done">Done</string>
     <string name="profile_search_artists">Search for an artist</string>
     <string name="profile_search_failed">Search failed. Check your connection.</string>
+    <string name="profile_no_artist">No artist found for “%1$s”.</string>
     <string name="profile_tagged">Tagged</string>
     <string name="account_lfly_privacy">Chat privacy</string>
     <string name="account_lfly_privacy_footer">Only your LFly friends see these. Turning one off deletes what you shared.</string>
@@ -230,6 +233,7 @@
     <string name="chat_voice_record">Record voice note</string>
     <string name="chat_voice_too_short">Voice note too short</string>
     <string name="chat_voice_permission_needed">Microphone permission is required for voice notes</string>
+    <string name="chat_camera_permission_needed">Camera permission is needed to take photos</string>
     <string name="chat_filter_all">All</string>
     <string name="chat_filter_unread">Unread</string>
     <string name="chat_filter_live">Online</string>
@@ -267,6 +271,8 @@
     <string name="chat_jam_leave">Leave Jam</string>
     <string name="chat_call_header_label">Voice Call</string>
     <string name="chat_call_incoming_notif">Incoming voice call…</string>
+    <string name="chat_call_answer">Answer</string>
+    <string name="chat_call_decline">Decline</string>
     <string name="chat_call_in_progress">Voice call active</string>
     <string name="chat_call_ringing">Ringing…</string>
     <string name="chat_call_connecting">Connecting…</string>

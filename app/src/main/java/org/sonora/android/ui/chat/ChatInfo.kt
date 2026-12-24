@@ -86,6 +86,7 @@ import org.sonora.android.chat.ChatMessage
 import org.sonora.android.chat.ChatNotifier
 import org.sonora.android.chat.ChatThread
 import org.sonora.android.chat.SharedPlaylist
+import org.sonora.android.chat.upTo
 import org.sonora.android.ui.components.LocalBottomChromeInset
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 import org.sonora.android.ui.theme.LocalMotionPreferences
@@ -485,12 +486,13 @@ internal fun ChatInfoScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.chat_info_nickname_hint, friend.ownName ?: friend.name), style = MaterialTheme.typography.bodyMedium)
-                    OutlinedTextField(value = nick, onValueChange = { nick = it.take(40) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = nick, onValueChange = { nick = it.upTo(40) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    backend.setNickname(friend.id, nick)
+                    // Saving the name as it is would keep it for ever, even when the friend changes theirs.
+                    if (nick.trim() != friend.name) backend.setNickname(friend.id, nick)
                     naming = false
                 }) { Text(stringResource(R.string.profile_save)) }
             },
@@ -586,7 +588,10 @@ private fun FoundRow(message: ChatMessage, friendName: String, onClick: () -> Un
                 color = scheme.onBackgroundSecondary
             )
             Text(
-                message.text.ifBlank { message.track?.let { "♪ ${it.title} · ${it.artist}" }.orEmpty() },
+                message.text.ifBlank {
+                    message.playlist?.let { stringResource(R.string.chat_sent_playlist, it.name) }
+                        ?: message.track?.let { "♪ ${it.title} · ${it.artist}" }.orEmpty()
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onBackground,
                 maxLines = 2,

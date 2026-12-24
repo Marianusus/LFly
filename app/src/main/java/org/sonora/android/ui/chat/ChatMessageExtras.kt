@@ -3,13 +3,18 @@ package org.sonora.android.ui.chat
 import org.sonora.android.ui.theme.rememberContinuousFloat
 import org.sonora.android.ui.haptics.rememberLFlyHaptics
 import org.sonora.android.ui.haptics.Haptic
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -33,8 +38,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -81,7 +88,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.sonora.android.R
 import org.sonora.android.api.Track
 import org.sonora.android.chat.ChatMessage
@@ -120,6 +131,7 @@ internal fun MessageActionsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(bottom = 16.dp)
         ) {
             // Quick emoji reaction bar
@@ -219,9 +231,7 @@ private fun ActionSheetRow(
  */
 @Composable
 internal fun ZoomablePhotoViewer(image: String, onClose: () -> Unit) {
-    val context = LocalContext.current
-    val savedMsg = stringResource(R.string.chat_photo_saved)
-    val failedMsg = stringResource(R.string.chat_photo_save_failed)
+    val save = rememberPhotoSaver()
     var scale by remember(image) { mutableFloatStateOf(1f) }
     var offset by remember(image) { mutableStateOf(Offset.Zero) }
 
@@ -290,10 +300,7 @@ internal fun ZoomablePhotoViewer(image: String, onClose: () -> Unit) {
                     Icon(Icons.Default.Close, contentDescription = stringResource(R.string.moment_close), tint = Color.White)
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = {
-                    val ok = saveChatPhotoToGallery(context, image)
-                    Toast.makeText(context, if (ok) savedMsg else failedMsg, Toast.LENGTH_SHORT).show()
-                }) {
+                IconButton(onClick = { save(image) }) {
                     Icon(Icons.Default.Download, contentDescription = stringResource(R.string.chat_action_save_photo), tint = Color.White)
                 }
             }
@@ -301,8 +308,43 @@ internal fun ZoomablePhotoViewer(image: String, onClose: () -> Unit) {
     }
 }
 
+/**
+ * Saves a photo of the chat in the gallery and says how it went. Android 8 and 9 want the
+ * listener's permission first.
+ */
+@Composable
+internal fun rememberPhotoSaver(): (String) -> Unit {
+    val context = LocalContext.current
+    val savedMsg = stringResource(R.string.chat_photo_saved)
+    val failedMsg = stringResource(R.string.chat_photo_save_failed)
+    var waiting by remember { mutableStateOf<String?>(null) }
+    fun save(image: String) {
+        // The photo may be closed meanwhile: it is saved, and said, all the same.
+        val app = context.applicationContext
+        ChatWork.scope.launch {
+            val ok = withContext(Dispatchers.IO) { saveChatPhotoToGallery(app, image) }
+            Toast.makeText(app, if (ok) savedMsg else failedMsg, Toast.LENGTH_SHORT).show()
+        }
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val image = waiting
+        waiting = null
+        if (granted && image != null) save(image)
+        else if (!granted) Toast.makeText(context, failedMsg, Toast.LENGTH_SHORT).show()
+    }
+    return { image ->
+        val mayWrite = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        if (mayWrite) save(image)
+        else {
+            waiting = image
+            permission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+    }
+}
+
 /** Saves a chat data-URI JPEG photo into Pictures/LFly. */
-internal fun saveChatPhotoToGallery(context: Context, dataUri: String): Boolean = runCatching {
+private fun saveChatPhotoToGallery(context: Context, dataUri: String): Boolean = runCatching {
     // Decoded and compressed again: only pixels reach the gallery, nothing hidden in the file.
     val safe = org.sonora.android.chat.MediaGuard.safeJpeg(dataUri) ?: return false
     val bitmap = android.graphics.BitmapFactory.decodeByteArray(safe, 0, safe.size) ?: return false
@@ -320,7 +362,12 @@ internal fun saveChatPhotoToGallery(context: Context, dataUri: String): Boolean 
         }
         val resolver = context.contentResolver
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
-        resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
+        val written = runCatching { resolver.openOutputStream(uri)?.use { it.write(bytes) } }.getOrNull()
+        if (written == null) {
+            // A full phone: no empty photo is left in the gallery's list.
+            resolver.delete(uri, null, null)
+            return false
+        }
         values.clear()
         values.put(MediaStore.Images.Media.IS_PENDING, 0)
         resolver.update(uri, values, null, null)
@@ -328,7 +375,10 @@ internal fun saveChatPhotoToGallery(context: Context, dataUri: String): Boolean 
     } else {
         @Suppress("DEPRECATION")
         val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "LFly").apply { mkdirs() }
-        FileOutputStream(File(dir, fileName)).use { it.write(bytes) }
+        val file = File(dir, fileName)
+        FileOutputStream(file).use { it.write(bytes) }
+        // The gallery finds it now, not at the next restart of the phone.
+        MediaScannerConnection.scanFile(context, arrayOf(file.path), arrayOf("image/jpeg"), null)
         true
     }
 }.getOrDefault(false)
@@ -385,7 +435,7 @@ internal fun VoiceMessageBubble(
         ) {
             Icon(
                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = null,
+                contentDescription = stringResource(if (isPlaying) R.string.player_pause else R.string.player_play),
                 tint = Color.White,
                 modifier = Modifier.size(22.dp)
             )

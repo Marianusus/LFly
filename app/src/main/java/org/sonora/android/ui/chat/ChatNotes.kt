@@ -81,6 +81,7 @@ import org.sonora.android.chat.ChatThread
 import org.sonora.android.chat.FriendNote
 import org.sonora.android.chat.NoteTag
 import org.sonora.android.chat.ProfileStore
+import org.sonora.android.chat.upTo
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 import org.sonora.android.ui.theme.pressScale
 
@@ -461,7 +462,7 @@ internal fun FriendNoteSheet(
                     }
                     BasicTextField(
                         value = answer,
-                        onValueChange = { answer = it.take(4000) },
+                        onValueChange = { answer = it.upTo(4000) },
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.White),
                         cursorBrush = SolidColor(ChatPink),
                         maxLines = 4,
@@ -613,7 +614,7 @@ internal fun MyNoteSheet(
                 }
                 BasicTextField(
                     value = text,
-                    onValueChange = { text = it.replace('\n', ' ').take(FriendNote.MAX_CHARS) },
+                    onValueChange = { text = it.replace('\n', ' ').upTo(FriendNote.MAX_CHARS) },
                     textStyle = TextStyle(fontFamily = LFlyFont, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center),
                     cursorBrush = SolidColor(ChatPink),
                     maxLines = 3,
@@ -641,7 +642,7 @@ internal fun MyNoteSheet(
                             .clip(CircleShape)
                             .background(SheetField)
                             .clickable {
-                                val next = (if (text.isBlank()) emoji else "$text $emoji").take(FriendNote.MAX_CHARS)
+                                val next = (if (text.isBlank()) emoji else "$text $emoji").upTo(FriendNote.MAX_CHARS)
                                 text = next
                             }
                     ) {

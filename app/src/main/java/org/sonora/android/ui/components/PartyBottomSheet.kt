@@ -101,6 +101,7 @@ import org.sonora.android.ui.theme.SonoraTextSecondary
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import org.sonora.android.chat.initial
 
 /**
  * Bottom sheet for the synchronized listening "Party": create a session, join a
@@ -743,7 +744,7 @@ private fun NearbyPartyRow(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = party.hostNick.take(1).uppercase(),
+                text = party.hostNick.initial(),
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = scheme.accent
             )
@@ -1007,7 +1008,7 @@ private fun GuestChip(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = nick.take(1).uppercase(),
+                text = nick.initial(),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = scheme.accent
             )

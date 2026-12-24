@@ -271,9 +271,9 @@ object ProfileStore {
         val old = _me.value?.username.orEmpty()
         val userRef = db.collection("users").document(id)
         val fields = mutableMapOf<String, Any?>(
-            "name" to name.trim().take(40),
+            "name" to name.trim().upTo(40),
             "username" to wanted,
-            "bio" to bio.trim().take(150),
+            "bio" to bio.trim().upTo(150),
             "artists" to artists.take(MAX_ARTISTS).map { mapOf("id" to it.id, "name" to it.name, "image" to it.image) },
         )
         when (photo) {
@@ -331,7 +331,7 @@ object ProfileStore {
             (doc.get("list") as? List<Map<String, Any?>>)?.mapNotNull { m ->
                 val id = m["uid"] as? String ?: return@mapNotNull null
                 FriendEntry(id, m["name"] as? String ?: "", m["username"] as? String ?: "")
-            }
+            }?.distinctBy { it.uid }
         }
     }
 
@@ -362,13 +362,13 @@ object ProfileStore {
     /** Puts a moment on this listener's profile. */
     suspend fun postMoment(image: String, track: Track?, caption: String): Result<Unit> = runCatching {
         DemoChat.active.value?.let { demo ->
-            demo.addMoment(image, track, caption.trim().take(MOMENT_CAPTION))
+            demo.addMoment(image, track, caption.trim().upTo(MOMENT_CAPTION))
             return@runCatching
         }
         val id = uid ?: error("signed out")
         val fields = mutableMapOf<String, Any>(
             "image" to image,
-            "caption" to caption.trim().take(MOMENT_CAPTION),
+            "caption" to caption.trim().upTo(MOMENT_CAPTION),
             "at" to FieldValue.serverTimestamp(),
         )
         track?.let { fields["track"] = FirestoreChatBackend.trackToMap(it) }
@@ -398,7 +398,7 @@ object ProfileStore {
 
     /** Leaves a note for the friends: a few words, and the song playing if chosen. */
     suspend fun postNote(text: String, track: Track?, tags: List<NoteTag> = emptyList()): Result<Unit> = runCatching {
-        val words = text.trim().take(FriendNote.MAX_CHARS)
+        val words = text.trim().upTo(FriendNote.MAX_CHARS)
         require(words.isNotEmpty() || track != null) { "empty" }
         val tagged = tags.distinctBy { it.uid }.take(FriendNote.MAX_TAGS)
         DemoChat.active.value?.let { demo ->
@@ -408,7 +408,7 @@ object ProfileStore {
         val id = uid ?: error("signed out")
         val fields = mutableMapOf<String, Any>("text" to words, "at" to FieldValue.serverTimestamp())
         track?.let { fields["track"] = FirestoreChatBackend.trackToMap(it) }
-        if (tagged.isNotEmpty()) fields["tags"] = tagged.map { mapOf("uid" to it.uid, "name" to it.name.take(40)) }
+        if (tagged.isNotEmpty()) fields["tags"] = tagged.map { mapOf("uid" to it.uid, "name" to it.name.upTo(40)) }
         db.collection("users").document(id).collection("shared").document("note").set(fields).await()
     }
 
@@ -564,7 +564,7 @@ object ProfileStore {
         val artists = (doc.get("artists") as? List<Map<String, Any?>>).orEmpty().mapNotNull { m ->
             val id = m["id"] as? String ?: return@mapNotNull null
             TaggedArtist(id, m["name"] as? String ?: return@mapNotNull null, (m["image"] as? String)?.takeIf { MediaGuard.isAllowedImageUrl(it) })
-        }
+        }.distinctBy { it.id }
         return LFlyProfile(
             uid = doc.id,
             name = doc.getString("name").orEmpty(),

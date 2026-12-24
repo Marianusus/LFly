@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -87,11 +88,37 @@ import org.sonora.android.chat.LFlyProfile
 import org.sonora.android.chat.PhotoChange
 import org.sonora.android.chat.ProfileStore
 import org.sonora.android.chat.TaggedArtist
+import org.sonora.android.chat.upTo
 import org.sonora.android.ui.components.LocalBottomChromeInset
 
 private val EditBackground = Color(0xFF121212)
 private val EditLine = Color(0xFF3E3E3E)
 private val EditMuted = Color(0xFFB3B3B3)
+
+/**
+ * What is being changed on the profile. It stays until the page is closed, so turning the phone
+ * does not throw it away.
+ */
+internal class ProfileEdits private constructor(profile: LFlyProfile, fallbackName: String) {
+    private val uid = profile.uid
+    var name by mutableStateOf(profile.name.ifBlank { fallbackName })
+    var username by mutableStateOf(profile.username)
+    var bio by mutableStateOf(profile.bio)
+    val artists = mutableStateListOf<TaggedArtist>().apply { addAll(profile.artists) }
+    var photo by mutableStateOf<PhotoChange>(PhotoChange.Keep)
+
+    companion object {
+        private var open: ProfileEdits? = null
+
+        fun of(profile: LFlyProfile, fallbackName: String): ProfileEdits =
+            open?.takeIf { it.uid == profile.uid } ?: ProfileEdits(profile, fallbackName).also { open = it }
+
+        /** The page was closed, saved or not. */
+        fun forget() {
+            open = null
+        }
+    }
+}
 
 /**
  * Editing the profile, laid out like Spotify's: a dark page with Cancel and Save at the top, the
@@ -107,13 +134,28 @@ internal fun ChatEditProfileScreen(
     seed: String,
     onDone: () -> Unit,
 ) {
+    BackHandler(onBack = onDone)
+    if (profile == null) {
+        // Not here yet (a phone just signed in): an empty form, once saved, would clear the bio
+        // and the artists that are on the server.
+        Column(Modifier.fillMaxSize().background(EditBackground).statusBarsPadding()) {
+            TextButton(onClick = onDone, modifier = Modifier.padding(4.dp)) {
+                Text(stringResource(R.string.profile_cancel), color = Color.White, fontSize = 15.sp)
+            }
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = Color.White)
+            }
+        }
+        return
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var name by remember { mutableStateOf(profile?.name?.takeIf { it.isNotBlank() } ?: fallbackName) }
-    var username by remember { mutableStateOf(profile?.username.orEmpty()) }
-    var bio by remember { mutableStateOf(profile?.bio.orEmpty()) }
-    val artists = remember { mutableStateListOf<TaggedArtist>().apply { addAll(profile?.artists.orEmpty()) } }
-    var photo by remember { mutableStateOf<PhotoChange>(PhotoChange.Keep) }
+    val edits = remember { ProfileEdits.of(profile, fallbackName) }
+    val name = edits.name
+    val username = edits.username
+    val bio = edits.bio
+    val artists = edits.artists
+    val photo = edits.photo
     var photoMenu by remember { mutableStateOf(false) }
     var tagging by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -125,24 +167,23 @@ internal fun ChatEditProfileScreen(
     val usernameOk = username.isEmpty() || ProfileStore.USERNAME.matches(username)
 
     val shownPhoto: String? = when (val p = photo) {
-        PhotoChange.Keep -> profile?.photoUrl ?: fallbackPhoto
-        PhotoChange.Remove -> fallbackPhoto?.takeIf { !it.startsWith("data:") && profile?.ownPhoto != true }
+        PhotoChange.Keep -> profile.photoUrl ?: fallbackPhoto
+        PhotoChange.Remove -> fallbackPhoto?.takeIf { !it.startsWith("data:") && !profile.ownPhoto }
         is PhotoChange.Set -> p.dataUri
     }
     val hasOwnPhoto = when (photo) {
-        PhotoChange.Keep -> profile?.ownPhoto == true
+        PhotoChange.Keep -> profile.ownPhoto
         PhotoChange.Remove -> false
         is PhotoChange.Set -> true
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) scope.launch {
+        if (uri != null) ChatWork.scope.launch {
             val encoded = withContext(Dispatchers.Default) { encodeProfilePhoto(context, uri) }
-            if (encoded != null) photo = PhotoChange.Set(encoded) else error = photoFailed
+            if (encoded != null) edits.photo = PhotoChange.Set(encoded) else error = photoFailed
         }
     }
 
-    BackHandler(onBack = onDone)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -230,12 +271,12 @@ internal fun ChatEditProfileScreen(
             )
             Spacer(Modifier.height(28.dp))
 
-            UnderlinedField(stringResource(R.string.profile_name), name, { name = it.take(40) })
+            UnderlinedField(stringResource(R.string.profile_name), name, { edits.name = it.upTo(40) })
             UnderlinedField(
                 label = stringResource(R.string.profile_username),
                 value = username,
                 onValue = { v ->
-                    username = v.lowercase().removePrefix("@").filter { it.isLetterOrDigit() || it == '.' || it == '_' }.take(24)
+                    edits.username = v.lowercase().removePrefix("@").filter { it.isLetterOrDigit() || it == '.' || it == '_' }.take(24)
                     error = null
                 },
                 prefix = "@",
@@ -245,7 +286,7 @@ internal fun ChatEditProfileScreen(
             UnderlinedField(
                 label = stringResource(R.string.profile_bio),
                 value = bio,
-                onValue = { bio = it.take(150) },
+                onValue = { edits.bio = it.upTo(150) },
                 singleLine = false,
                 note = "${bio.length}/150",
             )
@@ -306,7 +347,7 @@ internal fun ChatEditProfileScreen(
             },
             onRemove = {
                 photoMenu = false
-                photo = PhotoChange.Remove
+                edits.photo = PhotoChange.Remove
             },
             onDismiss = { photoMenu = false }
         )
@@ -424,6 +465,8 @@ private fun TagArtistsSheet(tagged: List<TaggedArtist>, onToggle: (TaggedArtist)
     var results by remember { mutableStateOf<List<TaggedArtist>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
+    // The answer for these words is here: only then "none found".
+    var asked by remember { mutableStateOf(false) }
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(Unit) {
         delay(300)
@@ -432,6 +475,8 @@ private fun TagArtistsSheet(tagged: List<TaggedArtist>, onToggle: (TaggedArtist)
 
     LaunchedEffect(query) {
         val q = query.trim()
+        failed = false
+        asked = false
         if (q.length < 2) {
             results = emptyList()
             loading = false
@@ -441,13 +486,16 @@ private fun TagArtistsSheet(tagged: List<TaggedArtist>, onToggle: (TaggedArtist)
         delay(350)
         client.searchArtists(q, limit = 12)
             .onSuccess { list ->
-                failed = false
+                asked = true
                 results = list.mapNotNull { a ->
                     val id = a.browseId ?: a.channelId ?: return@mapNotNull null
                     TaggedArtist(id, a.name, a.thumbnailUrl?.takeIf { it.startsWith("http") }?.let { ArtistPhotos.sharp(it) })
                 }.distinctBy { it.id }
             }
-            .onFailure { failed = true }
+            .onFailure {
+                failed = true
+                results = emptyList()
+            }
         loading = false
     }
 
@@ -457,7 +505,7 @@ private fun TagArtistsSheet(tagged: List<TaggedArtist>, onToggle: (TaggedArtist)
         containerColor = Color(0xFF181818),
         contentColor = Color.White,
     ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                 Text(stringResource(R.string.profile_tag_artists), fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
                 TextButton(onClick = onDismiss) { Text(stringResource(R.string.profile_done), color = ChatPink, fontWeight = FontWeight.Bold) }
@@ -493,6 +541,8 @@ private fun TagArtistsSheet(tagged: List<TaggedArtist>, onToggle: (TaggedArtist)
             LazyColumn(Modifier.fillMaxWidth().height(440.dp)) {
                 if (failed && query.isNotBlank()) {
                     item { Text(stringResource(R.string.profile_search_failed), color = EditMuted, modifier = Modifier.padding(20.dp)) }
+                } else if (asked && results.isEmpty() && query.isNotBlank()) {
+                    item { Text(stringResource(R.string.profile_no_artist, query.trim()), color = EditMuted, modifier = Modifier.padding(20.dp)) }
                 }
                 items(shown, key = { it.id }) { a ->
                     val on = tagged.any { it.id == a.id }

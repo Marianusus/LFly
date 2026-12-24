@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,13 +37,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -56,6 +58,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -74,6 +77,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -201,7 +205,6 @@ fun ChatScreen(
     val me = demoMe ?: signedMe
     val myUid = user?.uid ?: me?.uid.orEmpty()
     val scope = rememberCoroutineScope()
-    var addError by remember { mutableStateOf<String?>(null) }
     val unknownCode = stringResource(R.string.chat_unknown_code)
     val searchFailed = stringResource(R.string.profile_search_failed)
     val reduceMotion = LocalMotionPreferences.current.reduceMotion
@@ -215,14 +218,16 @@ fun ChatScreen(
     fun back() { stack = places.dropLast(1).joinToString("\n") { it.key() } }
     fun reset(to: ChatPlace) { stack = to.key() }
 
-    val addFriend: (String, String) -> Unit = { name, code ->
-        addError = null
-        scope.launch {
-            backend.addFriend(name, code)
-                .onSuccess { reset(ChatPlace.Conversation(it.id)) }
-                // "Nobody has this code" only when the server said so.
-                .onFailure { addError = if (it is IllegalArgumentException) unknownCode else searchFailed }
-        }
+    // Opens the new conversation; or says why the friend was not added, and the form stays.
+    val addFriend: suspend (String, String) -> String? = { name, code ->
+        backend.addFriend(name, code).fold(
+            onSuccess = {
+                reset(ChatPlace.Conversation(it.id))
+                null
+            },
+            // "Nobody has this code" only when the server said so.
+            onFailure = { if (it is IllegalArgumentException) unknownCode else searchFailed },
+        )
     }
     var signInError by remember { mutableStateOf<String?>(null) }
     val signIn: () -> Unit = {
@@ -240,6 +245,17 @@ fun ChatScreen(
         }
     }
 
+    // What each page was showing (the inbox's search and filter, how far a conversation was read)
+    // is found again on the way back to it, and forgotten once the page is left for good.
+    val pages = rememberSaveableStateHolder()
+    val keys = places.mapIndexed { i, p -> pageKey(i + 1, p) }
+    var kept by remember { mutableStateOf(keys) }
+    LaunchedEffect(stack) {
+        (kept - keys.toSet()).forEach { pages.removeState(it) }
+        kept = keys
+        if (ChatPlace.Edit !in places) ProfileEdits.forget()
+    }
+
     if (place != ChatPlace.Inbox) BackHandler { back() }
     // Deeper places are pushed like any page of the app; going back pops them.
     val depth = places.size
@@ -254,7 +270,8 @@ fun ChatScreen(
         contentKey = { it.first.key() },
         label = "chatPlace",
         modifier = modifier
-    ) { (shown, _) ->
+    ) { (shown, level) ->
+        pages.SaveableStateProvider(pageKey(level, shown)) {
         when (shown) {
             is ChatPlace.Conversation -> {
                 val open = threads.firstOrNull { it.friend.id == shown.id }
@@ -367,7 +384,6 @@ fun ChatScreen(
                 myPhoto = me?.photoUrl ?: user?.photoUrl,
                 myUid = myUid,
                 currentTrack = currentTrack,
-                addError = addError,
                 onOpen = { id, focus -> go(ChatPlace.Conversation(id, focus)) },
                 onOpenInfo = { go(ChatPlace.Info(it)) },
                 onOpenProfile = { go(ChatPlace.Profile(it)) },
@@ -377,8 +393,12 @@ fun ChatScreen(
                 onPlayTrack = onPlayTrack,
             )
         }
+        }
     }
 }
+
+/** The page [place] as the [level]-th one opened: the same person's page can be open twice. */
+private fun pageKey(level: Int, place: ChatPlace): String = "$level ${place.key()}"
 
 private enum class InboxFilter { ALL, UNREAD, LISTENING }
 
@@ -394,11 +414,10 @@ private fun Inbox(
     myPhoto: String?,
     myUid: String,
     currentTrack: Track?,
-    addError: String?,
     onOpen: (String, String?) -> Unit,
     onOpenInfo: (String) -> Unit,
     onOpenProfile: (String?) -> Unit,
-    onAddFriend: (String, String) -> Unit,
+    onAddFriend: suspend (String, String) -> String?,
     onSignIn: () -> Unit,
     signInError: String?,
     onPlayTrack: (Track) -> Unit,
@@ -406,7 +425,7 @@ private fun Inbox(
 ) {
     val context = LocalContext.current
     val scheme = LocalBackgroundScheme.current
-    var adding by remember { mutableStateOf(false) }
+    var adding by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(InboxFilter.ALL) }
     var note by remember { mutableStateOf<ChatThread?>(null) }
@@ -479,7 +498,13 @@ private fun Inbox(
                     Icon(Icons.Default.PersonAdd, contentDescription = stringResource(R.string.chat_add_friend), tint = scheme.onBackground)
                 }
                 if (signedIn) {
-                    IconButton(onClick = { onOpenProfile(null) }, modifier = Modifier.size(48.dp)) {
+                    val mine = stringResource(R.string.chat_my_profile)
+                    IconButton(
+                        onClick = { onOpenProfile(null) },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .semantics { contentDescription = mine }
+                    ) {
                         ProfileAvatar(myName, myPhoto, myUid, 30.dp)
                     }
                 }
@@ -506,16 +531,6 @@ private fun Inbox(
         if (!signedIn) {
             item(key = "sign_in") { SignInCard(onSignIn, signInError) }
             item(key = "code") { MyCodeCard(myCode) }
-        }
-        if (addError != null) {
-            item(key = "add_error") {
-                Text(
-                    text = addError,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-                )
-            }
         }
         item(key = "messages_label") {
             Row(
@@ -595,10 +610,7 @@ private fun Inbox(
     if (adding) {
         AddFriendDialog(
             onDismiss = { adding = false },
-            onAdd = { name, code ->
-                adding = false
-                onAddFriend(name, code)
-            },
+            onAdd = onAddFriend,
             myCode = myCode,
             myName = myName,
             myPhoto = myPhoto,
@@ -707,7 +719,7 @@ private fun SearchField(query: String, onChange: (String) -> Unit) {
         if (query.isNotEmpty()) {
             Icon(
                 Icons.Default.Close,
-                contentDescription = null,
+                contentDescription = stringResource(R.string.search_clear_query),
                 tint = scheme.onBackgroundSecondary,
                 modifier = Modifier
                     .size(20.dp)
@@ -833,10 +845,10 @@ private fun ThreadRow(
         ) {
             Box(
                 contentAlignment = Alignment.Center,
+                // It grows with large text: a fixed height cut the number.
                 modifier = Modifier
                     .padding(start = 10.dp)
-                    .height(22.dp)
-                    .widthIn(min = 22.dp)
+                    .defaultMinSize(minWidth = 22.dp, minHeight = 22.dp)
                     .clip(CircleShape)
                     .background(if (muted) scheme.onBackgroundTertiary else ChatPink)
                     .padding(horizontal = 6.dp)
@@ -845,6 +857,7 @@ private fun ThreadRow(
                     text = if (unreadCount > 9) "9+" else unreadCount.coerceAtLeast(1).toString(),
                     color = Color.White,
                     fontSize = 11.sp,
+                    lineHeight = 14.sp,
                     fontWeight = FontWeight.Bold,
                 )
             }
@@ -942,13 +955,14 @@ private fun MyCodeCard(code: String) {
 
 /**
  * Unified sheet for adding a friend (scan QR / enter code) AND showing your own QR & friend code
- * right there so two friends together can connect in seconds.
+ * right there so two friends together can connect in seconds. It stays open until [onAdd] is done:
+ * what [onAdd] says went wrong shows under the code, with the name and the code still there.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AddFriendDialog(
     onDismiss: () -> Unit,
-    onAdd: (String, String) -> Unit,
+    onAdd: suspend (String, String) -> String?,
     myCode: String = "",
     myName: String = "",
     myPhoto: String? = null,
@@ -956,18 +970,27 @@ internal fun AddFriendDialog(
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    var tab by remember { mutableStateOf(0) } // 0 = Add friend, 1 = My code/QR
-    var name by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    // Kept if the phone turns, as it often does for the scanner.
+    var tab by rememberSaveable { mutableStateOf(0) } // 0 = Add friend, 1 = My code/QR
+    var name by rememberSaveable { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
+    var problem by rememberSaveable { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
     val scanPrompt = stringResource(R.string.chat_scan_prompt)
+    val notAFriend = stringResource(R.string.chat_scan_not_a_friend)
     val copiedMsg = stringResource(R.string.chat_copied)
     val shareText = stringResource(R.string.profile_share_text, myCode)
     val scan = rememberLauncherForActivityResult(ScanContract()) { result ->
-        FriendLink.parse(result.contents)?.let { (c, n) ->
+        // Null contents: the scanner was closed without reading anything.
+        if (result.contents == null) return@rememberLauncherForActivityResult
+        val found = FriendLink.parse(result.contents)
+        problem = if (found == null) notAFriend else null
+        found?.let { (c, n) ->
             code = c
             if (name.isBlank() && n != null) name = n
-            tab = 0
         }
+        tab = 0
     }
     val valid = name.isNotBlank() && code.count { it.isLetterOrDigit() } == 8
     val qr = remember(myCode, myName) { if (myCode.isBlank()) null else qrBitmap(FriendLink.toUri(myCode, myName)) }
@@ -983,6 +1006,7 @@ internal fun AddFriendDialog(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1057,13 +1081,20 @@ internal fun AddFriendDialog(
                 )
                 OutlinedTextField(
                     value = code,
-                    onValueChange = { code = it.uppercase().take(9) },
+                    onValueChange = {
+                        code = it.uppercase().take(9)
+                        problem = null
+                    },
                     label = { Text(stringResource(R.string.chat_friend_code)) },
                     placeholder = { Text("K7M2-QX9P") },
                     singleLine = true,
                     textStyle = TextStyle(fontFamily = LFlyFont, letterSpacing = 1.sp),
+                    isError = problem != null,
                     modifier = Modifier.fillMaxWidth()
                 )
+                problem?.let {
+                    Text(it, color = Color(0xFFFF6B6B), style = MaterialTheme.typography.bodySmall)
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
@@ -1072,12 +1103,21 @@ internal fun AddFriendDialog(
                         Text(stringResource(R.string.tiktok_close))
                     }
                     Button(
-                        onClick = { onAdd(name, code) },
-                        enabled = valid,
+                        onClick = {
+                            busy = true
+                            problem = null
+                            scope.launch {
+                                val wrong = onAdd(name, code)
+                                busy = false
+                                if (wrong == null) onDismiss() else problem = wrong
+                            }
+                        },
+                        enabled = valid && !busy,
                         colors = ButtonDefaults.buttonColors(containerColor = ChatPink, contentColor = Color.White),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(stringResource(R.string.chat_add), fontWeight = FontWeight.Bold)
+                        if (busy) CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                        else Text(stringResource(R.string.chat_add), fontWeight = FontWeight.Bold)
                     }
                 }
             } else {

@@ -47,9 +47,13 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import org.sonora.android.R
 import org.sonora.android.chat.ChatHub
 import org.sonora.android.chat.NowListening
+import org.sonora.android.chat.initial
 import org.sonora.android.ui.NavigationTab
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 
@@ -65,6 +69,19 @@ internal fun NowListening.live(now: Long): Boolean = playing && now - at < 15 * 
 /** The note is fresh enough to show. */
 internal fun NowListening?.fresh(now: Long): NowListening? =
     this?.takeIf { now - it.at < NOTE_FRESH_MS }
+
+/** What a page asked the server for: [known] once it answered, even "nothing to see" (null). */
+internal class Answer<T>(val value: T?, val known: Boolean)
+
+/**
+ * The latest answer of [source], for what [key] names. "They do not share this" is only said once
+ * the server has said so, not while the page is still waiting for it.
+ */
+@Composable
+internal fun <T> rememberAnswer(key: Any?, source: () -> Flow<T?>?): Answer<T> {
+    val answers: Flow<Answer<T>> = remember(key) { (source() ?: flowOf(null)).map { Answer<T>(it, known = true) } }
+    return answers.collectAsState(initial = Answer<T>(null, known = false)).value
+}
 
 /** The clock, ticking every [everyMs]: for "2 min" labels and the typing dots. */
 @Composable
@@ -117,7 +134,7 @@ internal fun ProfileAvatar(
         contentAlignment = Alignment.Center
     ) {
         val hue = (seed.hashCode() and 0x7fffffff) % 360
-        val initial: @Composable () -> Unit = {
+        val letter: @Composable () -> Unit = {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -126,7 +143,7 @@ internal fun ProfileAvatar(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = name.trim().take(1).uppercase().ifBlank { "?" },
+                    text = name.initial().ifBlank { "?" },
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold,
                         fontSize = (size.value / 2.5f).sp
@@ -136,15 +153,15 @@ internal fun ProfileAvatar(
             }
         }
         if (photoUrl.isNullOrBlank()) {
-            initial()
+            letter()
         } else {
             val model = remember(photoUrl) { photoModel(photoUrl) }
             SubcomposeAsyncImage(
                 model = model,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                loading = { initial() },
-                error = { initial() },
+                loading = { letter() },
+                error = { letter() },
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(CircleShape)
@@ -165,9 +182,22 @@ internal fun photoModel(photo: String): Any {
     return ByteBuffer.wrap(bytes)
 }
 
+/** How far a photo must be turned to stand upright, as the camera held it. */
+private fun turnedBy(context: Context, uri: Uri): Float = runCatching {
+    val held = context.contentResolver.openInputStream(uri)?.use {
+        android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)
+    }
+    when (held) {
+        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+        else -> 0f
+    }
+}.getOrDefault(0f)
+
 /**
- * A photo picked for the profile, made small enough to live in it: the centre square, 320 px,
- * JPEG. Null when the picture cannot be read.
+ * A photo picked for the profile, made small enough to live in it: upright (as the camera held
+ * it), the centre square, 320 px, JPEG. Null when the picture cannot be read.
  */
 internal fun encodeProfilePhoto(context: Context, uri: Uri): String? = runCatching {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -179,8 +209,12 @@ internal fun encodeProfilePhoto(context: Context, uri: Uri): String? = runCatchi
         BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
     } ?: return null
     val crop = minOf(decoded.width, decoded.height)
-    val square = Bitmap.createBitmap(decoded, (decoded.width - crop) / 2, (decoded.height - crop) / 2, crop, crop)
-    val small = Bitmap.createScaledBitmap(square, PHOTO_PX, PHOTO_PX, true)
+    val scale = PHOTO_PX.toFloat() / crop
+    val matrix = android.graphics.Matrix().apply {
+        postScale(scale, scale)
+        postRotate(turnedBy(context, uri))
+    }
+    val small = Bitmap.createBitmap(decoded, (decoded.width - crop) / 2, (decoded.height - crop) / 2, crop, crop, matrix, true)
     var quality = 82
     var bytes: ByteArray
     do {
@@ -206,18 +240,10 @@ internal fun encodeMomentPhoto(context: Context, uri: Uri): String? = runCatchin
     val decoded = resolver.openInputStream(uri)?.use {
         BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
     } ?: return null
-    val degrees = resolver.openInputStream(uri)?.use {
-        when (android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
-            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-            else -> 0f
-        }
-    } ?: 0f
     val scale = minOf(1f, MOMENT_PX.toFloat() / maxOf(decoded.width, decoded.height))
     val matrix = android.graphics.Matrix().apply {
         postScale(scale, scale)
-        postRotate(degrees)
+        postRotate(turnedBy(context, uri))
     }
     val upright = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
     var quality = 85

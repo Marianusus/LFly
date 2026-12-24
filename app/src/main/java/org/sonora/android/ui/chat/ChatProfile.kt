@@ -7,6 +7,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import org.sonora.android.chat.TaggedArtist
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -107,7 +109,7 @@ internal fun ChatProfileScreen(
     onBack: () -> Unit,
     onMessage: (String) -> Unit,
     onPlayTrack: (Track) -> Unit,
-    onAddFriend: (String, String) -> Unit,
+    onAddFriend: suspend (String, String) -> String?,
     onOpenFriends: (String?) -> Unit,
     onOpenArtist: (TaggedArtist) -> Unit,
     onEdit: () -> Unit,
@@ -122,8 +124,8 @@ internal fun ChatProfileScreen(
     val otherUid = thread?.friend?.uid ?: uid
     val friendProfile by remember(otherUid) { otherUid?.let { ProfileStore.profile(it) } ?: kotlinx.coroutines.flow.flowOf(null) }
         .collectAsState(initial = null)
-    val friendCard by remember(otherUid) { otherUid?.let { ProfileStore.card(it) } ?: kotlinx.coroutines.flow.flowOf(null) }
-        .collectAsState(initial = null)
+    val friendAnswer = rememberAnswer(otherUid) { otherUid?.let { ProfileStore.card(it) } }
+    val friendCard = friendAnswer.value
     val friendFriends by remember(otherUid) { otherUid?.let { ProfileStore.friendsOf(it) } ?: kotlinx.coroutines.flow.flowOf(null) }
         .collectAsState(initial = null)
     val sharing by ProfileStore.sharing.collectAsState()
@@ -144,7 +146,7 @@ internal fun ChatProfileScreen(
     val friendsCount = if (own) threads.size else friendFriends?.size ?: card?.friends
     val artists = profile?.artists.orEmpty()
 
-    var sharingSheet by remember { mutableStateOf(false) }
+    var sharingSheet by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var monthOpen by remember { mutableStateOf(false) }
     var mixing by remember { mutableStateOf(false) }
     var mix by remember { mutableStateOf<FriendMix?>(null) }
@@ -152,11 +154,12 @@ internal fun ChatProfileScreen(
     val mixFailed = stringResource(R.string.friend_mix_failed)
     // 0: most played, 1: moments.
     var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
-    var takingMoment by remember { mutableStateOf(false) }
+    // The phone is often turned to take the photo: the page is made again and must go on.
+    var takingMoment by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<Int?>(null) }
     val momentsOwner = if (own) user?.uid ?: me?.uid else otherUid
-    val moments by remember(momentsOwner) { momentsOwner?.let { ProfileStore.moments(it) } ?: kotlinx.coroutines.flow.flowOf(null) }
-        .collectAsState(initial = null)
+    val momentsAnswer = rememberAnswer(momentsOwner) { momentsOwner?.let { ProfileStore.moments(it) } }
+    val moments = momentsAnswer.value
 
     LazyVerticalGrid(
         columns = GridCells.Fixed(3),
@@ -277,7 +280,9 @@ internal fun ChatProfileScreen(
             if (own) {
                 item(key = "new_moment") { NewMomentCell(onClick = { takingMoment = true }) }
             }
-            if (list == null && !own) {
+            if (!momentsAnswer.known) {
+                // Still asking: neither "none" nor "only for friends" yet.
+            } else if (list == null && !own) {
                 item(key = "moments_locked", span = { GridItemSpan(maxLineSpan) }) {
                     EmptyGrid(locked = true, text = stringResource(R.string.moment_locked, name))
                 }
@@ -293,7 +298,9 @@ internal fun ChatProfileScreen(
             return@LazyVerticalGrid
         }
         val top = card?.top.orEmpty()
-        if (top.isEmpty()) {
+        if (!own && !friendAnswer.known) {
+            // Still asking what they share.
+        } else if (top.isEmpty()) {
             item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
                 EmptyGrid(
                     locked = !own && card == null,
@@ -367,10 +374,7 @@ internal fun ChatProfileScreen(
             photo = photo,
             seed = seed,
             onDismiss = { sharingSheet = false },
-            onAddFriend = { n, c ->
-                sharingSheet = false
-                onAddFriend(n, c)
-            }
+            onAddFriend = onAddFriend,
         )
     }
 }
@@ -616,12 +620,12 @@ private fun ShareProfileSheet(
     photo: String?,
     seed: String,
     onDismiss: () -> Unit,
-    onAddFriend: (String, String) -> Unit,
+    onAddFriend: suspend (String, String) -> String?,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val qr = remember(code, name) { if (code.isBlank()) null else qrBitmap(FriendLink.toUri(code, name)) }
-    var adding by remember { mutableStateOf(false) }
+    var adding by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val shareText = stringResource(R.string.profile_share_text, code)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -634,6 +638,7 @@ private fun ShareProfileSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 20.dp)
         ) {
@@ -690,10 +695,7 @@ private fun ShareProfileSheet(
     if (adding) {
         AddFriendDialog(
             onDismiss = { adding = false },
-            onAdd = { n, c ->
-                adding = false
-                onAddFriend(n, c)
-            }
+            onAdd = onAddFriend,
         )
     }
 }

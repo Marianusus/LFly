@@ -35,6 +35,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,8 +50,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
@@ -270,10 +273,12 @@ internal fun ChatJamSheet(
         containerColor = JamSheetBg,
         contentColor = Color.White,
     ) {
+        // It scrolls: on a small screen, or with the phone on its side, "End Jam" was out of reach.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -391,7 +396,7 @@ internal fun ChatJamSheet(
                                 .padding(vertical = 6.dp)
                         ) {
                             IconButton(onClick = { ChatJamManager.playPrevious() }, enabled = canControl) {
-                                Icon(Icons.Default.SkipPrevious, contentDescription = null, tint = Color.White.copy(alpha = if (canControl) 1f else 0.35f), modifier = Modifier.size(28.dp))
+                                Icon(Icons.Default.SkipPrevious, contentDescription = stringResource(R.string.player_previous), tint = Color.White.copy(alpha = if (canControl) 1f else 0.35f), modifier = Modifier.size(28.dp))
                             }
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -403,13 +408,13 @@ internal fun ChatJamSheet(
                             ) {
                                 Icon(
                                     imageVector = if (session.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = null,
+                                    contentDescription = stringResource(if (session.isPlaying) R.string.player_pause else R.string.player_play),
                                     tint = Color(0xFF141418),
                                     modifier = Modifier.size(26.dp)
                                 )
                             }
                             IconButton(onClick = { ChatJamManager.playNext() }, enabled = canControl) {
-                                Icon(Icons.Default.SkipNext, contentDescription = null, tint = Color.White.copy(alpha = if (canControl) 1f else 0.35f), modifier = Modifier.size(28.dp))
+                                Icon(Icons.Default.SkipNext, contentDescription = stringResource(R.string.player_next), tint = Color.White.copy(alpha = if (canControl) 1f else 0.35f), modifier = Modifier.size(28.dp))
                             }
                         }
                     }
@@ -502,7 +507,7 @@ internal fun ChatJamSheet(
                         IconButton(onClick = { ChatCallManager.toggleMute() }) {
                             Icon(
                                 imageVector = if (callState.isMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                                contentDescription = null,
+                                contentDescription = stringResource(R.string.chat_call_mute),
                                 tint = if (callState.isMuted) CallRed else Color.White
                             )
                         }
@@ -754,7 +759,7 @@ fun GlobalChatCallAndJamHost(
                         .background(CallRed)
                         .clickable { ChatCallManager.declineCall() }
                 ) {
-                    Icon(Icons.Default.CallEnd, contentDescription = null, tint = Color.White, modifier = Modifier.size(21.dp))
+                    Icon(Icons.Default.CallEnd, contentDescription = stringResource(R.string.chat_call_decline), tint = Color.White, modifier = Modifier.size(21.dp))
                 }
                 Spacer(Modifier.width(10.dp))
                 Box(
@@ -771,7 +776,7 @@ fun GlobalChatCallAndJamHost(
                             }
                         }
                 ) {
-                    Icon(Icons.Default.Call, contentDescription = null, tint = Color.White, modifier = Modifier.size(21.dp))
+                    Icon(Icons.Default.Call, contentDescription = stringResource(R.string.chat_call_answer), tint = Color.White, modifier = Modifier.size(21.dp))
                 }
             }
         }
@@ -879,7 +884,7 @@ private fun FullScreenVoiceCallDialog(
                         .background(Color.White.copy(alpha = 0.14f))
                         .clickable(onClick = onMinimize)
                 ) {
-                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = stringResource(R.string.player_collapse_desc), tint = Color.White, modifier = Modifier.size(26.dp))
                 }
                 Spacer(Modifier.weight(1f))
                 Text(
@@ -896,13 +901,24 @@ private fun FullScreenVoiceCallDialog(
                 Spacer(Modifier.size(42.dp))
             }
 
-            Spacer(Modifier.weight(1f))
-
+            // The controls below always keep their place: with the phone on its side, or large
+            // text, what is between scrolls (hanging up was out of the screen).
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val low = maxHeight < 340.dp
+            val photo = if (low) 74.dp else 118.dp
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = if (low) 12.dp else 20.dp)
+            ) {
             // Pulsing Peer Avatar
             Box(contentAlignment = Alignment.Center) {
                 Box(
                     modifier = Modifier
-                        .size(126.dp)
+                        .size(photo + 8.dp)
                         .graphicsLayer {
                             // Read in the layer (draw phase): the State object changes when
                             // continuous motion is switched on or off.
@@ -914,14 +930,15 @@ private fun FullScreenVoiceCallDialog(
                         .clip(CircleShape)
                         .border(2.dp, if (callState.status == ChatCallStatus.CONNECTED) JamGreen else ChatPink, CircleShape)
                 )
-                ProfileAvatar(callState.peerName, callState.peerPhoto, callState.peerUid, 118.dp, ring = true)
+                ProfileAvatar(callState.peerName, callState.peerPhoto, callState.peerUid, photo, ring = true)
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(if (low) 10.dp else 18.dp))
             Text(
                 text = callState.peerName,
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
-                fontSize = 28.sp,
+                fontSize = if (low) 22.sp else 28.sp,
+                lineHeight = if (low) 28.sp else 34.sp,
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(6.dp))
@@ -947,7 +964,7 @@ private fun FullScreenVoiceCallDialog(
                 )
             }
 
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(if (low) 14.dp else 28.dp))
 
             // Simultaneous Jam Mini-Card + Music Volume Mixer right inside the Call Screen!
             Column(
@@ -987,12 +1004,12 @@ private fun FullScreenVoiceCallDialog(
                         IconButton(onClick = { ChatJamManager.togglePlayPause() }) {
                             Icon(
                                 imageVector = if (jamSession.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = null,
+                                contentDescription = stringResource(if (jamSession.isPlaying) R.string.player_pause else R.string.player_play),
                                 tint = Color.White
                             )
                         }
                         IconButton(onClick = { ChatJamManager.playNext() }) {
-                            Icon(Icons.Default.SkipNext, contentDescription = null, tint = Color.White)
+                            Icon(Icons.Default.SkipNext, contentDescription = stringResource(R.string.player_next), tint = Color.White)
                         }
                     }
                 } else {
@@ -1035,8 +1052,8 @@ private fun FullScreenVoiceCallDialog(
                     colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = ChatPink)
                 )
             }
-
-            Spacer(Modifier.weight(1f))
+            }
+            }
 
             // Bottom Liquid Glass Call Controls Dock
             Row(
@@ -1349,7 +1366,7 @@ fun MinimizedCallBottomPill(modifier: Modifier = Modifier) {
             ) {
                 Icon(
                     imageVector = if (callState.isMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                    contentDescription = null,
+                    contentDescription = stringResource(R.string.chat_call_mute),
                     tint = if (callState.isMuted) CallRed else Color.White,
                     modifier = Modifier.size(16.dp)
                 )
@@ -1363,7 +1380,7 @@ fun MinimizedCallBottomPill(modifier: Modifier = Modifier) {
                     .background(CallRed)
                     .clickable { ChatCallManager.endCall() }
             ) {
-                Icon(Icons.Default.CallEnd, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.CallEnd, contentDescription = stringResource(R.string.chat_call_end), tint = Color.White, modifier = Modifier.size(16.dp))
             }
         }
     }
