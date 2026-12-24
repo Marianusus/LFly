@@ -137,6 +137,11 @@ object Widgets {
         }
     }
 
+    /** The language has changed. */
+    fun redraw(context: Context) {
+        scope.launch { runCatching { draw(context) }.onFailure { Log.w("LFlyWidget", "redraw: ${it.message}") } }
+    }
+
     internal suspend fun act(app: Context, action: String, trackId: String?) {
         val player = PlaybackManager.getInstance(app)
         val repository = MusicRepository.getInstance(app)

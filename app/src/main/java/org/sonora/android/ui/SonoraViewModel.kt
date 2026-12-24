@@ -339,7 +339,7 @@ class SonoraViewModel @JvmOverloads constructor(
         val prefs = getApplication<Application>()
             .getSharedPreferences("sonora_settings", Context.MODE_PRIVATE)
         val saved = prefs.getString("home_country", null)
-        val device = Locale.getDefault().country.lowercase(Locale.ROOT)
+        val device = AppLanguage.deviceCountry().lowercase(Locale.ROOT)
         val code = saved ?: device
         return EuropeChartsClient.COUNTRIES.firstOrNull { it.code == code }
             ?: EuropeChartsClient.COUNTRIES.first { it.code == "it" }
@@ -392,6 +392,9 @@ class SonoraViewModel @JvmOverloads constructor(
     private val _isRefreshingHome = MutableStateFlow(false)
     val isRefreshingHome: StateFlow<Boolean> = _isRefreshingHome.asStateFlow()
     private var homeFeedJob: Job? = null
+
+    /** The mood of the shelves on screen: a page that does not load leaves them, and their name, there. */
+    private var shownHomeMood: HomeMood? = null
 
     private val _tikTokLink = MutableStateFlow<String?>(null)
     /** A TikTok link shared to LFly, waiting for the import dialog. */
@@ -1455,8 +1458,12 @@ class SonoraViewModel @JvmOverloads constructor(
     }
 
     fun setAppLanguage(tag: String) {
+        if (tag == _appLanguage.value) return
         _appLanguage.value = tag
         AppLanguage.save(getApplication(), tag)
+        // What is not a screen made again: the widgets, and YouTube Music's shelves.
+        org.sonora.android.widget.Widgets.redraw(getApplication())
+        loadHomeFeed(mood = null)
     }
 
     fun refreshCacheSize() {
@@ -1502,12 +1509,15 @@ class SonoraViewModel @JvmOverloads constructor(
                 }
             }
             val locale = getApplication<Application>().resources.configuration.locales[0]
-            val country = locale.country.ifBlank { "US" }
-            val pages = youTubeMusicClient.getHomePages(mood?.params, locale.language.ifBlank { "en" }, country)
-                .getOrNull() ?: return@launch
-            val feed = withContext(Dispatchers.Default) { youTubeMusicClient.parseHomeFeed(pages) }
-            if (feed.shelves.isEmpty()) return@launch
+            val country = AppLanguage.deviceCountry().ifBlank { "US" }
+            val pages = youTubeMusicClient.getHomePages(mood?.params, locale.language.ifBlank { "en" }, country).getOrNull()
+            val feed = pages?.let { withContext(Dispatchers.Default) { youTubeMusicClient.parseHomeFeed(it) } }
+            if (feed == null || feed.shelves.isEmpty()) {
+                _homeMood.value = shownHomeMood
+                return@launch
+            }
             _homeFeed.value = feed
+            shownHomeMood = mood
             if (mood == null) {
                 _homeMoods.value = feed.moods
                 writeCachedHome(accountId, pages)
@@ -1626,7 +1636,7 @@ class SonoraViewModel @JvmOverloads constructor(
                     if (pauseMs > 0) delay(pauseMs)
                     val chartTrack = EuropeChartsClient.fetchTopTrack(country) ?: continue
                     val track = resolveEuYouTubeTrack(chartTrack)
-                    collected[country.code] = CountryTopTrack(country.code, country.name, track)
+                    collected[country.code] = CountryTopTrack(country.code, track)
                     _countryTopTracks.value = EuropeChartsClient.COUNTRIES.mapNotNull { collected[it.code] }
                 }
             }

@@ -269,7 +269,7 @@ private fun NavItemButton(
                 indication = null,
                 onClick = onClick
             )
-            .padding(vertical = 5.dp),
+            .padding(vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
     ) {
@@ -293,11 +293,13 @@ private fun NavItemButton(
             )
         }
         Spacer(modifier = Modifier.height(2.dp))
+        // The bar's height is fixed: the name follows the phone's text size as far as it fits.
+        val nameSize = with(LocalDensity.current) { minOf(11.sp.toPx(), 14.dp.toPx()).toSp() }
         Text(
             text = stringResource(item.titleRes),
             color = contentColor,
-            fontSize = 11.sp,
-            lineHeight = 14.sp,
+            fontSize = nameSize,
+            lineHeight = nameSize * (14f / 11f),
             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis

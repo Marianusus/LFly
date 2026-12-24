@@ -58,6 +58,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.LaunchedEffect
 import org.sonora.android.playback.dj.DjVoiceChoice
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import coil.compose.AsyncImage
@@ -649,7 +650,7 @@ private fun CountrySection(
 
     SettingsRow(
         title = stringResource(R.string.settings_country_row_title),
-        value = current?.let { "${countryFlagEmoji(it.code)}  ${it.name}" },
+        value = current?.let { "${countryFlagEmoji(it.code)}  ${it.nameIn(LocalConfiguration.current.locales[0])}" },
         icon = Icons.Default.Public,
         tile = SettingsTile.Teal,
         showChevron = true,
@@ -664,6 +665,10 @@ private fun CountryPickerDialog(
     onSelect: (String) -> Unit
 ) {
     val accent = SonoraTheme.colors.primaryAccent
+    val locale = LocalConfiguration.current.locales[0]
+    val countries = remember(locale) {
+        EuropeChartsClient.COUNTRIES.sortedWith(compareBy(java.text.Collator.getInstance(locale)) { it.nameIn(locale) })
+    }
     AlertDialog(
         modifier = Modifier.dialogEnter(),
         onDismissRequest = onDismiss,
@@ -678,7 +683,7 @@ private fun CountryPickerDialog(
         text = {
             LazyColumn(modifier = Modifier.height(420.dp)) {
                 items(
-                    items = EuropeChartsClient.COUNTRIES,
+                    items = countries,
                     key = { it.code }
                 ) { country ->
                     Row(
@@ -695,7 +700,7 @@ private fun CountryPickerDialog(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = country.name,
+                            text = country.nameIn(locale),
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (country.code == currentCountryCode) accent else SonoraTextPrimary,
                             modifier = Modifier.weight(1f)

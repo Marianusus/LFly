@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import org.sonora.android.AppLanguage
 import org.sonora.android.R
 import org.sonora.android.api.Track
 import org.sonora.android.api.YouTubeMusicClient
@@ -127,6 +128,11 @@ class SonoraMediaSessionService : MediaLibraryService() {
         mediaSession?.setCustomLayout(layout)
         mediaSession?.setMediaButtonPreferences(layout)
     }
+
+    private val words by lazy { AppLanguage.Words(baseContext) }
+
+    /** The names of its buttons in the language chosen in LFly, not the phone's. */
+    override fun getResources(): android.content.res.Resources = words.resources
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {

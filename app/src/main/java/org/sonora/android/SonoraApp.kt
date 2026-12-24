@@ -76,8 +76,13 @@ class SonoraApp : Application(), coil.ImageLoaderFactory {
     override fun attachBaseContext(base: android.content.Context) {
         // Before anything reads the files it replaces.
         org.sonora.android.data.BackupManager.finishImport(base)
-        super.attachBaseContext(AppLanguage.wrap(base))
+        super.attachBaseContext(base)
     }
+
+    private val words by lazy { AppLanguage.Words(baseContext) }
+
+    /** Notifications, widgets, the car: they speak the language chosen in Settings, from the moment it is. */
+    override fun getResources(): android.content.res.Resources = words.resources
 
     override fun onCreate() {
         super.onCreate()

@@ -904,7 +904,7 @@ fun MainScreen(
                                     isLoadingCountryTopTracks = isLoadingCountryTopTracks,
                                     countryTrendingTracks = countryTrendingTracks,
                                     isLoadingCountryTrending = isLoadingCountryTrending,
-                                    homeCountryName = homeCountry.name,
+                                    homeCountryName = homeCountry.nameIn(LocalConfiguration.current.locales[0]),
                                     isLoadingCharts = isLoadingCharts,
                                     onOpenPlayer = { viewModel.setPlayerExpanded(true) },
                                     onOpenQueue = viewModel::openQueueSheet,

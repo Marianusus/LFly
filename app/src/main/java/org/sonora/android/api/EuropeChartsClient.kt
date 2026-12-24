@@ -4,8 +4,9 @@ import android.util.Log
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
-/** A European country with its chart storefront code and localized display name. */
+/** A European country with its chart storefront code and its name. */
 data class EuropeanCountry(
     /** ISO 3166-1 alpha-2 code, lowercase (also used for the flag CDN). */
     val code: String,
@@ -13,7 +14,11 @@ data class EuropeanCountry(
     val storefront: String,
     /** Italian display name. */
     val name: String
-)
+) {
+    /** Its name in the language of [locale]. */
+    fun nameIn(locale: Locale): String =
+        if (locale.language == "it") name else Locale("", code).getDisplayCountry(locale).ifBlank { name }
+}
 
 /**
  * One entry of the Home "Top tracks (EU)" carousel: the most-played song of a country,
@@ -21,7 +26,6 @@ data class EuropeanCountry(
  */
 data class CountryTopTrack(
     val countryCode: String,
-    val countryName: String,
     val track: Track
 )
 
@@ -97,6 +101,10 @@ object EuropeChartsClient {
         EuropeanCountry("ua", "ua", "Ucraina"),
         EuropeanCountry("gb", "gb", "Regno Unito")
     )
+
+    /** The country called [code], in the language of [locale]. */
+    fun nameOf(code: String, locale: Locale): String =
+        COUNTRIES.firstOrNull { it.code == code }?.nameIn(locale) ?: code.uppercase(Locale.ROOT)
 
     /** Builds the flag CDN URL for a country code (or the EU flag with "eu"). */
     fun flagUrl(code: String, width: Int = 160): String = "https://flagcdn.com/w$width/${code.lowercase()}.png"

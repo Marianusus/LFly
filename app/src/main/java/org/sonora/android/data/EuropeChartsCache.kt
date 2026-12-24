@@ -38,7 +38,7 @@ object EuropeChartsCache {
             val byCode = EuropeChartsClient.COUNTRIES.associateBy { it.code }
             val tracks = parsed.entries.mapNotNull { entry ->
                 val country = byCode[entry.cc] ?: return@mapNotNull null
-                CountryTopTrack(country.code, country.name, entry.track.copy(streamUrl = null))
+                CountryTopTrack(country.code, entry.track.copy(streamUrl = null))
             }
             if (tracks.isEmpty()) null else Snapshot(tracks, parsed.updatedAt)
         } catch (e: Exception) {

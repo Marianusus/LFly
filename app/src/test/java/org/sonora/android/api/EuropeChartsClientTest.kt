@@ -5,6 +5,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class EuropeChartsClientTest {
 
@@ -121,6 +122,19 @@ class EuropeChartsClientTest {
     fun flagUrl_pointsToFlagCdn() {
         assertEquals("https://flagcdn.com/w80/it.png", EuropeChartsClient.flagUrl("it", 80))
         assertEquals("https://flagcdn.com/w160/gb.png", EuropeChartsClient.flagUrl("GB"))
+    }
+
+    @Test
+    fun countries_areCalledInTheListenersLanguage() {
+        fun names(language: String) = listOf("de", "gb", "it").map { EuropeChartsClient.nameOf(it, Locale(language)) }
+        assertEquals(listOf("Germania", "Regno Unito", "Italia"), names("it"))
+        assertEquals(listOf("Germany", "United Kingdom", "Italy"), names("en"))
+        assertEquals(listOf("Germania", "Regatul Unit", "Italia"), names("ro"))
+        // None is left as a bare code, in any language of the app.
+        for (language in listOf("it", "en", "ro")) for (country in EuropeChartsClient.COUNTRIES) {
+            val name = country.nameIn(Locale(language))
+            assertTrue("$language ${country.code}: $name", name.length > 2)
+        }
     }
 
     @Test

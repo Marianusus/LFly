@@ -33,7 +33,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +46,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,12 +88,9 @@ internal fun HomeCharts(
         if (hasCountry) add(HomeChartTab.COUNTRY)
         if (hasEurope) add(HomeChartTab.EUROPE)
     }
-    var selected by rememberSaveable { mutableStateOf(if (hasCountry) HomeChartTab.COUNTRY else HomeChartTab.EUROPE) }
-    LaunchedEffect(hasCountry, hasEurope) {
-        if (selected !in availableTabs && availableTabs.isNotEmpty()) {
-            selected = availableTabs.first()
-        }
-    }
+    // The listener's own choice; until then the country, also when its chart comes after Europe's.
+    var chosen by rememberSaveable { mutableStateOf<HomeChartTab?>(null) }
+    val selected = chosen?.takeIf { it in availableTabs } ?: availableTabs.first()
     val countryLabel = countryName.ifBlank { stringResource(R.string.home_charts_default_country) }
     val tabLabels = mapOf(
         HomeChartTab.COUNTRY to countryLabel,
@@ -111,7 +108,7 @@ internal fun HomeCharts(
             SegmentedPills(
                 items = availableTabs,
                 selected = selected,
-                onSelect = { selected = it },
+                onSelect = { chosen = it },
                 label = { tabLabels[it].orEmpty() },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -284,6 +281,7 @@ private fun HomeEuropeCard(
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalBackgroundScheme.current
+    val country = EuropeChartsClient.nameOf(entry.countryCode, LocalConfiguration.current.locales[0])
     val interaction = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(HomeDimens.CardRadius)
     val currentLabel = stringResource(
@@ -321,7 +319,7 @@ private fun HomeEuropeCard(
             ) {
                 AsyncImage(
                     model = EuropeChartsClient.flagUrl(entry.countryCode, 80),
-                    contentDescription = entry.countryName,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .height(12.dp)
@@ -330,7 +328,7 @@ private fun HomeEuropeCard(
                 )
                 Spacer(modifier = Modifier.width(5.dp))
                 Text(
-                    text = entry.countryName,
+                    text = country,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.sp
@@ -354,28 +352,30 @@ private fun HomeEuropeCard(
                 )
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = entry.track.title,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 15.sp,
-                lineHeight = 19.sp
-            ),
-            color = scheme.onBackground,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = entry.track.artist,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontSize = 12.sp,
-                lineHeight = 16.sp
-            ),
-            color = scheme.onBackgroundSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        // Off the edge: the card's round corners would cut the words.
+        Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp)) {
+            Text(
+                text = entry.track.title,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    lineHeight = 19.sp
+                ),
+                color = scheme.onBackground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = entry.track.artist,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                ),
+                color = scheme.onBackgroundSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
