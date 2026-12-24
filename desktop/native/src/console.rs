@@ -11,7 +11,8 @@
 //! gain, three kill bands and a filter for each deck, the channel faders with meters, the
 //! crossfader with its curves, the master with its meter and the recording of the mix.
 //!
-//! Not built: headphone cueing (it needs a second output), stems, the sampler, video, keylock.
+//! Stems, the sampler, keylock and the video window are here too (`deck_model`, `video`). Not built:
+//! headphone cueing (it needs a second output), key shift.
 //!
 //! What moves (waveforms, platters, clocks, meters) lives in [`Decks`], redrawn about 30 times a
 //! second only while it is on screen and something moves; the browser is its own cached view.

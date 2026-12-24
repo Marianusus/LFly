@@ -1,8 +1,8 @@
 # LFly for computer, native (GPUI)
 
 The Tauri window (`../app`) rewritten with GPUI: no webview, the GPU draws only when something
-changed. Logic lives in `../crates/lfly-core`, shared with the Tauri app, which stays the shipped
-app until this one has every screen.
+changed. This is the app that is published (tags `desktop-v*`). Logic lives in
+`../crates/lfly-core`, shared with the Tauri app, which is kept as a reference.
 
     cargo run --release            # the app
     cargo run --release --example smoke   # the shared player end to end, at volume 0
@@ -23,8 +23,8 @@ collection opened, `LFLY_LIBRARY_FILTER=playlists|downloads|youtube|recent` pick
 `LFLY_GLASS_DEBUG`, `LFLY_GLASS_EMPTY`, `LFLY_GLASS_HIDE` for the glass check
 (`tools/glass-golden`).
 
-The window's app id is `lfly-native` while the Tauri app is the shipped one (so window rules and
-the desktop entry keep the two apart); it becomes `lfly` when this app replaces it.
+The window's app id is `lfly-native`, so window rules and the desktop entry keep it apart from the
+Tauri app.
 
 GPUI is `gpui-kit` 0.9.1 (GPUI snapshot `gpui-pre` 0.3.12), patched in `vendor/` for Liquid
 Glass (see `vendor/PATCHES.md`). Windows check from Linux:
@@ -57,10 +57,11 @@ slots, a three-band kill EQ, filter, crossfader curves, a limiter and recording 
 one pauses the music player and the other way round. Every control is a method of
 `deck_model::DjDecks`. Keylock, 12 pad pages (hot cues, cue loops, saved loops, rolls, slicer,
 loops, manual loop, beat jumps, sampler, beat grid, perform, options), Color FX, Mix FX, a master
-effect. The browser searches the catalogue (Enter) and lists folders of this computer
+effect, stems (`lfly_core::stems`, the model is downloaded on first use), AUTOPILOT
+(`src/autopilot.rs`) and a video window (`src/video.rs`). The browser searches the catalogue (Enter) and lists folders of this computer
 (`src/local_music.rs`); songs drag onto a deck. Tests: `LFLY_CONSOLE_LOAD=<s>`,
 `LFLY_CONSOLE_STEPS=…`, `LFLY_CONSOLE_FOLDER=<dir>`, `LFLY_CONSOLE_SEARCH="<s>@<q>"` (HANDOFF
-item 15). Not built: headphone cueing, key shift, stems.
+item 15). Not built: headphone cueing, key shift.
 
 ## Port status
 
@@ -75,7 +76,8 @@ so), the keyboard shortcuts and the mouse's back/forward buttons, the system's m
 Linux, checked on a private bus; on Windows tied to the window's HWND, compile-checked only) and
 Discord's "listening to", the YouTube Music account the Tauri app signed in (personal Home,
 the account's playlists in the sidebar and the library's "YouTube Music" filter, likes sent to
-YouTube Music, Settings > Account with "Esci"; signing in still needs the Tauri app's web view;
+YouTube Music, Settings > Account with "Esci"; signing in opens a window of the `lfly-web` helper,
+`web/`;
 test runs leave the account out unless `LFLY_ACCOUNT_TEST=1`), the window's size and maximized state kept across launches (store key
 `native-window`; Tauri keeps none), the phone's sleep timer in the full player's menu (15 to 90 minutes or the end of the song;
 the Tauri app has none), the phone's playback speed in the same menu (0.5 to 2×, the pitch kept:
@@ -94,8 +96,8 @@ native windows over loopback with `LFLY_CONNECT_PORT`/`LFLY_CONNECT_FOLLOW`, not
 downloads (the Scaricati page, the hero's download ring, the menu's
 "Scarica", the sidebar entry, the library's filter, Settings > Spazio; `examples/downloads.rs`
 downloads a song end to end into `LFLY_DOWNLOADS_DIR`), the heart (saved to
-favorites.json as the Tauri app saves it, read again first; Drive backup and library sync are
-not told yet, as Tauri's `library_save` does), the shared player (queue, gapless preload,
+favorites.json as the Tauri app saves it, read again first), the library kept the same on every
+device over LFly Connect and Google Drive (`src/sync.rs`), updates from GitHub (`src/updater.rs`), the shared player (queue, gapless preload,
 expired-URL retry), Liquid Glass on wgpu (checked against Chromium) and Direct3D 11 (not run
 yet).
 
@@ -115,8 +117,9 @@ afterwards. Analyses are kept in the data folder (`lfly/automix`). AUTO's effect
 outgoing deck (lfly-mix `effects.rs`): REVERB_FADE's reverb and ROLL_DROP's loop roll. ECHO_OUT's
 echo is ported too, but AUTO only picks it off the beat, and the desktop mixes on the beat or not at
 all, so it is never heard yet. Unlike the phone, the incoming song eases back to its tempo only once
-the reverb's tail (3.5 s) has rung out. Not ported yet: the jogwheel and the noise riser (Playlist
-Mix's only), Playlist Mix and the DJ. The model is built in only where ONNX
+the reverb's tail (3.5 s) has rung out. Playlist Mix
+(lfly-core `playlist_mix.rs`) and the DJ (`dj/`, its lines as captions) are here too. Not ported yet:
+the jogwheel and the noise riser (Playlist Mix's only), the DJ's voice. The model is built in only where ONNX
 Runtime ships a build (not for windows-gnu); elsewhere Automix falls back to a crossfade.
 
 Known differences, from what GPUI can draw: the lyrics' soft edge sweeps letter by letter (no
@@ -130,13 +133,7 @@ Songs played here go into history.json as in Tauri (not in test runs: `LFLY_MUTE
 (Tauri: a `<select>`); the full player's output menu lists this computer's devices, not yet
 LFly Connect's.
 
-To do, in this order (each screen: its Tauri commands into lfly-core, the Svelte file with its
-CSS numbers, a screenshot against `mock.html` in Chromium):
-
-1. Custom themes, Spicetify and its marketplace.
-2. Library sync over LFly Connect, Google Drive, YouTube Music sign-in (a short-lived webview
-   helper process: GPUI has no webview).
-3. Installers (the Tauri bundler made them), and macOS (Metal glass) if it stays.
+To do: custom themes, Spicetify and its marketplace, Party.
 
 Cannot be ported: a Spicetify `user.css` imported as a theme (arbitrary CSS needs a web
 engine). Its colours (`color.ini`) can.

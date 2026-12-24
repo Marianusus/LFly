@@ -1,6 +1,8 @@
 # LFly per computer
 
-L'app desktop di LFly per Linux, Windows e macOS. Il cuore è in Rust (player audio, YouTube Music, LFly Connect); la finestra è Tauri 2 con un'interfaccia Svelte 5.
+L'app desktop di LFly per Linux, Windows e macOS. Il cuore è in Rust (player audio, YouTube Music, LFly Connect).
+
+**L'app pubblicata è [`native/`](native/README.md)**, con la finestra disegnata da GPUI. Questa pagina descrive la prima app, in `app/`: finestra Tauri 2 con un'interfaccia Svelte 5, tenuta come riferimento.
 
 ## Avvio in sviluppo
 
