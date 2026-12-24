@@ -269,6 +269,19 @@ open class StreamResolver(
 
     var dynamicStreamProber: (suspend (url: String) -> Boolean)? = null
 
+    /** What a server answers when it is asked for the first bytes of a stream. */
+    internal enum class StreamCheck {
+        PLAYABLE,
+
+        /** It wants a session (401 or 403): that is so for all its songs, not only for this one. */
+        LOCKED,
+
+        BROKEN
+    }
+
+    /** Test seam: when set, says what the server answers. */
+    internal var streamCheckOverride: (suspend (url: String) -> StreamCheck)? = null
+
     /**
      * Test seam: when set, overrides YouTube Music InnerTube (/player) resolution for yt_ tracks.
      */
@@ -355,6 +368,9 @@ open class StreamResolver(
 
     private val sourcePauses = Pauses<EndpointType>(REFUSED_PAUSE_MS, clock)
 
+    /** Monochrome's instances that find songs and serve none of them. */
+    private val lockedInstances = Pauses<String>(MONOCHROME_PAUSE_MS, clock)
+
     /** Grows with every change of network: a failure met on the old one says nothing about the new. */
     private val networkChanges = AtomicInteger()
 
@@ -362,6 +378,7 @@ open class StreamResolver(
     fun onNetworkChanged() {
         networkChanges.incrementAndGet()
         sourcePauses.clear()
+        lockedInstances.clear()
         failedSearches.clear()
         jioSaavnFallbackClient.clearPauses()
         cobaltAudioResolver.clearPauses()
@@ -754,7 +771,11 @@ open class StreamResolver(
             if (!reported) sourcePauses.giveBack(source.type)
         }
         val stream = result?.getOrNull() ?: return null
-        if (stream.url.isBlank() || !isStreamPlayable(stream.url)) return null
+        val check = checkStream(stream.url)
+        if (check == StreamCheck.LOCKED && source.type == EndpointType.MONOCHROME && network == networkChanges.get()) {
+            leaveLockedInstance(stream.url)
+        }
+        if (check != StreamCheck.PLAYABLE) return null
         Log.i(TAG, "★ ${source.type} resolved in ${clock() - start}ms -> ${stream.url} (${stream.bitrate}kbps)")
         return stream.copy(isPreview = false)
     }
@@ -802,7 +823,8 @@ open class StreamResolver(
     /** Monochrome's guardrails (score >= 75, artist compatibility, same length) are enforced inside the client. */
     private fun monochromeSource(cleanTitle: String, cleanArtist: String, durationMs: Long, quality: AudioQuality) =
         Source(EndpointType.MONOCHROME, refusedPauseMs = MONOCHROME_PAUSE_MS, silentPauseMs = MONOCHROME_PAUSE_MS) {
-            monochromeApiClient.updateInstances(apiHealthManager.getActiveMirrors(EndpointType.MONOCHROME))
+            val instances = apiHealthManager.getActiveMirrors(EndpointType.MONOCHROME)
+            monochromeApiClient.updateInstances(instances.filterNot { lockedInstances.isPaused(it) }.ifEmpty { instances })
             monochromeApiClient.resolveStream(
                 title = cleanTitle,
                 artist = cleanArtist,
@@ -810,6 +832,20 @@ open class StreamResolver(
                 durationMs = durationMs
             )
         }
+
+    /**
+     * The instance that gave [url] finds songs and serves none of them, as Monochrome's do since they
+     * ask for a session (December 2026): searching on it only delays the start of every song. The next
+     * song asks the others; once there are none left Monochrome is as good as down.
+     */
+    private fun leaveLockedInstance(url: String) {
+        val instance = url.substringBefore("/track/")
+        lockedInstances.start(instance, MONOCHROME_PAUSE_MS)
+        Log.w(TAG, "$instance wants a session for its streams: left alone for ${MONOCHROME_PAUSE_MS / 60_000} min")
+        if (apiHealthManager.getActiveMirrors(EndpointType.MONOCHROME).all { lockedInstances.isPaused(it) }) {
+            sourcePauses.start(EndpointType.MONOCHROME, MONOCHROME_PAUSE_MS)
+        }
+    }
 
     private suspend fun resolveMonochromeDirect(
         cleanTitle: String,
@@ -1121,21 +1157,19 @@ open class StreamResolver(
      * Validates that an audio stream URL is reachable, full-length, and does not return HTTP 403 Forbidden.
      * Direct GoogleVideo URLs with IP binding are range-probed with the VISIONOS client headers.
      */
-    open suspend fun isStreamPlayable(url: String): Boolean = withContext(dispatcher) {
-        if (url.isBlank() || isDeezerPreviewUrl(url)) return@withContext false
-        if (dynamicStreamProber != null) {
-            return@withContext dynamicStreamProber!!.invoke(url)
+    open suspend fun isStreamPlayable(url: String): Boolean = checkStream(url) == StreamCheck.PLAYABLE
+
+    private suspend fun checkStream(url: String): StreamCheck = withContext(dispatcher) {
+        if (url.isBlank() || isDeezerPreviewUrl(url)) return@withContext StreamCheck.BROKEN
+        streamCheckOverride?.let { return@withContext it(url) }
+        val playable = when {
+            dynamicStreamProber != null -> dynamicStreamProber!!.invoke(url)
+            streamProber != null -> streamProber.invoke(url)
+            isDirectGoogleVideoUrl(url) -> probeGoogleVideoUrl(url)
+            isTestFixtureUrl(url) -> true
+            else -> return@withContext probeStream(url)
         }
-        if (streamProber != null) {
-            return@withContext streamProber.invoke(url)
-        }
-        if (isDirectGoogleVideoUrl(url)) {
-            return@withContext probeGoogleVideoUrl(url)
-        }
-        if (isTestFixtureUrl(url)) {
-            return@withContext true
-        }
-        probeStreamUrl(url)
+        if (playable) StreamCheck.PLAYABLE else StreamCheck.BROKEN
     }
 
     private fun isDirectGoogleVideoUrl(url: String): Boolean {
@@ -1195,7 +1229,7 @@ open class StreamResolver(
                 url.contains("audio.opus")
     }
 
-    open suspend fun probeStreamUrl(url: String, timeoutMs: Long = 2000L): Boolean = withContext(dispatcher) {
+    internal suspend fun probeStream(url: String, timeoutMs: Long = 2000L): StreamCheck = withContext(dispatcher) {
         try {
             val req = Request.Builder()
                 .url(url)
@@ -1211,14 +1245,14 @@ open class StreamResolver(
                 .build()
             probeClient.newCall(req).awaitResponse().use { response ->
                 val code = response.code
-                if (code == 403 || code >= 400) {
+                if (code >= 400) {
                     Log.w(TAG, "Stream probe rejected with HTTP $code for $url")
-                    return@withContext false
+                    return@withContext if (code == 401 || code == 403) StreamCheck.LOCKED else StreamCheck.BROKEN
                 }
                 val contentType = response.header("Content-Type").orEmpty().lowercase()
                 if (contentType.contains("text/html") || contentType.contains("text/plain") || contentType.contains("application/json")) {
                     Log.w(TAG, "Stream probe returned non-media text/html ($contentType) for $url")
-                    return@withContext false
+                    return@withContext StreamCheck.BROKEN
                 }
                 val isAudioOrMedia = contentType.contains("audio") ||
                         contentType.contains("video") ||
@@ -1227,20 +1261,20 @@ open class StreamResolver(
                         contentType.contains("application/vnd.apple.mpegurl")
                 if (!isAudioOrMedia) {
                     Log.w(TAG, "Stream probe returned non-audio contentType ($contentType) for $url")
-                    return@withContext false
+                    return@withContext StreamCheck.BROKEN
                 }
                 val contentLength = response.header("Content-Length")?.toLongOrNull() ?: -1L
                 if (contentLength in 1..1024L) {
                     Log.w(TAG, "Stream probe returned tiny payload ($contentLength bytes) for $url")
-                    return@withContext false
+                    return@withContext StreamCheck.BROKEN
                 }
-                response.isSuccessful || code == 206
+                if (response.isSuccessful) StreamCheck.PLAYABLE else StreamCheck.BROKEN
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Stream probe error for $url: ${e.message}")
-            false
+            StreamCheck.BROKEN
         }
     }
 

@@ -57,12 +57,14 @@ class StreamSearchTest {
             }
         }
 
+        val monochromeClient = object : MonochromeApiClient() {
+            override suspend fun resolveStream(title: String, artist: String, preferredQuality: AudioQuality, durationMs: Long?, isrc: String?) =
+                request("monochrome") { monochrome() }
+        }
+
         val resolver = StreamResolver(
             apiHealthManager = health,
-            monochromeApiClient = object : MonochromeApiClient() {
-                override suspend fun resolveStream(title: String, artist: String, preferredQuality: AudioQuality, durationMs: Long?, isrc: String?) =
-                    request("monochrome") { monochrome() }
-            },
+            monochromeApiClient = monochromeClient,
             jioSaavnFallbackClient = object : JioSaavnFallbackClient() {
                 override suspend fun resolveStream(title: String, artist: String, preferredQuality: AudioQuality, durationMs: Long?) =
                     request("jiosaavn") { jioSaavn() }
@@ -105,6 +107,26 @@ class StreamSearchTest {
             invidious = { delay(900); refused() }
             cobalt = { delay(2_140); refused() }
             piped = { awaitCancellation() }
+        }
+
+        /** Monochrome finds every song on the first of its instances; those of [locked] refuse to serve it. */
+        fun monochromeLockedOn(locked: (instance: String) -> Boolean) {
+            youTube = { delay(1_000); stream("yt") }
+            monochrome = {
+                delay(1_900)
+                Result.success(stream("mono").copy(url = monochromeClient.getInstances().first() + "/track/7"))
+            }
+            resolver.streamCheckOverride = { url ->
+                val refused = "/track/" in url && locked(url.substringBefore("/track/"))
+                if (refused) StreamResolver.StreamCheck.LOCKED else StreamResolver.StreamCheck.PLAYABLE
+            }
+        }
+
+        /** How long each of [songs] takes to start. */
+        suspend fun waits(songs: IntRange, source: PlaybackSource): List<Long> = songs.map {
+            val start = test.currentTime
+            assertNotNull(play(it, source))
+            test.currentTime - start
         }
 
         /**
@@ -572,6 +594,45 @@ class StreamSearchTest {
         phone.play(2, PlaybackSource.MONOCHROME)
 
         assertEquals(1, phone.times("monochrome"))
+    }
+
+    // ---- a Monochrome that finds songs and serves none
+
+    /** Since its instances ask for a session every song waited for a search that could not help it. */
+    @Test
+    fun `a Monochrome that wants a session does not delay every song`() = runTest {
+        for ((source, slow) in mapOf(PlaybackSource.AUTO to 1_900L, PlaybackSource.MONOCHROME to 2_900L)) {
+            val phone = Phone(this).apply { monochromeLockedOn { true } }
+
+            assertEquals("one song for each instance, then none", listOf(slow, slow, slow, 1_000L, 1_000L), phone.waits(1..5, source))
+            assertEquals(3, phone.times("monochrome"))
+
+            // It works again ten minutes later: the songs come from it as before.
+            delay(StreamResolver.MONOCHROME_PAUSE_MS)
+            phone.monochromeLockedOn { false }
+            assertEquals("mono", phone.play(6, source)?.provider)
+        }
+    }
+
+    @Test
+    fun `an instance that serves its songs is used in place of the locked one`() = runTest {
+        val phone = Phone(this)
+        val locked = phone.health.getActiveMirrors(EndpointType.MONOCHROME).first()
+        phone.monochromeLockedOn { it == locked }
+
+        assertEquals("YouTube Music", phone.play(1, PlaybackSource.AUTO)?.provider)
+        assertEquals(listOf("mono", "mono"), (2..3).map { phone.play(it, PlaybackSource.AUTO)?.provider })
+    }
+
+    @Test
+    fun `a locked Monochrome is asked again on another network`() = runTest {
+        val phone = Phone(this).apply { monochromeLockedOn { true } }
+        phone.waits(1..4, PlaybackSource.AUTO)
+        assertEquals(3, phone.times("monochrome"))
+
+        phone.resolver.onNetworkChanged()
+        phone.waits(5..5, PlaybackSource.AUTO)
+        assertEquals(4, phone.times("monochrome"))
     }
 
     // ---- never more requests to YouTube than before

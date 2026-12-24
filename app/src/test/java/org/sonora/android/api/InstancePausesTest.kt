@@ -70,6 +70,24 @@ class InstancePausesTest {
     }
 
     @Test
+    fun `a server that wants a session is told from one that lacks the song`() = runBlocking {
+        val resolver = StreamResolver()
+        val answers = listOf("401 Unauthorized", "403 Forbidden", "404 Not Found", "503 Service Unavailable", "200 OK")
+            .associateWith { resolver.probeStream(instance(it).url + "/track/7") }
+
+        assertEquals(
+            mapOf(
+                "401 Unauthorized" to StreamResolver.StreamCheck.LOCKED,
+                "403 Forbidden" to StreamResolver.StreamCheck.LOCKED,
+                "404 Not Found" to StreamResolver.StreamCheck.BROKEN,
+                "503 Service Unavailable" to StreamResolver.StreamCheck.BROKEN,
+                "200 OK" to StreamResolver.StreamCheck.BROKEN // not a song: it has no audio type
+            ),
+            answers
+        )
+    }
+
+    @Test
     fun `with all instances on pause only the one paused longest is asked`() = runBlocking {
         val first = instance("403 Forbidden")
         val second = instance("403 Forbidden")
