@@ -1773,6 +1773,7 @@ class SonoraViewModel @JvmOverloads constructor(
 
     fun closePartySheet() {
         _isPartySheetOpen.value = false
+        partyManager.stopBrowsing()
     }
 
     fun createParty() {

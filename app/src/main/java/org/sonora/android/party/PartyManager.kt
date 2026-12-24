@@ -25,9 +25,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.sonora.android.api.Track
 import org.sonora.android.playback.PartyTransportAction
 import org.sonora.android.playback.PlaybackManager
@@ -52,6 +55,9 @@ data class PartyState(
     val syncReady: Boolean = false,
     val nudgeMs: Long = 0L,
     val status: String? = null,
+    /** Looking for Parties nearby: not being in one yet, so [role] stays [PartyRole.IDLE]. */
+    val scanning: Boolean = false,
+    /** Opening a Party, or connecting to one. */
     val busy: Boolean = false,
     val error: String? = null
 ) {
@@ -66,7 +72,11 @@ data class PartyState(
  * list) and connect. Only control metadata travels the wire — every device
  * resolves and plays the audio itself, so no audio is ever relayed.
  */
-class PartyManager private constructor(private val context: Context) {
+class PartyManager internal constructor(
+    context: Context,
+    private val connections: ConnectionsClient,
+    private val playback: PlaybackManager
+) {
 
     companion object {
         private const val TAG = "PartyManager"
@@ -76,6 +86,7 @@ class PartyManager private constructor(private val context: Context) {
         private const val PING_INTERVAL_MS = 5_000L
         private const val PING_BURST_MS = 300L
         private const val PING_BURST_MAX = 20
+        private const val CODE_SEARCH_MS = 20_000L
         private const val PREFS = "sonora_party"
         private const val KEY_NUDGE = "nudge_ms"
 
@@ -84,13 +95,13 @@ class PartyManager private constructor(private val context: Context) {
 
         fun getInstance(context: Context): PartyManager =
             instance ?: synchronized(this) {
-                instance ?: PartyManager(context.applicationContext).also { instance = it }
+                instance ?: context.applicationContext.let { app ->
+                    PartyManager(app, Nearby.getConnectionsClient(app), PlaybackManager.getInstance(app))
+                }.also { instance = it }
             }
     }
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-    private val connections: ConnectionsClient = Nearby.getConnectionsClient(context)
-    private val playback: PlaybackManager = PlaybackManager.getInstance(context)
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val clock = SyncClock()
 
@@ -109,6 +120,12 @@ class PartyManager private constructor(private val context: Context) {
     private var hostLoopJob: Job? = null
     private var pingJob: Job? = null
     private var alignJob: Job? = null
+
+    /** Looks for the Party with the code the listener gave. */
+    private var joinJob: Job? = null
+
+    /** The list of nearby Parties is on screen: the search goes on whatever else ends. */
+    private var browsing = false
     private var seq = 0L
     private var lastHostPlaying = false
     private var connectingEndpointId: String? = null
@@ -123,6 +140,7 @@ class PartyManager private constructor(private val context: Context) {
 
     fun startHosting() {
         if (_state.value.role != PartyRole.IDLE) return
+        stopDiscovery()
         val code = PartyCode.generate()
         _state.update { it.copy(role = PartyRole.HOST, code = code, busy = true, error = null, status = null) }
         guests.clear()
@@ -135,62 +153,85 @@ class PartyManager private constructor(private val context: Context) {
             }
             .addOnFailureListener { e ->
                 Log.w(TAG, "startAdvertising failed", e)
-                resetToIdle(e.message)
+                resetToIdle(e.message ?: "failed")
             }
     }
 
+    /** Lists the Parties nearby in [discovered]. The phone's own music and queue are not touched yet. */
     fun startDiscovery() {
-        if (_state.value.role != PartyRole.IDLE) return
-        _state.update { it.copy(role = PartyRole.GUEST, busy = true, error = null, status = null) }
+        browsing = true
+        scan()
+    }
+
+    private fun scan() {
+        if (_state.value.role != PartyRole.IDLE || _state.value.scanning) return
+        _state.update { it.copy(scanning = true, error = null, status = null) }
         _discovered.value = emptyList()
         val options = DiscoveryOptions.Builder().setStrategy(STRATEGY).build()
         connections.startDiscovery(SERVICE_ID, discoveryCallback, options)
-            .addOnSuccessListener { _state.update { it.copy(busy = false) } }
             .addOnFailureListener { e ->
                 Log.w(TAG, "startDiscovery failed", e)
-                resetToIdle(e.message)
+                stopDiscovery()
+                _state.update { it.copy(error = e.message ?: "failed") }
             }
     }
 
     fun stopDiscovery() {
-        if (_state.value.role != PartyRole.GUEST) return
+        browsing = false
+        joinJob?.cancel()
+        joinJob = null
+        if (!_state.value.scanning) return
         connections.stopDiscovery()
         _discovered.value = emptyList()
-        resetToIdle(null)
+        _state.update { it.copy(scanning = false) }
+    }
+
+    /** The list is no longer on screen: only a Party being joined is still looked for. */
+    fun stopBrowsing() {
+        browsing = false
+        stopScanIfUnneeded()
+    }
+
+    private fun stopScanIfUnneeded() {
+        if (!browsing && joinJob?.isActive != true && connectingEndpointId == null) stopDiscovery()
     }
 
     /** Connects to a specific discovered host. */
     fun join(endpointId: String) {
-        if (_state.value.role != PartyRole.GUEST) startDiscovery()
+        if (_state.value.role != PartyRole.IDLE || connectingEndpointId != null) return
         connectingEndpointId = endpointId
         _state.update { it.copy(busy = true, status = null, error = null) }
         connections.requestConnection(localName(), endpointId, connectionCallback)
             .addOnFailureListener { e ->
                 Log.w(TAG, "requestConnection failed", e)
-                _state.update { it.copy(busy = false, error = e.message) }
+                notJoined(endpointId, e.message)
             }
+    }
+
+    private fun notJoined(endpointId: String, reason: String?) {
+        if (connectingEndpointId != endpointId) return
+        connectingEndpointId = null
+        _state.update { it.copy(busy = false, error = reason ?: "failed") }
+        stopScanIfUnneeded()
     }
 
     /** Connects to a host after a QR scan or a typed code. */
     fun joinByCode(code: String): Boolean {
         val normalized = PartyCode.normalize(code) ?: return false
-        val match = _discovered.value.firstOrNull { it.code == normalized }
-        if (match != null) {
-            join(match.endpointId)
-            return true
-        }
-        // Not discovered yet: keep scanning and auto-join the first match.
-        if (_state.value.role != PartyRole.GUEST) startDiscovery()
-        scope.launch {
-            repeat(40) {
-                val found = _discovered.value.firstOrNull { it.code == normalized }
-                if (found != null) {
-                    join(found.endpointId)
-                    return@launch
-                }
-                delay(500)
+        if (_state.value.role != PartyRole.IDLE) return true
+        joinJob?.cancel()
+        scan()
+        joinJob = scope.launch {
+            val found = withTimeoutOrNull(CODE_SEARCH_MS) {
+                _discovered.mapNotNull { list -> list.firstOrNull { it.code == normalized } }.first()
             }
-            _state.update { it.copy(error = "code_not_found") }
+            joinJob = null
+            if (found != null) {
+                join(found.endpointId)
+            } else {
+                _state.update { it.copy(error = "code_not_found") }
+                stopScanIfUnneeded()
+            }
         }
         return true
     }
@@ -242,6 +283,10 @@ class PartyManager private constructor(private val context: Context) {
     private val connectionCallback = object : ConnectionLifecycleCallback() {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
             Log.i(TAG, "Connection initiated with ${info.endpointName}")
+            if (_state.value.role != PartyRole.HOST && endpointId != connectingEndpointId) {
+                connections.rejectConnection(endpointId)
+                return
+            }
             connections.acceptConnection(endpointId, payloadCallback)
                 .addOnFailureListener { e -> Log.w(TAG, "acceptConnection failed", e) }
         }
@@ -249,25 +294,24 @@ class PartyManager private constructor(private val context: Context) {
         override fun onConnectionResult(endpointId: String, resolution: ConnectionResolution) {
             if (!resolution.status.isSuccess) {
                 Log.w(TAG, "Connection to $endpointId failed: ${resolution.status.statusMessage}")
-                _state.update { it.copy(busy = false, error = resolution.status.statusMessage) }
+                // A guest that could not get in is no trouble of the host's.
+                notJoined(endpointId, resolution.status.statusMessage)
                 return
             }
-            when (_state.value.role) {
-                PartyRole.HOST -> {
-                    // The guest introduces itself with a Hello; the peer is added then.
-                    _state.update { it.copy(busy = false) }
-                }
-                PartyRole.GUEST -> {
+            when {
+                // The guest introduces itself with a Hello; the peer is added then.
+                _state.value.role == PartyRole.HOST -> Unit
+                endpointId == connectingEndpointId -> {
+                    connectingEndpointId = null
+                    stopDiscovery()
                     hostEndpointId = endpointId
-                    connections.stopDiscovery()
-                    _discovered.value = emptyList()
-                    _state.update { it.copy(busy = false) }
+                    _state.update { it.copy(role = PartyRole.GUEST, busy = false) }
                     send(endpointId, PartyMessage.Hello(_state.value.selfNick))
                     startGuestLoops()
                 }
-                else -> {}
+                // Nobody waits for it any more.
+                else -> connections.disconnectFromEndpoint(endpointId)
             }
-            connectingEndpointId = null
         }
 
         override fun onDisconnected(endpointId: String) {
@@ -590,6 +634,8 @@ class PartyManager private constructor(private val context: Context) {
         hostLoopJob?.cancel(); hostLoopJob = null
         pingJob?.cancel(); pingJob = null
         alignJob?.cancel(); alignJob = null
+        joinJob?.cancel(); joinJob = null
+        browsing = false
         pendingState = null
         lastRawState = null
         hostEndpointId = null

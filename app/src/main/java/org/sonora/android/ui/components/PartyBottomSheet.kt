@@ -159,6 +159,7 @@ fun PartyBottomSheet(
         ) {
             PartyHeader(
                 role = state.role,
+                scanning = state.scanning,
                 busy = state.busy
             )
 
@@ -166,6 +167,7 @@ fun PartyBottomSheet(
                 role = state.role,
                 guestCount = state.guests.size,
                 discoveredCount = discovered.size,
+                scanning = state.scanning,
                 busy = state.busy,
                 syncReady = state.syncReady
             )
@@ -222,6 +224,7 @@ fun PartyBottomSheet(
 @Composable
 private fun PartyHeader(
     role: PartyRole,
+    scanning: Boolean,
     busy: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -247,13 +250,15 @@ private fun PartyHeader(
             )
         }
 
-        if (role != PartyRole.IDLE || busy) {
+        if (role != PartyRole.IDLE || scanning || busy) {
             LivePill(
-                label = if (busy && role == PartyRole.IDLE) {
-                    stringResource(R.string.party_scanning)
-                } else {
-                    stringResource(R.string.party_live)
-                },
+                label = stringResource(
+                    when {
+                        role != PartyRole.IDLE -> R.string.party_live
+                        busy -> R.string.party_connecting
+                        else -> R.string.party_scanning
+                    }
+                ),
                 showDot = true
             )
         }
@@ -313,6 +318,7 @@ private fun PartyRadarCard(
     role: PartyRole,
     guestCount: Int,
     discoveredCount: Int,
+    scanning: Boolean,
     busy: Boolean,
     syncReady: Boolean,
     modifier: Modifier = Modifier
@@ -354,7 +360,8 @@ private fun PartyRadarCard(
             pluralStringResource(R.plurals.party_listening_count, guestCount, guestCount)
         role == PartyRole.GUEST ->
             stringResource(if (syncReady) R.string.party_synced else R.string.party_syncing)
-        busy -> stringResource(R.string.party_scanning)
+        busy -> stringResource(R.string.party_connecting)
+        scanning -> stringResource(R.string.party_scanning)
         else -> stringResource(R.string.party_ready)
     }
 
@@ -579,7 +586,7 @@ private fun PartyIdleContent(
                 color = Color.White.copy(alpha = 0.50f),
                 modifier = Modifier.weight(1f)
             )
-            if (state.busy) {
+            if (state.busy || state.scanning) {
                 CircularProgressIndicator(
                     color = scheme.accent,
                     strokeWidth = 1.8.dp,
@@ -587,7 +594,7 @@ private fun PartyIdleContent(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = stringResource(R.string.party_scanning),
+                    text = stringResource(if (state.busy) R.string.party_connecting else R.string.party_scanning),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                     color = Color.White.copy(alpha = 0.48f)
                 )
@@ -603,13 +610,13 @@ private fun PartyIdleContent(
             }
         }
 
-        if (discovered.isNotEmpty()) {
-            discovered.forEach { party ->
-                NearbyPartyRow(
-                    party = party,
-                    onJoin = { onJoin(party.endpointId) }
-                )
-            }
+        discovered.forEach { party ->
+            NearbyPartyRow(
+                party = party,
+                onJoin = { onJoin(party.endpointId) }
+            )
+        }
+        if (state.scanning) {
             TextButton(
                 onClick = onStopScan,
                 colors = ButtonDefaults.textButtonColors(contentColor = Color.White.copy(alpha = 0.55f))
