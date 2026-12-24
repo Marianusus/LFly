@@ -98,6 +98,9 @@ import org.sonora.android.ui.haptics.rememberLFlyHaptics
 import org.sonora.android.ui.rememberLivePosition
 import org.sonora.android.ui.spicyFadeEdges
 import org.sonora.android.ui.spicyWords
+import org.sonora.android.ui.LYRICS_INTRO_MS
+import org.sonora.android.ui.lyricsIdentity
+import org.sonora.android.ui.lyricsListIndex
 import org.sonora.android.ui.theme.LFlyFont
 import org.sonora.android.ui.theme.LocalMotionPreferences
 import org.sonora.android.ui.theme.interTracking
@@ -498,12 +501,17 @@ private fun GeminiSyncedLyricsList(
         }
     }
 
-    LaunchedEffect(activeIndex) {
-        if (activeIndex < 0) return@LaunchedEffect
-        if (SystemClock.elapsedRealtime() < followPausedUntil) return@LaunchedEffect
+    // Another song's words start from where that song is, wherever the finger had left the old ones.
+    val song = remember(lines) { lyricsIdentity(lines) }
+    LaunchedEffect(song) { followPausedUntil = 0L }
 
-        val introOffset = if ((lines.firstOrNull()?.timeMs ?: 0L) > 3_000L) 1 else 0
-        val targetListIndex = activeIndex + introOffset
+    LaunchedEffect(activeIndex, lines) {
+        if (SystemClock.elapsedRealtime() < followPausedUntil) return@LaunchedEffect
+        val targetListIndex = lyricsListIndex(lines, activeIndex)
+        if (targetListIndex == null) {
+            listState.scrollToItem(0)
+            return@LaunchedEffect
+        }
 
         val viewport = listState.layoutInfo.viewportSize.height
         if (viewport <= 0) {
@@ -551,7 +559,7 @@ private fun GeminiSyncedLyricsList(
         contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 56.dp, bottom = 160.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        if (introMs > 3_000L) {
+        if (introMs > LYRICS_INTRO_MS) {
             item(key = "intro") {
                 val intro = activeIndex < 0
                 SpicyInterlude(

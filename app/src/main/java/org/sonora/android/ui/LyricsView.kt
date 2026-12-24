@@ -136,6 +136,19 @@ import kotlin.math.abs
 private const val LYRICS_ANCHOR_FRACTION = 0.33f
 private const val FOLLOW_RESUME_DELAY_MS = 3_000L
 
+/** A first line later than this has the intro's dots before it, as a row of their own. */
+internal const val LYRICS_INTRO_MS = 3_000L
+
+/** The row of the lyrics list with line [activeIndex] on it; null before the first line. */
+internal fun lyricsListIndex(lines: List<LyricLine>, activeIndex: Int): Int? = when {
+    activeIndex < 0 -> null
+    (lines.firstOrNull()?.timeMs ?: 0L) > LYRICS_INTRO_MS -> activeIndex + 1
+    else -> activeIndex
+}
+
+/** Tells one song's words from another's: a translation that arrives later does not change it. */
+internal fun lyricsIdentity(lines: List<LyricLine>): Int = lines.fold(lines.size) { sum, line -> (sum * 31 + line.timeMs.hashCode()) * 31 + line.text.hashCode() }
+
 @Composable
 fun LyricsView(
     track: Track?,
@@ -592,23 +605,32 @@ private fun SyncedLyricsList(
         }
     }
 
-    // Keep the active line anchored at a fixed fraction of the viewport (a bit above center),
-    // with a single short animated nudge per line change.
-    LaunchedEffect(activeIndex) {
-        if (activeIndex < 0) return@LaunchedEffect
-        if (SystemClock.elapsedRealtime() < followPausedUntil) return@LaunchedEffect
+    // Another song's words start from where that song is, wherever the finger had left the old ones.
+    val song = remember(lines) { lyricsIdentity(lines) }
+    LaunchedEffect(song) { followPausedUntil = 0L }
 
-        val viewport = listState.layoutInfo.viewportSize.height
-        if (viewport <= 0) {
-            listState.scrollToItem(activeIndex)
+    // Keep the active line anchored at a fixed fraction of the viewport (a bit above center),
+    // with a single short animated nudge per line change. A translation that arrives makes the
+    // lines taller, so the place is taken again then too.
+    LaunchedEffect(activeIndex, lines) {
+        if (SystemClock.elapsedRealtime() < followPausedUntil) return@LaunchedEffect
+        val target = lyricsListIndex(lines, activeIndex)
+        if (target == null) {
+            listState.scrollToItem(0)
             return@LaunchedEffect
         }
 
-        var item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeIndex }
+        val viewport = listState.layoutInfo.viewportSize.height
+        if (viewport <= 0) {
+            listState.scrollToItem(target)
+            return@LaunchedEffect
+        }
+
+        var item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }
         if (item == null) {
             // Not composed yet (seek/fast jump): bring it in, then measure for real.
-            listState.animateScrollToItem(activeIndex)
-            item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeIndex }
+            listState.animateScrollToItem(target)
+            item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }
         }
 
         if (item != null) {
@@ -634,7 +656,7 @@ private fun SyncedLyricsList(
             verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
             // The intro: dots until the first line, when it comes after a few seconds.
-            if (introMs > 3_000L) {
+            if (introMs > LYRICS_INTRO_MS) {
                 item(key = "intro") {
                     val intro = activeIndex < 0
                     SpicyInterlude(0L, introMs, if (intro) position.value else 0L, active = intro, reduceMotion = motion.reduceMotion)
