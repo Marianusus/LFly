@@ -11,11 +11,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertTrue
 import org.sonora.android.api.ApiHealthManager
 import org.sonora.android.api.AudioQuality
@@ -133,7 +135,9 @@ internal class TestPlayback : AutoCloseable {
     }
 
     override fun close() {
-        (PlaybackManager::class.java.getDeclaredField("managerScope").apply { isAccessible = true }.get(manager) as CoroutineScope).cancel()
+        val scope = PlaybackManager::class.java.getDeclaredField("managerScope").apply { isAccessible = true }.get(manager) as CoroutineScope
+        // What is still at work on another thread ends on Main: it must find it there.
+        runBlocking { withTimeoutOrNull(10_000) { scope.coroutineContext.job.cancelAndJoin() } }
         Dispatchers.resetMain()
         main.close()
         setField(null, StreamResolver::class.java, "instance", null)

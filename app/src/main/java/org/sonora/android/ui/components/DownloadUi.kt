@@ -26,6 +26,8 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.sonora.android.R
@@ -114,6 +116,8 @@ fun DownloadIconButton(
         modifier = modifier
             .size(buttonSize)
             .graphicsLayer { translationX = shake.value * density }
+            // Here and not on the icons: the ring of a download under way has none.
+            .semantics { contentDescription = description }
     ) {
         // Each state swaps in with a small pop: the done check lands with one soft bounce.
         AnimatedContent(
@@ -148,21 +152,21 @@ fun DownloadIconButton(
 
             DownloadStatus.DOWNLOADED -> Icon(
                 imageVector = Icons.Default.DownloadDone,
-                contentDescription = description,
+                contentDescription = null,
                 tint = accent,
                 modifier = Modifier.size(iconSize)
             )
 
             DownloadStatus.FAILED -> Icon(
                 imageVector = Icons.Default.Refresh,
-                contentDescription = description,
+                contentDescription = null,
                 tint = Color(0xFFE57373),
                 modifier = Modifier.size(iconSize)
             )
 
             DownloadStatus.NONE -> Icon(
                 imageVector = Icons.Default.Download,
-                contentDescription = description,
+                contentDescription = null,
                 tint = tint,
                 modifier = Modifier.size(iconSize)
             )

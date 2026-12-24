@@ -11,6 +11,8 @@
     <string name="search_category_albums">Album</string>
     <string name="search_category_playlists">Playlist</string>
 
+    <string name="search_failed_title">Ricerca non riuscita</string>
+    <string name="search_failed_message">Controlla la connessione: la ricerca riparte appena torna</string>
     <string name="search_empty_results_title">Nessun risultato</string>
     <string name="search_empty_results_message">Nessun risultato trovato per \"%1$s\"</string>
     <string name="search_empty_tracks_title">Nessun brano</string>
@@ -53,7 +55,10 @@
     <string name="search_top_result_subtitle">Brano • %1$s</string>
     <string name="search_play_desc">Riproduci</string>
 
-    <string name="search_playlist_track_count">%1$d brani</string>
+    <plurals name="search_playlist_track_count">
+        <item quantity="one">%1$d brano</item>
+        <item quantity="other">%1$d brani</item>
+    </plurals>
     <string name="search_top_kind_artist">Artista</string>
     <string name="search_top_kind_album">Album</string>
     <string name="search_top_kind_playlist">Playlist</string>

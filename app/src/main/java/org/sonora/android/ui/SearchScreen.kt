@@ -57,6 +57,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,6 +79,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -140,6 +142,8 @@ fun SearchScreen(
     ytPlaylistResults: List<YouTubePlaylist> = emptyList(),
     searchTop: YouTubeItem? = null,
     isSearching: Boolean,
+    searchFailed: Boolean = false,
+    onRetry: () -> Unit = {},
     isTyping: Boolean = false,
     suggestions: List<String> = emptyList(),
     searchHistory: List<SearchHistoryEntry> = emptyList(),
@@ -356,6 +360,7 @@ fun SearchScreen(
                 ytAlbumResults.isEmpty() && ytPlaylistResults.isEmpty() && searchTop == null
             val resultsState = when {
                 isSearching -> SearchResultsState.LOADING
+                isAllEmpty && searchFailed -> SearchResultsState.FAILED
                 isAllEmpty -> SearchResultsState.EMPTY
                 else -> SearchResultsState.RESULTS
             }
@@ -373,6 +378,12 @@ fun SearchScreen(
                     SearchResultsState.EMPTY -> SearchEmptyPlaceholder(
                         title = stringResource(R.string.search_empty_results_title),
                         message = stringResource(R.string.search_empty_results_message, query)
+                    )
+
+                    SearchResultsState.FAILED -> SearchEmptyPlaceholder(
+                        title = stringResource(R.string.search_failed_title),
+                        message = stringResource(R.string.search_failed_message),
+                        onRetry = onRetry
                     )
 
                     SearchResultsState.RESULTS -> {
@@ -576,7 +587,7 @@ fun SearchScreen(
 
 private enum class SearchMode { IDLE, SUGGEST, RESULTS }
 
-private enum class SearchResultsState { LOADING, EMPTY, RESULTS }
+private enum class SearchResultsState { LOADING, EMPTY, FAILED, RESULTS }
 
 /** Suggestion panel shown while the search field is being edited. */
 @Composable
@@ -615,7 +626,7 @@ private fun SearchSuggestionsContent(
         item(key = "suggest:exact") {
             ExactQueryRow(query = query, onClick = onExactClick)
         }
-        items(visibleSuggestions, key = { "suggest:$it" }) { term ->
+        items(visibleSuggestions, key = { "suggest:term:$it" }) { term ->
             Box(motionItem(reduceMotion)) {
                 SuggestionRow(
                     term = term,
@@ -987,11 +998,12 @@ private fun SearchLoadingSkeleton() {
     }
 }
 
-/** Empty / no-result state rendered as a single glass placeholder. */
+/** Empty / no-result state rendered as a single glass placeholder; [onRetry] when the search failed. */
 @Composable
 private fun SearchEmptyPlaceholder(
     title: String,
-    message: String
+    message: String,
+    onRetry: (() -> Unit)? = null
 ) {
     val scheme = LocalBackgroundScheme.current
     Box(
@@ -1028,6 +1040,11 @@ private fun SearchEmptyPlaceholder(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
+            if (onRetry != null) {
+                TextButton(onClick = onRetry, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                    Text(stringResource(R.string.yt_detail_retry), color = scheme.accent, fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 }
@@ -1527,7 +1544,7 @@ private fun YouTubePlaylistRow(
                 )
                 val meta = listOfNotNull(
                     playlist.author?.takeIf { it.isNotBlank() },
-                    playlist.trackCount?.let { stringResource(R.string.search_playlist_track_count, it) }
+                    playlist.trackCount?.let { pluralStringResource(R.plurals.search_playlist_track_count, it, it) }
                 ).joinToString(" • ")
                 if (meta.isNotBlank()) {
                     Text(

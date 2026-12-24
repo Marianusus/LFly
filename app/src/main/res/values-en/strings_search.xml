@@ -11,6 +11,8 @@
     <string name="search_category_albums">Albums</string>
     <string name="search_category_playlists">Playlists</string>
 
+    <string name="search_failed_title">Search failed</string>
+    <string name="search_failed_message">Check your connection: the search starts again as soon as it is back</string>
     <string name="search_empty_results_title">No results</string>
     <string name="search_empty_results_message">No results found for \"%1$s\"</string>
     <string name="search_empty_tracks_title">No songs</string>
@@ -53,7 +55,10 @@
     <string name="search_top_result_subtitle">Song • %1$s</string>
     <string name="search_play_desc">Play</string>
 
-    <string name="search_playlist_track_count">%1$d songs</string>
+    <plurals name="search_playlist_track_count">
+        <item quantity="one">%1$d song</item>
+        <item quantity="other">%1$d songs</item>
+    </plurals>
     <string name="search_top_kind_artist">Artist</string>
     <string name="search_top_kind_album">Album</string>
     <string name="search_top_kind_playlist">Playlist</string>

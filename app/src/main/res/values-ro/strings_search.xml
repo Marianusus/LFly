@@ -11,6 +11,8 @@
     <string name="search_category_albums">Albume</string>
     <string name="search_category_playlists">Playlisturi</string>
 
+    <string name="search_failed_title">Căutarea nu a reușit</string>
+    <string name="search_failed_message">Verifică conexiunea: căutarea pornește din nou imediat ce revine</string>
     <string name="search_empty_results_title">Niciun rezultat</string>
     <string name="search_empty_results_message">Niciun rezultat găsit pentru \"%1$s\"</string>
     <string name="search_empty_tracks_title">Nicio melodie</string>
@@ -53,7 +55,11 @@
     <string name="search_top_result_subtitle">Melodie • %1$s</string>
     <string name="search_play_desc">Redă</string>
 
-    <string name="search_playlist_track_count">%1$d melodii</string>
+    <plurals name="search_playlist_track_count">
+        <item quantity="one">%1$d melodie</item>
+        <item quantity="few">%1$d melodii</item>
+        <item quantity="other">%1$d de melodii</item>
+    </plurals>
     <string name="search_top_kind_artist">Artist</string>
     <string name="search_top_kind_album">Album</string>
     <string name="search_top_kind_playlist">Playlist</string>

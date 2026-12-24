@@ -308,6 +308,7 @@ fun MainScreen(
     val isLoadingYtDetail by viewModel.isLoadingYtDetail.collectAsState()
     val ytDetailError by viewModel.ytDetailError.collectAsState()
     val isSearching by viewModel.isSearching.collectAsState()
+    val searchFailed by viewModel.searchFailed.collectAsState()
     val isPlayerExpanded by viewModel.isPlayerExpanded.collectAsState()
     val playerScreenHeightPx = with(LocalDensity.current) {
         LocalConfiguration.current.screenHeightDp.dp.toPx()
@@ -963,6 +964,8 @@ fun MainScreen(
                                     ytPlaylistResults = searchYtPlaylists,
                                     searchTop = searchTop,
                                     isSearching = isSearching,
+                                    searchFailed = searchFailed,
+                                    onRetry = { viewModel.retrySearch() },
                                     isTyping = isSearchTyping,
                                     suggestions = searchSuggestions,
                                     searchHistory = searchHistory,

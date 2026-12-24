@@ -189,6 +189,8 @@ open class YouTubeMusicClient(
         val trimmed = query.trim()
         if (trimmed.isBlank()) return@withContext Result.success(emptyList())
 
+        // No answer is not "no such song": whoever asked can tell the listener, and ask again.
+        var unanswered: Throwable? = null
         try {
             // 1. General search first: it carries YouTube's native ranking, which keeps
             //    Music-Video / video-only entries (old songs YT classified as music) that the
@@ -203,6 +205,7 @@ open class YouTubeMusicClient(
             }
         } catch (e: Throwable) {
             Log.w(TAG, "InnerTube search failed for '$trimmed': ${e.message}. Falling back to Invidious...")
+            unanswered = e
         }
 
         // 3. Fallback to Invidious search
@@ -216,11 +219,13 @@ open class YouTubeMusicClient(
                     return@withContext Result.success(usable)
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Throwable) {
             Log.w(TAG, "Invidious search fallback failed: ${e.message}")
         }
 
-        Result.success(emptyList())
+        unanswered?.let { Result.failure(it) } ?: Result.success(emptyList())
     }
 
     /**
@@ -537,7 +542,7 @@ open class YouTubeMusicClient(
             Result.success(videos)
         } catch (e: Throwable) {
             Log.w(TAG, "Video search failed for '$trimmed': ${e.message}")
-            Result.success(emptyList())
+            Result.failure(e)
         }
     }
 
@@ -1658,7 +1663,7 @@ open class YouTubeMusicClient(
     private val radioCache = YouTubeDiscoveryCache<List<Track>>(ttlMs = 15 * 60 * 1000L)
     private val trackMetadataCache = YouTubeDiscoveryCache<TrackMetadata>(ttlMs = 24 * 60 * 60 * 1000L)
 
-    suspend fun searchArtists(query: String, limit: Int = 20): Result<List<YouTubeArtist>> = withContext(Dispatchers.IO) {
+    open suspend fun searchArtists(query: String, limit: Int = 20): Result<List<YouTubeArtist>> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return@withContext Result.success(emptyList())
         try {
@@ -1730,7 +1735,7 @@ open class YouTubeMusicClient(
         return out
     }
 
-    suspend fun searchAlbums(query: String, limit: Int = 20): Result<List<YouTubeAlbum>> = withContext(Dispatchers.IO) {
+    open suspend fun searchAlbums(query: String, limit: Int = 20): Result<List<YouTubeAlbum>> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return@withContext Result.success(emptyList())
         try {
@@ -1768,7 +1773,7 @@ open class YouTubeMusicClient(
         return out
     }
 
-    suspend fun searchPlaylists(query: String, limit: Int = 20): Result<List<YouTubePlaylist>> = withContext(Dispatchers.IO) {
+    open suspend fun searchPlaylists(query: String, limit: Int = 20): Result<List<YouTubePlaylist>> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return@withContext Result.success(emptyList())
         try {

@@ -358,6 +358,9 @@ class SonoraViewModel @JvmOverloads constructor(
     /** Last query actually committed; Back restores this while editing. */
     private var committedSearchQuery = ""
 
+    /** The query of the results on screen; null while they are on their way. */
+    private var shownSearchQuery: String? = null
+
     private val _searchCategory = MutableStateFlow(SearchCategory.ALL)
     val searchCategory: StateFlow<SearchCategory> = _searchCategory.asStateFlow()
 
@@ -456,6 +459,10 @@ class SonoraViewModel @JvmOverloads constructor(
 
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
+
+    /** The last search found nothing because nobody answered: no connection, most of the time. */
+    private val _searchFailed = MutableStateFlow(false)
+    val searchFailed: StateFlow<Boolean> = _searchFailed.asStateFlow()
 
     // Full Player Modal & Lyrics state
     private val _isPlayerExpanded = MutableStateFlow(false)
@@ -716,6 +723,7 @@ class SonoraViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             NetworkMonitor.network.filterNotNull().collect {
                 if (_lyricsTranslationStatus.value == TranslationStatus.FAILED) translateActiveLyrics()
+                if (_searchFailed.value && !_isSearchTyping.value) retrySearch()
             }
         }
 
@@ -812,7 +820,9 @@ class SonoraViewModel @JvmOverloads constructor(
             val res = withTimeoutOrNull(SPOTIFY_COVER_SEARCH_TIMEOUT_MS) {
                 youTubeMusicClient.searchTracks("${track.title} ${track.artist}".trim(), limit = 5)
             }
-            val cover = pickReliableYtCover(track, res?.getOrNull().orEmpty())
+            // Nobody answered: to be tried again the next time the playlist is opened.
+            if (res == null || res.isFailure) return CoverRefreshOutcome.FAILED
+            val cover = pickReliableYtCover(track, res.getOrNull().orEmpty())
             if (cover != null && cover != track.coverUrl) {
                 musicRepository.updateImportedTrackCover(track.id, cover)
                 triedCoverRefreshes.add(track.id)
@@ -2276,6 +2286,8 @@ class SonoraViewModel @JvmOverloads constructor(
         _searchSuggestions.value = emptyList()
         _isSearchTyping.value = false
         _searchQuery.value = committedSearchQuery
+        // Typing stopped that search half way: what is on the page is of the one before.
+        if (shownSearchQuery != committedSearchQuery) retrySearch()
     }
 
     fun onSearchCategoryChange(category: SearchCategory) {
@@ -2311,63 +2323,29 @@ class SonoraViewModel @JvmOverloads constructor(
         _searchYtArtists.value = emptyList()
         _searchYtAlbums.value = emptyList()
         _searchYtPlaylists.value = emptyList()
+        _searchFailed.value = false
     }
 
     private suspend fun executeSearch(query: String) {
         _isSearching.value = true
-        when (_searchCategory.value) {
-            SearchCategory.ALL -> {
-                // As on the desktop: YouTube Music only, in its own relevance order, with its top
-                // result card on top (not re-sorted by plays, which put the most streamed song first).
-                val topDeferred = viewModelScope.async { youTubeMusicClient.searchTopResult(query) }
-                val ytTracksDeferred = viewModelScope.async { youTubeMusicClient.searchTracks(query, limit = 25) }
-                val ytArtistsDeferred = viewModelScope.async { youTubeMusicClient.searchArtists(query, limit = 25) }
-                val ytAlbumsDeferred = viewModelScope.async { youTubeMusicClient.searchAlbums(query, limit = 10) }
-                val ytPlaylistsDeferred = viewModelScope.async { youTubeMusicClient.searchPlaylists(query, limit = 20) }
-
-                val top = topDeferred.await()
-                val tracks = ytTracksDeferred.await().getOrElse { emptyList() }
-                _searchTop.value = top?.takeIf { it !is YouTubeItem.Song }
-                _searchResults.value = if (top is YouTubeItem.Song) songFirst(top.track, tracks) else tracks
-                _searchArtistResults.value = emptyList()
-                _searchAlbumResults.value = emptyList()
-                _searchYtArtists.value = ytArtistsDeferred.await().getOrElse { emptyList() }
-                _searchYtAlbums.value = ytAlbumsDeferred.await().getOrElse { emptyList() }
-                _searchYtPlaylists.value = ytPlaylistsDeferred.await().getOrElse { emptyList() }
-            }
-            SearchCategory.TRACKS -> {
-                // YouTube Music's ranking, paginated in the client to keep the tab at 50+ songs.
-                _searchResults.value = youTubeMusicClient.searchTracks(query, limit = 60).getOrElse { emptyList() }
-                clearDiscoveryResults()
-            }
-            SearchCategory.VIDEOS -> {
-                // Dedicated YouTube video search (InnerTube video filter) → many real videos.
-                val ytDeferred = viewModelScope.async { youTubeMusicClient.searchVideos(query, limit = 30) }
-                val ytTracks = ytDeferred.await().getOrElse { emptyList() }
-
-                _searchResults.value = ytTracks
-                clearDiscoveryResults()
-            }
-            SearchCategory.ARTISTS -> {
-                val res = youTubeMusicClient.searchArtists(query, limit = 30)
-                _searchResults.value = emptyList()
-                clearDiscoveryResults()
-                _searchYtArtists.value = res.getOrElse { emptyList() }
-            }
-            SearchCategory.ALBUMS -> {
-                val res = youTubeMusicClient.searchAlbums(query, limit = 30)
-                _searchResults.value = emptyList()
-                clearDiscoveryResults()
-                _searchYtAlbums.value = res.getOrElse { emptyList() }
-            }
-            SearchCategory.PLAYLISTS -> {
-                val res = youTubeMusicClient.searchPlaylists(query, limit = 20)
-                _searchResults.value = emptyList()
-                clearDiscoveryResults()
-                _searchYtPlaylists.value = res.getOrElse { emptyList() }
-            }
-        }
+        shownSearchQuery = null
+        val found = youTubeMusicClient.searchPage(query, _searchCategory.value)
+        _searchTop.value = found.top
+        _searchResults.value = found.tracks
+        _searchYtArtists.value = found.artists
+        _searchYtAlbums.value = found.albums
+        _searchYtPlaylists.value = found.playlists
+        _searchFailed.value = found.failed
+        shownSearchQuery = query
         _isSearching.value = false
+    }
+
+    /** Asks again for the results page that is open. */
+    fun retrySearch() {
+        val query = committedSearchQuery
+        if (query.isBlank()) return
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch { executeSearch(query) }
     }
 
     // ==========================================
