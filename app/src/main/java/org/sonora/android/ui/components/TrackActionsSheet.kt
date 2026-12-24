@@ -143,10 +143,6 @@ fun TrackActionsSheet(
     val gradient = rememberArtworkGradient(detailed.artworkUrl, scheme.accent)
     var page by remember { mutableStateOf(ActionsPage.ACTIONS) }
 
-    BackHandler {
-        if (page != ActionsPage.ACTIONS) page = ActionsPage.ACTIONS else onDismissRequest()
-    }
-
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -156,6 +152,8 @@ fun TrackActionsSheet(
         dragHandle = null,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
+        // In here because the sheet is a window of its own: from outside, Back closed all of it.
+        BackHandler(enabled = page != ActionsPage.ACTIONS) { page = ActionsPage.ACTIONS }
         TrackSheetSurface(
             track = detailed,
             scheme = scheme,

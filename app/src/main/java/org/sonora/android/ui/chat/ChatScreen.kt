@@ -1,5 +1,6 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.components.DarkSheet
 import org.sonora.android.ui.haptics.rememberLFlyHaptics
 import org.sonora.android.ui.haptics.Haptic
 import org.sonora.android.ui.theme.LFlyFont
@@ -63,7 +64,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -113,6 +113,7 @@ import org.sonora.android.chat.NowListening
 import org.sonora.android.chat.ProfileStore
 import org.sonora.android.ui.components.LocalBottomChromeInset
 import org.sonora.android.ui.theme.LocalBackgroundScheme
+import org.sonora.android.ui.theme.OnDarkSurface
 import org.sonora.android.ui.theme.pressScale
 
 /** Where the Chat tab was left, while the app runs. */
@@ -366,13 +367,16 @@ fun ChatScreen(
                 onOpenPerson = openPerson,
             )
 
-            ChatPlace.Edit -> ChatEditProfileScreen(
-                profile = me,
-                fallbackName = me?.name?.takeIf { it.isNotBlank() } ?: user?.name.orEmpty(),
-                fallbackPhoto = me?.photoUrl ?: user?.photoUrl,
-                seed = myUid,
-                onDone = ::back,
-            )
+            ChatPlace.Edit -> OnDarkSurface {
+                org.sonora.android.ui.theme.WhiteSystemBars()
+                ChatEditProfileScreen(
+                    profile = me,
+                    fallbackName = me?.name?.takeIf { it.isNotBlank() } ?: user?.name.orEmpty(),
+                    fallbackPhoto = me?.photoUrl ?: user?.photoUrl,
+                    seed = myUid,
+                    onDone = ::back,
+                )
+            }
 
             ChatPlace.Inbox -> Inbox(
                 threads = threads,
@@ -995,11 +999,10 @@ internal fun AddFriendDialog(
     val valid = name.isNotBlank() && code.count { it.isLetterOrDigit() } == 8
     val qr = remember(myCode, myName) { if (myCode.isBlank()) null else qrBitmap(FriendLink.toUri(myCode, myName)) }
 
-    ModalBottomSheet(
+    DarkSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Color(0xFF1A1A1E),
-        contentColor = Color.White,
     ) {
         Column(
             modifier = Modifier

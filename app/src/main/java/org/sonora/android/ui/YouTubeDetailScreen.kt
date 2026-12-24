@@ -358,7 +358,7 @@ private fun YouTubeCollectionContent(
             collapsed = collapsed,
             onBack = onBackClick,
             overlay = org.sonora.android.ui.theme.LocalInterfaceChoices.current.pageStyle == org.sonora.android.ui.theme.PageStyle.FULL_COVER,
-        ) {
+        ) { ink ->
             if (onSaveToLibrary != null) {
                 IconButton(
                     onClick = onSaveToLibrary,
@@ -375,7 +375,7 @@ private fun YouTubeCollectionContent(
                         Icon(
                             imageVector = Icons.Default.LibraryAdd,
                             contentDescription = stringResource(R.string.yt_detail_save_to_library),
-                            tint = scheme.onBackground,
+                            tint = ink,
                         )
                     }
                 }
@@ -389,7 +389,7 @@ private fun YouTubeCollectionContent(
                         Icon(
                             imageVector = Icons.Default.MoreVert,
                             contentDescription = stringResource(R.string.collection_more_options),
-                            tint = scheme.onBackground,
+                            tint = ink,
                         )
                     }
                     LFlyDropdownMenu(

@@ -26,4 +26,9 @@
     <string name="equalizer_usb_dac_native_rate">Frequenza originale · %1$s</string>
     <string name="equalizer_usb_dac_note">Il brano arriva al DAC nel suo formato, senza ricampionamento. Bit-perfect con l\'equalizzatore su Flat: il volume lo regola il DAC, abbassalo prima di attivare.</string>
     <string name="equalizer_usb_dac_eq_note">Con l\'equalizzatore attivo il DAC riceve il brano alla sua frequenza originale, ma non bit-perfect. Mettilo su Flat per il bit-perfect.</string>
+    <!-- Profiles; the same names as on the computer. Rock, Pop, Jazz and Flat are the same everywhere. -->
+    <string name="equalizer_preset_bass">Bassi potenti</string>
+    <string name="equalizer_preset_electronic">Elettronica</string>
+    <string name="equalizer_preset_vocal">Voce in primo piano</string>
+    <string name="equalizer_preset_custom">Personalizzato</string>
 </resources>

@@ -36,6 +36,9 @@ class ApiHealthManager(
         /** An endpoint that keeps failing after its pause is left alone longer each time, up to this. */
         const val MAX_COOLDOWN_MS = 5 * 60_000L
 
+        /** With no song asking for this long, the endpoints are left in peace until one does. */
+        private const val IDLE_AFTER_MS = 10 * 60_000L
+
         /**
          * Their ping reads only a home or statistics page, which answers even while every song is
          * refused: it cannot clear a failure met by a real request.
@@ -98,6 +101,10 @@ class ApiHealthManager(
     /** Endpoints whose last real request failed. */
     private val refused = ConcurrentHashMap.newKeySet<String>()
 
+    /** When a song last asked where to go. */
+    @Volatile
+    private var lastAsked = clock()
+
     private val _healthState = MutableStateFlow<List<ProviderHealth>>(emptyList())
     val healthState: StateFlow<List<ProviderHealth>> = _healthState.asStateFlow()
 
@@ -113,9 +120,12 @@ class ApiHealthManager(
             checkAllHealth()
             discoverAndRotateHealthyMirrors()
 
-            // Periodic background health & auto-discovery cycle (every 3 minutes)
+            // Periodic background health & auto-discovery cycle (every 3 minutes), while somebody
+            // listens: it used to go on for as long as Android kept LFly in memory, a dozen requests
+            // each time, on mobile data too.
             while (isActive) {
                 delay(180_000L)
+                if (!inUse()) continue
                 try {
                     checkAllHealth()
                     discoverAndRotateHealthyMirrors()
@@ -125,6 +135,8 @@ class ApiHealthManager(
             }
         }
     }
+
+    internal fun inUse(): Boolean = clock() - lastAsked < IDLE_AFTER_MS
 
     /**
      * Registers an endpoint into the registry.
@@ -167,6 +179,7 @@ class ApiHealthManager(
      * Gets registered endpoints for a specific type, sorted by operational health and latency.
      */
     fun getHealthyEndpoints(type: EndpointType): List<ApiEndpoint> {
+        lastAsked = clock()
         val list = endpoints.values
             .filter { it.type == type && it.enabled }
             .sortedWith(

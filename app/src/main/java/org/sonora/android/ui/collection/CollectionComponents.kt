@@ -127,12 +127,16 @@ fun CollectionTopBar(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     overlay: Boolean = false,
-    actions: @Composable RowScope.() -> Unit = {},
+    actions: @Composable RowScope.(ink: Color) -> Unit = {},
 ) {
     val scheme = LocalBackgroundScheme.current
     val motion = LocalMotionPreferences.current
+    // Over the cover, which is darkened under the bar, a light theme's ink would get lost.
+    val onCover = overlay && !collapsed
+    val ink = if (onCover) Color.White else scheme.onBackground
+    org.sonora.android.ui.theme.WhiteSystemBars(active = onCover, bottomToo = false)
     val topShade by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (overlay && !collapsed) 0.34f else 0f,
+        targetValue = if (onCover) 0.34f else 0f,
         animationSpec = tween(motion.standardMs),
         label = "collectionTopBarShade",
     )
@@ -172,7 +176,7 @@ fun CollectionTopBar(
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = stringResource(R.string.common_back),
-                tint = scheme.onBackground,
+                tint = ink,
                 modifier = Modifier.size(22.dp),
             )
         }
@@ -191,7 +195,7 @@ fun CollectionTopBar(
                 )
             }
         }
-        actions()
+        actions(ink)
     }
 }
 

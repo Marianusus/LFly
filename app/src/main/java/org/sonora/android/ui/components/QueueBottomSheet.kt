@@ -1039,18 +1039,12 @@ private fun UpcomingQueueItem(
             LFlyDropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
-                modifier = Modifier.width(280.dp),
-                shape = RoundedCornerShape(20.dp),
-                containerColor = Color(0xF21A1A1D),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
-                shadowElevation = 16.dp
+                modifier = Modifier.width(280.dp)
             ) {
                 DownloadMenuEntry(
                     track = track,
                     onDismiss = { menuExpanded = false },
                     accent = scheme.accent,
-                    primary = Color.White,
-                    secondary = Color.White.copy(alpha = 0.62f)
                 )
                 LFlyMenuItem(
                     text = { Text(stringResource(R.string.queue_play_now)) },
@@ -1058,7 +1052,7 @@ private fun UpcomingQueueItem(
                         Icon(
                             painter = painterResource(R.drawable.flamingo_play),
                             contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.62f),
+                            tint = LocalLFlyMenuColors.current.secondaryLabel,
                             modifier = Modifier.size(20.dp)
                         )
                     },

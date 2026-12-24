@@ -214,7 +214,7 @@ fun PlaylistDetailScreen(
                 collapsed = collapsed || isReorderMode,
                 onBack = onBackClick,
                 overlay = !isReorderMode && org.sonora.android.ui.theme.LocalInterfaceChoices.current.pageStyle == org.sonora.android.ui.theme.PageStyle.FULL_COVER,
-            ) {
+            ) { ink ->
                 if (isReorderMode) {
                     IconButton(
                         onClick = { isReorderMode = false },
@@ -235,7 +235,7 @@ fun PlaylistDetailScreen(
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
                                 contentDescription = stringResource(R.string.playlist_options_content_description),
-                                tint = scheme.onBackground,
+                                tint = ink,
                             )
                         }
                         LFlyDropdownMenu(

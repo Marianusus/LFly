@@ -26,4 +26,9 @@
     <string name="equalizer_usb_dac_native_rate">Original sample rate · %1$s</string>
     <string name="equalizer_usb_dac_note">Songs reach the DAC in their own format, without resampling. Bit-perfect with the equalizer on Flat: the DAC sets the volume, so turn it down before enabling.</string>
     <string name="equalizer_usb_dac_eq_note">With the equalizer on, the DAC gets the song at its original sample rate, but not bit-perfect. Set it to Flat for bit-perfect.</string>
+    <!-- Profiles; the same names as on the computer. Rock, Pop, Jazz and Flat are the same everywhere. -->
+    <string name="equalizer_preset_bass">Bass boost</string>
+    <string name="equalizer_preset_electronic">Electronic</string>
+    <string name="equalizer_preset_vocal">Vocal boost</string>
+    <string name="equalizer_preset_custom">Custom</string>
 </resources>

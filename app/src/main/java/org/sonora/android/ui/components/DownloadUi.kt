@@ -211,9 +211,7 @@ fun aggregateDownloadProgress(
 fun DownloadMenuEntry(
     track: Track,
     onDismiss: () -> Unit,
-    accent: Color = SonoraEmerald,
-    primary: Color = org.sonora.android.ui.theme.SonoraTextPrimary,
-    secondary: Color = SonoraTextSecondary
+    accent: Color = SonoraEmerald
 ) {
     if (track.provider.equals("Local", ignoreCase = true)) return
 
@@ -233,7 +231,7 @@ fun DownloadMenuEntry(
     val tint = when (progress.status) {
         DownloadStatus.DOWNLOADED -> accent
         DownloadStatus.FAILED -> Color(0xFFE57373)
-        else -> secondary
+        else -> LocalLFlyMenuColors.current.secondaryLabel
     }
 
     LFlyMenuItem(

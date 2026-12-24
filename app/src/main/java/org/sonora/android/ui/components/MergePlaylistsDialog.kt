@@ -131,7 +131,7 @@ fun MergePlaylistsDialog(target: Playlist, onDismiss: () -> Unit) {
                         color = scheme.onBackground,
                         modifier = Modifier.weight(1f)
                     )
-                    Switch(checked = deleteMerged, onCheckedChange = null)
+                    Switch(checked = deleteMerged, onCheckedChange = null, colors = lflySwitchColors())
                 }
             }
         },

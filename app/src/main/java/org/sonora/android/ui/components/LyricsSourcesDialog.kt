@@ -147,13 +147,11 @@ fun LyricsSourcesDialog(
                                 style = MaterialTheme.typography.labelSmall.copy(color = SonoraTextSecondary),
                             )
                         }
+                        Spacer(modifier = Modifier.width(12.dp))
                         Switch(
                             checked = syllable,
                             onCheckedChange = { syllable = it },
-                            colors = androidx.compose.material3.SwitchDefaults.colors(
-                                checkedThumbColor = Color.Black,
-                                checkedTrackColor = SonoraEmerald,
-                            ),
+                            colors = lflySwitchColors(),
                         )
                     }
                 }
@@ -238,7 +236,7 @@ fun LyricsSourcesDialog(
                                             Text(
                                                 text = stringResource(R.string.lyrics_source_requires_key),
                                                 style = MaterialTheme.typography.labelSmall.copy(
-                                                    color = Color(0xFFFFC857)
+                                                    color = needsKeyColor
                                                 ),
                                                 modifier = Modifier.padding(top = 2.dp),
                                             )

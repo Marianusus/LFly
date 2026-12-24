@@ -1,5 +1,6 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.components.DarkSheet
 import org.sonora.android.ui.theme.LocalMotionPreferences
 import org.sonora.android.ui.theme.motionItem
 import org.sonora.android.ui.haptics.rememberLFlyHaptics
@@ -45,7 +46,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -342,11 +342,10 @@ internal fun FriendNoteSheet(
     var answer by remember { mutableStateOf("") }
     val sent = stringResource(R.string.chat_note_sent)
 
-    ModalBottomSheet(
+    DarkSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = SheetBg,
-        contentColor = Color.White,
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -572,11 +571,10 @@ internal fun MyNoteSheet(
         }
     }
 
-    ModalBottomSheet(
+    DarkSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = SheetBg,
-        contentColor = Color.White,
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,

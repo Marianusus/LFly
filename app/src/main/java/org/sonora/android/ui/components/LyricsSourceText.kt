@@ -2,9 +2,15 @@ package org.sonora.android.ui.components
 
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import org.sonora.android.R
 import org.sonora.android.api.lyrics.sources.LyricsSource
+import org.sonora.android.ui.theme.LocalBackgroundScheme
+
+/** The amber of "a key is needed", darker where the window is light. */
+internal val needsKeyColor: Color
+    @Composable get() = if (LocalBackgroundScheme.current.isLight) Color(0xFF8A5300) else Color(0xFFFFC857)
 
 /** A source's name as the listener reads it. */
 @Composable

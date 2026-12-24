@@ -1,5 +1,6 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.components.DarkSheet
 import org.sonora.android.ui.theme.LFlyFont
 import android.Manifest
 import android.content.Context
@@ -50,7 +51,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -88,6 +88,7 @@ import org.sonora.android.api.Track
 import org.sonora.android.chat.Moment
 import org.sonora.android.chat.ProfileStore
 import org.sonora.android.chat.upTo
+import org.sonora.android.ui.theme.LocalBackgroundScheme
 import java.io.File
 
 /** A moment in the profile grid: the photo, with the song's cover in the corner. */
@@ -142,7 +143,7 @@ internal fun NewMomentCell(onClick: () -> Unit, modifier: Modifier = Modifier) {
             Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = Color.Black)
         }
         Spacer(Modifier.height(8.dp))
-        Text(stringResource(R.string.moment_new), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        Text(stringResource(R.string.moment_new), color = LocalBackgroundScheme.current.onBackground, fontWeight = FontWeight.Bold, fontSize = 13.sp)
     }
 }
 
@@ -196,13 +197,12 @@ internal fun MomentFlow(open: Boolean, currentTrack: Track?, onDone: () -> Unit)
     }
 
     if (open && draft.image == null && !draft.reading) {
-        ModalBottomSheet(
+        DarkSheet(
             onDismissRequest = {
                 draft.problem = null
                 onDone()
             },
             containerColor = Color(0xFF1C1C1E),
-            contentColor = Color.White,
         ) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp)) {
                 Text(

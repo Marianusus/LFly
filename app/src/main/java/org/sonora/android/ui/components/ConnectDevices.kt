@@ -1,5 +1,6 @@
 package org.sonora.android.ui.components
 
+import org.sonora.android.ui.theme.LocalBackgroundScheme
 import org.sonora.android.ui.theme.dialogEnter
 
 import androidx.compose.foundation.verticalScroll
@@ -91,22 +92,22 @@ internal fun DeviceRow(
                 .background(if (active) ConnectGreen.copy(alpha = 0.22f) else SonoraTextTertiary.copy(alpha = 0.12f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = if (active) ConnectGreen else SonoraTextSecondary, modifier = Modifier.size(21.dp))
+            Icon(icon, contentDescription = null, tint = if (active) ConnectGreenInk else SonoraTextSecondary, modifier = Modifier.size(21.dp))
         }
         Spacer(Modifier.width(13.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
-                color = if (active) ConnectGreen else SonoraTextPrimary
+                color = if (active) ConnectGreenInk else SonoraTextPrimary
             )
             if (subtitle != null) {
                 Text(text = subtitle, style = MaterialTheme.typography.labelMedium, color = SonoraTextSecondary)
             }
         }
         when {
-            busy -> CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = ConnectGreen)
-            active -> Icon(Icons.Default.Check, contentDescription = null, tint = ConnectGreen, modifier = Modifier.size(20.dp))
+            busy -> CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = ConnectGreenInk)
+            active -> Icon(Icons.Default.Check, contentDescription = null, tint = ConnectGreenInk, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -133,7 +134,7 @@ internal fun RemoteVolumeSlider(volume: Int) {
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = ConnectGreen, modifier = Modifier.size(21.dp))
+        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = ConnectGreenInk, modifier = Modifier.size(21.dp))
         Spacer(Modifier.width(12.dp))
         Slider(
             value = level,
@@ -146,8 +147,8 @@ internal fun RemoteVolumeSlider(volume: Int) {
                 ConnectManager.setRemoteVolume((level * 100).toInt())
             },
             colors = SliderDefaults.colors(
-                thumbColor = ConnectGreen,
-                activeTrackColor = ConnectGreen,
+                thumbColor = ConnectGreenInk,
+                activeTrackColor = ConnectGreenInk,
                 inactiveTrackColor = SonoraTextTertiary.copy(alpha = 0.22f)
             ),
             modifier = Modifier.weight(1f).height(30.dp)
@@ -227,6 +228,11 @@ fun ConnectRequestDialog() {
 /** Spotify's Connect green: every sign that the music plays on another device uses it. */
 internal val ConnectGreen = androidx.compose.ui.graphics.Color(0xFF1ED760)
 
+/** The same green on LFly's own surfaces: on the light themes the bright one cannot be read. */
+internal val ConnectGreenInk: androidx.compose.ui.graphics.Color
+    @Composable get() = if (LocalBackgroundScheme.current.isLight) ConnectGreenOnLight else ConnectGreen
+internal val ConnectGreenOnLight = androidx.compose.ui.graphics.Color(0xFF0A6E30)
+
 /** Where the music plays when it is not this phone: an LFly device or the LFly watch. */
 internal data class PlayingElsewhere(val name: String, val icon: ImageVector)
 
@@ -248,7 +254,7 @@ internal fun rememberPlayingElsewhere(): PlayingElsewhere? {
 internal fun EqualizerBars(
     playing: Boolean,
     modifier: Modifier = Modifier,
-    color: androidx.compose.ui.graphics.Color = ConnectGreen,
+    color: androidx.compose.ui.graphics.Color = ConnectGreenInk,
 ) {
     val motion = org.sonora.android.ui.theme.LocalMotionPreferences.current
     val moving = playing && !motion.reduceMotion
@@ -295,7 +301,7 @@ internal fun PlayingOnLine(
         Text(
             text = elsewhere.name,
             style = MaterialTheme.typography.bodySmall.copy(fontSize = fontSize, fontWeight = FontWeight.SemiBold),
-            color = ConnectGreen,
+            color = ConnectGreenInk,
             maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
@@ -328,7 +334,8 @@ internal fun PlayingOnBar(
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
         Spacer(Modifier.width(8.dp))
-        EqualizerBars(playing, Modifier.size(width = 11.dp, height = 10.dp))
+        // On the player, whose cover is dark on every theme.
+        EqualizerBars(playing, Modifier.size(width = 11.dp, height = 10.dp), ConnectGreen)
     }
 }
 
@@ -363,14 +370,14 @@ internal fun CurrentDeviceCard(
                     .background(ConnectGreen.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, contentDescription = null, tint = ConnectGreen, modifier = Modifier.size(30.dp))
+                Icon(icon, contentDescription = null, tint = ConnectGreenInk, modifier = Modifier.size(30.dp))
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     text = name,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = ConnectGreen,
+                    color = ConnectGreenInk,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )

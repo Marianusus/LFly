@@ -1,6 +1,5 @@
 package org.sonora.android.ui.theme
 
-import android.app.Activity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,10 +18,10 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -30,10 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
 
 /**
  * Dynamic color palette and styling definitions for Sonora Android themes.
@@ -123,7 +119,23 @@ fun getSonoraColors(style: ThemeStyle): SonoraThemeColors = when (style) {
     )
 }
 
-fun createColorScheme(colors: SonoraThemeColors): ColorScheme = darkColorScheme(
+/**
+ * Material's colours. What LFly does not name itself (windows that ask, menus, switches that are off)
+ * has to follow the canvas too: on a [light] one the dark set put LFly's dark ink on dark grey.
+ */
+fun createColorScheme(colors: SonoraThemeColors, light: Boolean = false): ColorScheme = if (light) {
+    val card = colors.surfaceCard.over(colors.background)
+    lightColorScheme(
+        surfaceContainerLowest = colors.background,
+        surfaceContainerLow = card,
+        surfaceContainer = card,
+        surfaceContainerHigh = card,
+        surfaceContainerHighest = colors.surfaceHighlight.over(colors.background)
+    )
+} else {
+    darkColorScheme()
+}.copy(
+    surfaceTint = colors.primaryAccent,
     primary = colors.primaryAccent,
     onPrimary = Color.White,
     primaryContainer = colors.surfaceHighlight,
@@ -174,7 +186,7 @@ object SonoraTheme {
  * Adapts the legacy [ThemeStyle] palette to the active Liquid Glass [BackgroundScheme]
  * (canvas, glass tint, accents and text contrast) without breaking existing call sites.
  */
-private fun SonoraThemeColors.withAppearance(scheme: BackgroundScheme): SonoraThemeColors = copy(
+internal fun SonoraThemeColors.withAppearance(scheme: BackgroundScheme): SonoraThemeColors = copy(
     background = scheme.gradient.last(),
     surfaceCard = scheme.glassTint,
     surfaceHighlight = scheme.glassBorder,
@@ -208,7 +220,7 @@ fun SonoraTheme(
     }
     val colors = remember(themeStyle, scheme) { getSonoraColors(themeStyle).withAppearance(scheme) }
     val motion = motionPreferences ?: MotionPreferences.Default
-    val colorScheme = remember(colors) { createColorScheme(colors) }
+    val colorScheme = remember(colors, scheme.isLight) { createColorScheme(colors, scheme.isLight) }
     val shapes = remember(colors) {
         Shapes(
             extraSmall = RoundedCornerShape(4.dp),
@@ -219,26 +231,11 @@ fun SonoraTheme(
         )
     }
 
-    val view = LocalView.current
-    if (!view.isInEditMode) {
-        val lightSystemBars = scheme.isLight
-        SideEffect {
-            val window = (view.context as? Activity)?.window
-            if (window != null) {
-                // Edge-to-edge on every API level: keep both system bars transparent so the
-                // app canvas (gradient + ambient glow) extends behind them. Setting a solid
-                // colour here produces a flat bar on API 31-34, where these setters still apply.
-                window.statusBarColor = Color.Transparent.toArgb()
-                window.navigationBarColor = Color.Transparent.toArgb()
-                WindowCompat.getInsetsController(window, view).apply {
-                    isAppearanceLightStatusBars = lightSystemBars
-                    isAppearanceLightNavigationBars = lightSystemBars
-                }
-            }
-        }
-    }
+    val darkPages = remember { DarkPages() }
+    SystemBars(scheme.isLight, darkPages)
 
     CompositionLocalProvider(
+        LocalDarkPages provides darkPages,
         LocalSonoraColors provides colors,
         LocalThemeStyle provides themeStyle,
         LocalAppearanceMode provides appearanceMode,
@@ -250,6 +247,32 @@ fun SonoraTheme(
             colorScheme = colorScheme,
             shapes = shapes,
             typography = SonoraTypography,
+            content = content
+        )
+    }
+}
+
+/**
+ * For what stays dark on every theme (the chat's sheets, the profile being edited, Party). On a light
+ * theme its fields, buttons and switches would take LFly's dark ink, which cannot be read there.
+ */
+@Composable
+fun OnDarkSurface(content: @Composable () -> Unit) {
+    val around = LocalBackgroundScheme.current
+    if (!around.isLight) {
+        content()
+        return
+    }
+    val style = LocalThemeStyle.current
+    val scheme = remember(around.accent, around.accentSecondary) {
+        BackgroundSchemeFactory.build(AppearanceMode.AMOLED_BLACK, around.accent, around.accentSecondary)
+    }
+    val colors = remember(style, scheme) { getSonoraColors(style).withAppearance(scheme) }
+    CompositionLocalProvider(LocalSonoraColors provides colors, LocalBackgroundScheme provides scheme) {
+        MaterialTheme(
+            colorScheme = remember(colors) { createColorScheme(colors) },
+            shapes = MaterialTheme.shapes,
+            typography = MaterialTheme.typography,
             content = content
         )
     }

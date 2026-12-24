@@ -594,8 +594,6 @@ private fun GeminiQueueFlatRow(
                     track = entry.track,
                     onDismiss = { menuExpanded = false },
                     accent = LocalBackgroundScheme.current.accent,
-                    primary = Color.White,
-                    secondary = Color.White.copy(alpha = 0.65f),
                 )
                 LFlyMenuItem(
                     text = { Text(stringResource(R.string.queue_play_now)) },

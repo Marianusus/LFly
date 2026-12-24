@@ -67,7 +67,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -113,6 +112,7 @@ import org.sonora.android.ui.theme.SonoraPurple
 import org.sonora.android.ui.theme.SonoraPurpleLight
 import org.sonora.android.ui.theme.SonoraSurfaceCard
 import org.sonora.android.ui.theme.SonoraSurfaceHighlight
+import org.sonora.android.ui.theme.SonoraOpaqueSurfaceCard
 import org.sonora.android.ui.theme.SonoraSurfaceSubtle
 import org.sonora.android.ui.theme.SonoraTextPrimary
 import org.sonora.android.ui.theme.SonoraTheme
@@ -149,12 +149,13 @@ fun EqualizerDialog(
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
-        containerColor = Color(0xF2121216),
+        // The theme's own surface: its texts are dark ink on the light themes.
+        containerColor = SonoraOpaqueSurfaceCard,
         contentColor = SonoraTextPrimary,
         scrimColor = SonoraOverlay,
         dragHandle = {
             BottomSheetDefaults.DragHandle(
-                color = Color(0xFFFFFFFF).copy(alpha = 0.25f)
+                color = SonoraTextTertiary
             )
         },
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
@@ -316,7 +317,7 @@ private fun UsbDacSection(equalizerFlat: Boolean) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color.White.copy(alpha = 0.05f))
+            .background(SonoraSurfaceSubtle)
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -343,7 +344,7 @@ private fun UsbDacSection(equalizerFlat: Boolean) {
             Switch(
                 checked = dac.enabled,
                 onCheckedChange = { org.sonora.android.playback.UsbDacOutput.setEnabled(context, it) },
-                colors = SwitchDefaults.colors(checkedTrackColor = SonoraEmerald, checkedThumbColor = Color.Black)
+                colors = lflySwitchColors()
             )
         }
         Spacer(modifier = Modifier.height(8.dp))
@@ -431,12 +432,7 @@ private fun HeaderSection(
             Switch(
                 checked = isEnabled,
                 onCheckedChange = onEnabledChange,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.Black,
-                    checkedTrackColor = SonoraEmerald,
-                    uncheckedThumbColor = SonoraTextTertiary,
-                    uncheckedTrackColor = SonoraSurfaceHighlight
-                )
+                colors = lflySwitchColors()
             )
 
             Spacer(modifier = Modifier.width(8.dp))
@@ -511,7 +507,7 @@ private fun PresetSelectorSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = currentPreset.displayName,
+                            text = presetName(currentPreset),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 color = SonoraEmerald
@@ -543,7 +539,7 @@ private fun PresetSelectorSection(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = preset.displayName,
+                                            text = presetName(preset),
                                             style = MaterialTheme.typography.bodyMedium.copy(
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                                 color = if (isSelected) SonoraEmerald else SonoraTextPrimary
@@ -602,7 +598,7 @@ private fun PresetSelectorSection(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = preset.displayName,
+                            text = presetName(preset),
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                 color = pillText
@@ -637,28 +633,20 @@ private fun GraphicEqualizerSection(
                 .fillMaxWidth()
                 .padding(16.dp)
         ) {
-            // Header: Section label & dB range
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.equalizer_band_header),
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp,
-                        color = SonoraTextSecondary
-                    )
+            // Header: section label & dB range, with the hint under it (side by side they touched)
+            Text(
+                text = stringResource(R.string.equalizer_band_header),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp,
+                    color = SonoraTextSecondary
                 )
-
-                Text(
-                    text = stringResource(R.string.equalizer_double_tap_hint),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        color = SonoraTextTertiary
-                    )
-                )
-            }
+            )
+            Text(
+                text = stringResource(R.string.equalizer_double_tap_hint),
+                style = MaterialTheme.typography.labelSmall.copy(color = SonoraTextTertiary),
+                modifier = Modifier.padding(top = 2.dp)
+            )
 
             Spacer(modifier = Modifier.height(14.dp))
 

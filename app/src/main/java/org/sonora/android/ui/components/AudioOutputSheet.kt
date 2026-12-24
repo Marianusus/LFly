@@ -160,16 +160,14 @@ fun AudioOutputSheet(
         }
     }
 
-    BackHandler {
-        if (page == AudioSheetPage.CAST) page = AudioSheetPage.OUTPUTS else onDismiss()
-    }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = SonoraOpaqueSurfaceCard,
         shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
     ) {
+        // In here because the sheet is a window of its own: from outside, Back closed all of it.
+        BackHandler(enabled = page == AudioSheetPage.CAST) { page = AudioSheetPage.OUTPUTS }
         // Outputs and Cast push sideways and the sheet's height glides between them.
         AnimatedContent(
             targetState = page,
@@ -536,7 +534,7 @@ private fun VolumeRow(routeKey: Any) {
                 Icons.AutoMirrored.Filled.VolumeOff
             },
             contentDescription = null,
-            tint = ConnectGreen,
+            tint = ConnectGreenInk,
             modifier = Modifier.size(21.dp),
         )
         Spacer(Modifier.width(12.dp))
@@ -550,8 +548,8 @@ private fun VolumeRow(routeKey: Any) {
             onValueChangeFinished = { dragging = false },
             valueRange = 0f..1f,
             colors = SliderDefaults.colors(
-                thumbColor = ConnectGreen,
-                activeTrackColor = ConnectGreen,
+                thumbColor = ConnectGreenInk,
+                activeTrackColor = ConnectGreenInk,
                 inactiveTrackColor = SonoraTextTertiary.copy(alpha = 0.22f),
             ),
             modifier = Modifier

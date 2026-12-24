@@ -1,5 +1,6 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.components.DarkSheet
 import org.sonora.android.ui.theme.rememberMotionTransitions
 import org.sonora.android.ui.theme.pressScale
 import org.sonora.android.ui.theme.MotionTokens
@@ -74,7 +75,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -267,11 +267,10 @@ internal fun ChatJamSheet(
     val shownTrack = if (inThisJam) session.track else (friendHasJam?.track ?: currentTrack)
     val gradient = rememberArtworkGradient(shownTrack?.artworkUrl, ChatPink)
 
-    ModalBottomSheet(
+    DarkSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = JamSheetBg,
-        contentColor = Color.White,
     ) {
         // It scrolls: on a small screen, or with the phone on its side, "End Jam" was out of reach.
         Column(

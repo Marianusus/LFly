@@ -178,17 +178,10 @@ class SonoraApp : Application(), coil.ImageLoaderFactory {
             deleteSharedPreferences("instagram_note")
         }
 
-        // 4. Start MediaSessionService to bind lockscreen / notification controls
+        // 4. Start MediaSessionService to bind lockscreen / notification controls. (The API health
+        // checks start by themselves with the first [ApiHealthManager]: a second round here asked
+        // every server twice at each start.)
         startMediaSessionService()
-
-        // 5. Trigger initial health checks across all API providers asynchronously
-        appScope.launch {
-            try {
-                apiHealthManager.checkAllHealth()
-            } catch (e: Exception) {
-                Log.w(TAG, "Initial API health check error", e)
-            }
-        }
     }
 
     private val serviceConnection = object : android.content.ServiceConnection {

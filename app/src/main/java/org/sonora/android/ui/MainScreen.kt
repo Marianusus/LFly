@@ -1841,6 +1841,7 @@ fun MainScreen(
             ) { state -> if (state == EnterExitState.Visible) 1f else 0f }
             val morphing = morphReady && !playerDragSession
             SideEffect { playerMorph.progress = if (morphing) ({ morph }) else ({ 1f }) }
+            org.sonora.android.ui.theme.WhiteSystemBars(active = isPlayerExpanded)
             // Ambient is opaque and can stay on for hours: nothing hidden under it should recompose.
             if (track != null && !ambientCovering) {
                 PlayerScreenV2(
@@ -1961,23 +1962,25 @@ fun MainScreen(
 
         // Party Bottom Sheet
         if (isPartySheetOpen) {
-            PartyBottomSheet(
-                isOpen = isPartySheetOpen,
-                state = partyState,
-                discovered = partyDiscovered,
-                permissionsGranted = partyPermissionsGranted,
-                onDismissRequest = { viewModel.closePartySheet() },
-                onCreate = { viewModel.createParty() },
-                onScan = { viewModel.scanForParties() },
-                onStopScan = { viewModel.stopPartyScan() },
-                onJoin = { endpointId -> viewModel.joinParty(endpointId) },
-                onJoinByCode = { code -> viewModel.joinPartyByCode(code) },
-                onLeave = { viewModel.leaveParty() },
-                onToggleAllowControl = { viewModel.setPartyAllowGuestControl(it) },
-                onToggleAllowQueue = { viewModel.setPartyAllowQueueAdd(it) },
-                onNudgeChange = { viewModel.setPartyNudge(it) },
-                onRequestPermissions = { partyPermissionLauncher.launch(PartyPermissions.required().toTypedArray()) }
-            )
+            org.sonora.android.ui.theme.OnDarkSurface {
+                PartyBottomSheet(
+                    isOpen = isPartySheetOpen,
+                    state = partyState,
+                    discovered = partyDiscovered,
+                    permissionsGranted = partyPermissionsGranted,
+                    onDismissRequest = { viewModel.closePartySheet() },
+                    onCreate = { viewModel.createParty() },
+                    onScan = { viewModel.scanForParties() },
+                    onStopScan = { viewModel.stopPartyScan() },
+                    onJoin = { endpointId -> viewModel.joinParty(endpointId) },
+                    onJoinByCode = { code -> viewModel.joinPartyByCode(code) },
+                    onLeave = { viewModel.leaveParty() },
+                    onToggleAllowControl = { viewModel.setPartyAllowGuestControl(it) },
+                    onToggleAllowQueue = { viewModel.setPartyAllowQueueAdd(it) },
+                    onNudgeChange = { viewModel.setPartyNudge(it) },
+                    onRequestPermissions = { partyPermissionLauncher.launch(PartyPermissions.required().toTypedArray()) }
+                )
+            }
         }
 
         // Equalizer Modal Bottom Sheet

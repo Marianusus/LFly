@@ -1128,7 +1128,7 @@ private fun EqualizerSettingsSection(
     onOpenEqualizer: () -> Unit
 ) {
     val isEnabled = equalizerState?.isEnabled ?: true
-    val presetName = equalizerState?.preset?.displayName ?: stringResource(R.string.settings_equalizer_preset_flat)
+    val presetName = org.sonora.android.ui.components.presetName(equalizerState?.preset ?: org.sonora.android.playback.EqualizerPreset.FLAT)
     val bassBoost = equalizerState?.bassBoostStrength ?: 0
     val status = if (isEnabled) {
         stringResource(R.string.settings_equalizer_bands_active)

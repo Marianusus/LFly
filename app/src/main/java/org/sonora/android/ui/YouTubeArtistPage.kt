@@ -173,6 +173,7 @@ internal fun YouTubeArtistContent(
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 600 }
     }
     val latest = remember(singlesOrEps, albums) { latestRelease(singlesOrEps, albums) }
+    org.sonora.android.ui.theme.WhiteSystemBars()
 
     Box(
         modifier = Modifier

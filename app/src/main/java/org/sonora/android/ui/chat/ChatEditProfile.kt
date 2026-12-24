@@ -1,5 +1,6 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.components.DarkSheet
 import org.sonora.android.ui.theme.LFlyFont
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -48,7 +49,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -431,10 +431,9 @@ private fun ArtistChip(artist: TaggedArtist, onRemove: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PhotoMenu(canRemove: Boolean, onPick: () -> Unit, onRemove: () -> Unit, onDismiss: () -> Unit) {
-    ModalBottomSheet(
+    DarkSheet(
         onDismissRequest = onDismiss,
         containerColor = Color(0xFF242424),
-        contentColor = Color.White,
     ) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp)) {
             MenuRow(stringResource(R.string.profile_choose_photo), Color.White, onPick)
@@ -499,11 +498,10 @@ private fun TagArtistsSheet(tagged: List<TaggedArtist>, onToggle: (TaggedArtist)
         loading = false
     }
 
-    ModalBottomSheet(
+    DarkSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Color(0xFF181818),
-        contentColor = Color.White,
     ) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {

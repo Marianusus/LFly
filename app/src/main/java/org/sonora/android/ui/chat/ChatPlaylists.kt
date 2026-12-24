@@ -1,5 +1,6 @@
 package org.sonora.android.ui.chat
 
+import org.sonora.android.ui.components.DarkSheet
 import org.sonora.android.ui.theme.rememberMotionTransitions
 import org.sonora.android.ui.haptics.rememberLFlyHaptics
 import org.sonora.android.ui.haptics.Haptic
@@ -37,7 +38,6 @@ import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -177,11 +177,10 @@ internal fun SharedPlaylistSheet(
     val savedHaptics = rememberLFlyHaptics()
     val context = LocalContext.current
     val savedText = stringResource(R.string.chat_playlist_saved)
-    ModalBottomSheet(
+    DarkSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = SheetBg,
-        contentColor = Color.White,
     ) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 20.dp)) {
@@ -296,10 +295,9 @@ private fun SheetButton(text: String, icon: @Composable () -> Unit, filled: Bool
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlaylistPickerSheet(playlists: List<Playlist>, onDismiss: () -> Unit, onPick: (Playlist) -> Unit) {
-    ModalBottomSheet(
+    DarkSheet(
         onDismissRequest = onDismiss,
         containerColor = SheetBg,
-        contentColor = Color.White,
     ) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)) {
             Text(
@@ -356,11 +354,10 @@ fun SendPlaylistToChatSheet(playlist: Playlist, onDismiss: () -> Unit) {
     val sent = remember { mutableStateListOf<String>() }
     var words by remember { mutableStateOf("") }
     val shared = remember(playlist) { SharedPlaylist.of(playlist.name, playlist.coverUrl, playlist.tracks) }
-    ModalBottomSheet(
+    DarkSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = SheetBg,
-        contentColor = Color.White,
     ) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 20.dp)) {

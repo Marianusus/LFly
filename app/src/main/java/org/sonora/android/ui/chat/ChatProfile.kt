@@ -45,7 +45,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -88,6 +87,7 @@ import org.sonora.android.chat.SharedPlaylist
 import org.sonora.android.data.FriendMix
 import org.sonora.android.data.FriendMixes
 import org.sonora.android.data.MusicRepository
+import org.sonora.android.ui.components.DarkSheet
 import org.sonora.android.ui.components.LocalBottomChromeInset
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 
@@ -627,11 +627,10 @@ private fun ShareProfileSheet(
     val qr = remember(code, name) { if (code.isBlank()) null else qrBitmap(FriendLink.toUri(code, name)) }
     var adding by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val shareText = stringResource(R.string.profile_share_text, code)
-    ModalBottomSheet(
+    DarkSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Color(0xFF151517),
-        contentColor = Color.White,
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,

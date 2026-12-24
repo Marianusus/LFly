@@ -405,6 +405,7 @@ internal fun TransitionEditor(
                             colors = SwitchDefaults.colors(
                                 checkedTrackColor = scheme.accent,
                                 checkedThumbColor = onColorFor(scheme.accent),
+                                uncheckedThumbColor = scheme.onBackgroundSecondary,
                                 uncheckedTrackColor = scheme.glassTint,
                                 uncheckedBorderColor = scheme.glassBorder,
                             ),

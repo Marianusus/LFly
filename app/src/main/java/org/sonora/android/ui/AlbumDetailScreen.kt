@@ -136,7 +136,7 @@ fun AlbumDetailScreen(
                 collapsed = album == null || collapsed,
                 onBack = onBackClick,
                 overlay = album != null && org.sonora.android.ui.theme.LocalInterfaceChoices.current.pageStyle == org.sonora.android.ui.theme.PageStyle.FULL_COVER,
-            ) {
+            ) { ink ->
                 if (onAddCollectionToQueue != null) Box {
                     IconButton(
                         onClick = { topMenuExpanded = true },
@@ -145,7 +145,7 @@ fun AlbumDetailScreen(
                         Icon(
                             imageVector = Icons.Default.MoreVert,
                             contentDescription = stringResource(R.string.collection_more_options),
-                            tint = scheme.onBackground,
+                            tint = ink,
                         )
                     }
                     LFlyDropdownMenu(

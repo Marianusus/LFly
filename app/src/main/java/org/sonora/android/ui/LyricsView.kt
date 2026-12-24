@@ -132,9 +132,7 @@ import org.sonora.android.ui.player.v2.isSideways
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 import org.sonora.android.ui.theme.LocalMotionPreferences
 import org.sonora.android.ui.theme.SonoraEmerald
-import org.sonora.android.ui.theme.SonoraTextPrimary
 import org.sonora.android.ui.theme.SonoraTextSecondary
-import org.sonora.android.ui.theme.SonoraTextTertiary
 import org.sonora.android.ui.theme.SonoraOpaqueSurfaceCard
 import org.sonora.android.ui.theme.SonoraTheme
 import android.os.Build
@@ -415,7 +413,7 @@ fun LyricsView(
                                     Icon(
                                         imageVector = Icons.Default.MusicNote,
                                         contentDescription = null,
-                                        tint = SonoraTextTertiary,
+                                        tint = Color.White.copy(alpha = 0.45f),
                                         modifier = Modifier
                                             .enterOnce(delayMs = MotionTokens.FOLLOW_DELAY_MS, fromScale = MotionTokens.POP_SCALE)
                                             .size(56.dp)
@@ -424,14 +422,14 @@ fun LyricsView(
                                 }
                                 Text(
                                     text = stringResource(if (lyrics?.unreachable == true) R.string.lyrics_unreachable else R.string.lyrics_not_found),
-                                    color = SonoraTextSecondary,
+                                    color = Color.White.copy(alpha = 0.8f),
                                     style = MaterialTheme.typography.titleMedium,
                                     textAlign = TextAlign.Center
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     text = stringResource(if (lyrics?.unreachable == true) R.string.lyrics_unreachable_hint else R.string.lyrics_not_found_hint),
-                                    color = SonoraTextTertiary,
+                                    color = Color.White.copy(alpha = 0.6f),
                                     style = MaterialTheme.typography.bodySmall,
                                     textAlign = TextAlign.Center
                                 )
@@ -999,7 +997,7 @@ private fun LyricsFooter(
                     contentDescription = stringResource(
                         if (playbackState.isPlaying) R.string.lyrics_pause_desc else R.string.lyrics_play_desc
                     ),
-                    tint = SonoraTextPrimary,
+                    tint = Color.White,
                     modifier = Modifier.size(44.dp)
                 )
             }
