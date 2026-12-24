@@ -14,6 +14,7 @@ import java.io.File
 import org.sonora.android.api.HomeFeed
 import org.sonora.android.api.HomeMood
 import org.sonora.android.auth.GoogleAccountStore
+import org.sonora.android.auth.YouTubeAccount
 import org.sonora.android.auth.YouTubeAuth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -519,10 +520,18 @@ class SonoraViewModel @JvmOverloads constructor(
     val isEqualizerDialogOpen: StateFlow<Boolean> = _isEqualizerDialogOpen.asStateFlow()
 
     // Screen Navigation Destination Stack
-    private val navStack = mutableListOf<ScreenDestination>(ScreenDestination.TabContent)
+    private val pages = PageStack()
 
     /** How many pages are stacked (1 = a tab's root): tells a push from a pop for the page motion. */
-    val navDepth: Int get() = navStack.size
+    val navDepth: Int get() = pages.size
+
+    /** The pages in the stack: the place a page was left at is worth keeping only while it is one of them. */
+    val openPages: List<ScreenDestination> get() = pages.pages
+
+    private val _libraryVisits = MutableStateFlow(0)
+
+    /** Goes up at every tap on Library in the bar, which opens it on its first page. */
+    val libraryVisits: StateFlow<Int> = _libraryVisits.asStateFlow()
     private val _currentDestination = MutableStateFlow<ScreenDestination>(ScreenDestination.TabContent)
     val currentDestination: StateFlow<ScreenDestination> = _currentDestination.asStateFlow()
 
@@ -851,10 +860,24 @@ class SonoraViewModel @JvmOverloads constructor(
 
     fun selectTab(tab: NavigationTab) {
         _currentTab.value = tab
-        navStack.clear()
-        navStack.add(ScreenDestination.TabContent)
+        pages.clear()
         _currentDestination.value = ScreenDestination.TabContent
         if (tab == NavigationTab.SETTINGS) refreshCacheSize()
+        if (tab == NavigationTab.LIBRARY) _libraryVisits.value++
+    }
+
+    /** Opens [page] over the one on screen; false when it is there already. */
+    private fun open(page: ScreenDestination): Boolean {
+        val leaving: Any? = when (pages.top) {
+            is ScreenDestination.YouTubeArtistPage -> _selectedYtArtist.value
+            is ScreenDestination.YouTubeAlbumPage -> _selectedYtAlbum.value
+            is ScreenDestination.YouTubePlaylistPage -> _selectedYtPlaylist.value
+            is ScreenDestination.YouTubeArtistSongsPage -> _selectedYtSongs.value
+            else -> null
+        }
+        if (!pages.push(page, leaving)) return false
+        _currentDestination.value = page
+        return true
     }
 
     private var settingsReturnTab = NavigationTab.HOME
@@ -878,8 +901,7 @@ class SonoraViewModel @JvmOverloads constructor(
     fun navigateToArtist(artistId: String, artistName: String? = null) {
         val cleanId = artistId.removePrefix("dz_").removePrefix("artist_").trim()
         val dest = ScreenDestination.ArtistDetail(cleanId, artistName)
-        navStack.add(dest)
-        _currentDestination.value = dest
+        if (!open(dest)) return
         loadArtistDetail(cleanId)
     }
 
@@ -899,22 +921,17 @@ class SonoraViewModel @JvmOverloads constructor(
     fun navigateToAlbum(albumId: String, albumTitle: String? = null) {
         val cleanId = albumId.removePrefix("dz_").removePrefix("album_").trim()
         val dest = ScreenDestination.AlbumDetail(cleanId, albumTitle)
-        navStack.add(dest)
-        _currentDestination.value = dest
+        if (!open(dest)) return
         loadAlbumDetail(cleanId)
     }
 
     fun navigateToPlaylist(playlistId: String) {
-        val dest = ScreenDestination.PlaylistDetail(playlistId)
-        navStack.add(dest)
-        _currentDestination.value = dest
+        open(ScreenDestination.PlaylistDetail(playlistId))
     }
 
     fun navigateToMix(mixId: String, fromLibrary: Boolean = false) {
         if (mixId.isBlank()) return
-        val dest = ScreenDestination.MixDetail(mixId, fromLibrary)
-        navStack.add(dest)
-        _currentDestination.value = dest
+        open(ScreenDestination.MixDetail(mixId, fromLibrary))
     }
 
     fun saveMixToLibrary(mixId: String) {
@@ -934,8 +951,7 @@ class SonoraViewModel @JvmOverloads constructor(
     fun navigateToYouTubeArtist(browseId: String, name: String? = null) {
         if (browseId.isBlank()) return
         val dest = ScreenDestination.YouTubeArtistPage(browseId.trim(), name)
-        navStack.add(dest)
-        _currentDestination.value = dest
+        if (!open(dest)) return
         loadYouTubeArtistDetail(dest.browseId)
     }
 
@@ -977,38 +993,31 @@ class SonoraViewModel @JvmOverloads constructor(
     fun navigateToYouTubeAlbum(browseId: String, title: String? = null) {
         if (browseId.isBlank()) return
         val dest = ScreenDestination.YouTubeAlbumPage(browseId.trim(), title)
-        navStack.add(dest)
-        _currentDestination.value = dest
+        if (!open(dest)) return
         loadYouTubeAlbumDetail(dest.browseId)
     }
 
     fun navigateToYouTubePlaylist(playlistId: String, title: String? = null) {
         if (playlistId.isBlank()) return
         val dest = ScreenDestination.YouTubePlaylistPage(playlistId.trim(), title)
-        navStack.add(dest)
-        _currentDestination.value = dest
+        if (!open(dest)) return
         loadYouTubePlaylistDetail(dest.playlistId, dest.title)
     }
 
     fun navigateToYouTubeArtistSongs(browseId: String, params: String?, title: String? = null) {
         if (browseId.isBlank()) return
         val dest = ScreenDestination.YouTubeArtistSongsPage(browseId.trim(), params, title)
-        navStack.add(dest)
-        _currentDestination.value = dest
+        if (!open(dest)) return
         loadYouTubeArtistSongs(dest.browseId, dest.params)
     }
 
     fun navigateToDiagnostics() {
-        val dest = ScreenDestination.Diagnostics
-        navStack.add(dest)
-        _currentDestination.value = dest
+        open(ScreenDestination.Diagnostics)
         refreshHealth()
     }
 
     fun navigateToOfflineLyrics() {
-        val dest = ScreenDestination.OfflineLyrics
-        navStack.add(dest)
-        _currentDestination.value = dest
+        open(ScreenDestination.OfflineLyrics)
         loadOfflineLyricsStates()
     }
 
@@ -1068,11 +1077,18 @@ class SonoraViewModel @JvmOverloads constructor(
                 onFailure = { _ytDetailError.value = plainWords(it, R.string.vm_error_load_playlist) }
             )
             _isLoadingYtDetail.value = false
-            result.getOrNull()?.takeIf { it.continuation != null }?.let { first ->
-                youTubeMusicClient.restOfYouTubePlaylist(playlistId, first, account) {
-                    if (request == ytDetailRequest) _selectedYtPlaylist.value = it
-                }
-            }
+            result.getOrNull()?.let { readRestOfPlaylist(playlistId, it, account, request) }
+        }
+    }
+
+    private suspend fun readRestOfPlaylist(playlistId: String, first: YouTubePlaylistDetail, account: YouTubeAccount?, request: Int) {
+        if (first.continuation == null) return
+        val whole = youTubeMusicClient.restOfYouTubePlaylist(playlistId, first, account) {
+            if (request == ytDetailRequest) _selectedYtPlaylist.value = it
+        }
+        // Songs that never came are asked for again the next time the page is back on screen.
+        if (request == ytDetailRequest) {
+            _selectedYtPlaylist.value = if (whole.incomplete) whole.copy(continuation = first.continuation) else whole
         }
     }
 
@@ -1084,6 +1100,46 @@ class SonoraViewModel @JvmOverloads constructor(
             withTimeoutOrNull(3_000) { ytPlaylistReading?.join() }
             val whole = _selectedYtPlaylist.value.takeIf { request == ytDetailRequest } ?: soFar
             if (whole.tracks.isNotEmpty()) action(whole.tracks)
+        }
+    }
+
+    /** The page on screen has all it needs: what was being read for the one just left no longer matters. */
+    private fun ytPageReady(): Int {
+        ytPlaylistReading?.cancel()
+        _isLoadingYtDetail.value = false
+        _ytDetailError.value = null
+        return ++ytDetailRequest
+    }
+
+    /** [page] as it was left, with what it had [loaded]; read now if it had not come in yet. */
+    private fun showAgain(page: ScreenDestination, loaded: Any?) {
+        when (page) {
+            is ScreenDestination.ArtistDetail -> loadArtistDetail(page.artistId)
+            is ScreenDestination.AlbumDetail -> loadAlbumDetail(page.albumId)
+            is ScreenDestination.YouTubeArtistPage -> if (loaded is YouTubeArtistDetail) {
+                ytPageReady()
+                _selectedYtArtist.value = loaded
+            } else loadYouTubeArtistDetail(page.browseId)
+            is ScreenDestination.YouTubeAlbumPage -> if (loaded is YouTubeAlbumDetail) {
+                ytPageReady()
+                _selectedYtAlbum.value = loaded
+            } else loadYouTubeAlbumDetail(page.browseId)
+            is ScreenDestination.YouTubePlaylistPage -> if (loaded is YouTubePlaylistDetail) {
+                val request = ytPageReady()
+                _selectedYtPlaylist.value = loaded
+                ytPlaylistReading = viewModelScope.launch {
+                    readRestOfPlaylist(page.playlistId, loaded, YouTubeAuth.active, request)
+                }
+            } else loadYouTubePlaylistDetail(page.playlistId, page.title)
+            is ScreenDestination.YouTubeArtistSongsPage -> if (loaded is YouTubeSongsPage) {
+                ytSongsReading?.cancel()
+                ytSongsBrowseId = page.browseId
+                ytSongsParams = page.params
+                _isLoadingYtSongs.value = false
+                _ytSongsError.value = null
+                _selectedYtSongs.value = loaded
+            } else loadYouTubeArtistSongs(page.browseId, page.params)
+            else -> {}
         }
     }
 
@@ -1113,12 +1169,15 @@ class SonoraViewModel @JvmOverloads constructor(
         if (_isLoadingYtSongs.value) return
         ytSongsReading = viewModelScope.launch {
             _isLoadingYtSongs.value = true
+            _ytSongsError.value = null
             youTubeMusicClient.getYouTubeSongsContinuation(browseId, token).fold(
                 onSuccess = { page ->
                     val merged = (current.tracks + page.tracks).distinctBy { it.id }
-                    _selectedYtSongs.value = YouTubeSongsPage(merged, page.continuation)
+                    // A page that adds nothing would be the end of the list asked for over and over.
+                    val next = page.continuation.takeIf { merged.size > current.tracks.size }
+                    _selectedYtSongs.value = YouTubeSongsPage(merged, next)
                 },
-                onFailure = { }
+                onFailure = { _ytSongsError.value = plainWords(it, R.string.vm_error_load_songs) }
             )
             _isLoadingYtSongs.value = false
         }
@@ -1145,21 +1204,10 @@ class SonoraViewModel @JvmOverloads constructor(
         musicRepository.toggleFollowArtist(artist.toFollowedArtist(System.currentTimeMillis()))
 
     fun navigateBack(): Boolean {
-        if (navStack.size > 1) {
-            navStack.removeAt(navStack.size - 1)
-            val prev = navStack.last()
-            _currentDestination.value = prev
-            when (prev) {
-                is ScreenDestination.ArtistDetail -> loadArtistDetail(prev.artistId)
-                is ScreenDestination.AlbumDetail -> loadAlbumDetail(prev.albumId)
-                is ScreenDestination.YouTubeArtistPage -> loadYouTubeArtistDetail(prev.browseId)
-                is ScreenDestination.YouTubeAlbumPage -> loadYouTubeAlbumDetail(prev.browseId)
-                is ScreenDestination.YouTubePlaylistPage -> loadYouTubePlaylistDetail(prev.playlistId, prev.title)
-                else -> {}
-            }
-            return true
-        }
-        return false
+        val under = pages.pop() ?: return false
+        showAgain(under.page, under.loaded)
+        _currentDestination.value = under.page
+        return true
     }
 
     // ==========================================

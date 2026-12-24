@@ -2,6 +2,7 @@ package org.sonora.android.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -9,25 +10,25 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import org.sonora.android.R
 import org.sonora.android.api.Track
 import org.sonora.android.playback.PlaybackState
+import org.sonora.android.ui.collection.CollectionEmptyState
 import org.sonora.android.ui.components.LocalBottomChromeInset
 import org.sonora.android.ui.components.TrackItem
 import org.sonora.android.ui.components.TrackSourceActions
-import org.sonora.android.ui.theme.GlassPlaceholder
 import org.sonora.android.ui.theme.GlassTopBar
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 import org.sonora.android.ui.theme.SonoraBackground
-import org.sonora.android.ui.theme.SonoraTextSecondary
 import org.sonora.android.ui.theme.Spacing
 
 /**
@@ -40,6 +41,7 @@ fun YouTubeSongsScreen(
     tracks: List<Track>,
     isLoading: Boolean,
     errorMessage: String?,
+    onRetry: () -> Unit,
     hasMore: Boolean,
     playbackState: PlaybackState,
     isFavorite: (String) -> Boolean,
@@ -58,27 +60,25 @@ fun YouTubeSongsScreen(
     SonoraBackground(modifier = modifier.fillMaxSize(), coverUrl = tracks.firstOrNull()?.coverUrl) {
         when {
             isLoading && tracks.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = scheme.accent)
+                Column(modifier = Modifier.fillMaxSize()) {
+                    GlassTopBar(title = title, onBack = onBackClick, glass = false)
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = scheme.accent)
+                    }
                 }
             }
 
             errorMessage != null && tracks.isEmpty() -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(Spacing.xl),
-                    contentAlignment = Alignment.Center
-                ) {
-                    GlassPlaceholder {
-                        Text(
-                            text = errorMessage,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = SonoraTextSecondary,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    GlassTopBar(title = title, onBack = onBackClick, glass = false)
+                    CollectionEmptyState(
+                        icon = Icons.Default.MusicNote,
+                        title = stringResource(R.string.collection_error_title),
+                        message = errorMessage,
+                        retryLabel = stringResource(R.string.yt_detail_retry),
+                        onRetry = onRetry,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
 
@@ -116,15 +116,25 @@ fun YouTubeSongsScreen(
 
                     if (hasMore) {
                         item {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(64.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(color = scheme.accent)
+                            if (errorMessage != null) {
+                                CollectionEmptyState(
+                                    icon = Icons.Default.MusicNote,
+                                    title = stringResource(R.string.collection_error_title),
+                                    message = errorMessage,
+                                    retryLabel = stringResource(R.string.yt_detail_retry),
+                                    onRetry = onLoadMore,
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(64.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(color = scheme.accent)
+                                }
+                                LaunchedEffect(tracks.size) { onLoadMore() }
                             }
-                            LaunchedEffect(tracks.size) { onLoadMore() }
                         }
                     }
                 }

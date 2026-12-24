@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -85,9 +84,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -175,9 +176,31 @@ private enum class LibraryCollection(val titleRes: Int, val subtitleRes: Int) {
 }
 
 private sealed interface LibrarySubPage {
-    data class Tracks(val collection: LibraryCollection) : LibrarySubPage
-    data object Artists : LibrarySubPage
-    data object Stats : LibrarySubPage
+    val key: String
+
+    data class Tracks(val collection: LibraryCollection) : LibrarySubPage {
+        override val key get() = collection.name
+    }
+    data object Artists : LibrarySubPage {
+        override val key get() = "ARTISTS"
+    }
+    data object Stats : LibrarySubPage {
+        override val key get() = "STATS"
+    }
+
+    companion object {
+        fun of(key: String): LibrarySubPage? = when (key) {
+            Artists.key -> Artists
+            Stats.key -> Stats
+            else -> LibraryCollection.entries.firstOrNull { it.name == key }?.let(::Tracks)
+        }
+
+        /** The page is found again on the way back from an artist, or when the phone turns, not at the next [visit]. */
+        fun saver(visit: Int) = Saver<LibrarySubPage?, String>(
+            save = { page -> page?.let { "$visit:${it.key}" } },
+            restore = { saved -> saved.takeIf { it.startsWith("$visit:") }?.let { of(it.substringAfter(':')) } },
+        )
+    }
 }
 
 private enum class LibrarySort(val labelRes: Int) {
@@ -229,10 +252,11 @@ fun LibraryScreen(
     currentTrackId: String?,
     isPlaying: Boolean,
     isFavorite: (String) -> Boolean,
-    onTrackClick: (Track) -> Unit,
+    /** Each plays the songs given, from the one at the index: a song tapped goes on with those under it. */
+    onPlayFavorites: (songs: List<Track>, index: Int) -> Unit,
+    onPlayHistory: (songs: List<Track>, index: Int) -> Unit,
+    onPlayDownloads: (songs: List<Track>, index: Int) -> Unit,
     onFavoriteToggle: (Track) -> Unit,
-    onPlayAllFavorites: () -> Unit,
-    onShuffleFavorites: () -> Unit,
     onToggleFavoritesDownload: (() -> Unit)? = null,
     favoritesDownloadProgress: DownloadProgress = DownloadProgress(),
     onCreatePlaylist: (String) -> Unit,
@@ -245,11 +269,7 @@ fun LibraryScreen(
     youTubePlaylistImporter: YouTubePlaylistImporter? = null,
     followedArtists: List<FollowedArtist> = emptyList(),
     onFollowedArtistClick: (FollowedArtist) -> Unit = {},
-    onPlayAllHistory: (() -> Unit)? = null,
-    onShuffleHistory: (() -> Unit)? = null,
     onReorderFavorites: ((Int, Int) -> Unit)? = null,
-    onPlayDownloads: ((List<Track>) -> Unit)? = null,
-    onShuffleDownloads: ((List<Track>) -> Unit)? = null,
     sourceActions: TrackSourceActions? = null,
     isOnline: Boolean = true,
     downloadedTracks: List<Track> = emptyList(),
@@ -261,6 +281,8 @@ fun LibraryScreen(
     onOpenArtist: (ArtistCredit) -> Unit = {},
     /** The account button: opens Settings, which are no longer a tab of the bar. */
     onOpenAccount: (() -> Unit)? = null,
+    /** How many times the Library was asked for in the bar: each opens it on its first page. */
+    visit: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -268,12 +290,17 @@ fun LibraryScreen(
     val motion = LocalMotionPreferences.current
     val uiPrefs = remember(context) { context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE) }
 
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var newPlaylistName by remember { mutableStateOf("") }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var newPlaylistName by rememberSaveable { mutableStateOf("") }
     var showImportDialog by remember { mutableStateOf(false) }
     var showPhraseSheet by rememberSaveable { mutableStateOf(false) }
     var addMenuOpen by remember { mutableStateOf(false) }
-    var subPage by remember { mutableStateOf<LibrarySubPage?>(null) }
+    var subPage by rememberSaveable(stateSaver = LibrarySubPage.saver(visit)) { mutableStateOf<LibrarySubPage?>(null) }
+    val arrivedAt = remember { mutableIntStateOf(visit) }
+    LaunchedEffect(visit) {
+        if (visit != arrivedAt.intValue) subPage = null
+        arrivedAt.intValue = visit
+    }
 
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -283,7 +310,6 @@ fun LibraryScreen(
     val searchFocus = remember { FocusRequester() }
 
     val listState = rememberLazyListState()
-    val detailState = rememberLazyListState()
 
     val rawCollapse by remember {
         derivedStateOf {
@@ -354,12 +380,7 @@ fun LibraryScreen(
             searchQuery = ""
         }
     }
-    LaunchedEffect(subPage) {
-        if (subPage != null) detailState.scrollToItem(0)
-    }
-    LaunchedEffect(searchOpen) {
-        if (searchOpen) runCatching { searchFocus.requestFocus() }
-    }
+    FocusWhenOpened(searchOpen, searchFocus)
 
     Surface(
         modifier = modifier.fillMaxSize(),
@@ -370,6 +391,7 @@ fun LibraryScreen(
         AnimatedContent(
             targetState = subPage,
             transitionSpec = { pushTransition(back = targetState == null, reduceMotion = libraryMotion.reduceMotion) },
+            contentKey = { it?.key },
             label = "librarySubPage",
             modifier = Modifier.fillMaxSize()
         ) { shownPage ->
@@ -387,26 +409,13 @@ fun LibraryScreen(
                     currentTrackId = currentTrackId,
                     isPlaying = isPlaying,
                     isFavorite = isFavorite,
-                    listState = detailState,
                     onBack = { subPage = null },
-                    onTrackClick = onTrackClick,
+                    onPlay = when (collection) {
+                        LibraryCollection.FAVORITES -> onPlayFavorites
+                        LibraryCollection.HISTORY -> onPlayHistory
+                        LibraryCollection.DOWNLOADS -> onPlayDownloads
+                    },
                     onFavoriteToggle = onFavoriteToggle,
-                    onPlayAll = {
-                        when (collection) {
-                            LibraryCollection.FAVORITES -> onPlayAllFavorites()
-                            LibraryCollection.HISTORY -> onPlayAllHistory?.invoke() ?: tracks.firstOrNull()?.let(onTrackClick)
-                            LibraryCollection.DOWNLOADS -> onPlayDownloads?.invoke(tracks)
-                                ?: tracks.firstOrNull()?.let(onTrackClick)
-                        }
-                    },
-                    onShuffle = {
-                        when (collection) {
-                            LibraryCollection.FAVORITES -> onShuffleFavorites()
-                            LibraryCollection.HISTORY -> onShuffleHistory?.invoke() ?: tracks.shuffled().firstOrNull()?.let(onTrackClick)
-                            LibraryCollection.DOWNLOADS -> onShuffleDownloads?.invoke(tracks)
-                                ?: tracks.shuffled().firstOrNull()?.let(onTrackClick)
-                        }
-                    },
                     onAddToQueue = onAddToQueue,
                     onPlayNextTrack = onPlayNextTrack,
                     onAddToPlaylist = onAddToPlaylist,
@@ -1220,31 +1229,26 @@ private fun FollowedArtistsDetail(
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
+    fun closeSearch() {
+        searching = false
+        query = ""
+    }
+    BackHandler(enabled = searching) { closeSearch() }
     val shown = remember(artists, query) {
         val q = query.trim()
         if (q.isEmpty()) artists.sortedBy { it.name.lowercase() }
         else artists.filter { it.name.contains(q, ignoreCase = true) }.sortedBy { it.name.lowercase() }
     }
-    LaunchedEffect(searching) { if (searching) runCatching { focus.requestFocus() } }
+    FocusWhenOpened(searching, focus)
 
     Column(modifier = Modifier.fillMaxSize()) {
         CollectionTopBar(
             title = stringResource(R.string.library_followed_artists_title),
             collapsed = true,
-            onBack = {
-                if (searching) {
-                    searching = false
-                    query = ""
-                } else onBack()
-            },
+            onBack = { if (searching) closeSearch() else onBack() },
         ) {
             IconButton(
-                onClick = {
-                    if (searching) {
-                        searching = false
-                        query = ""
-                    } else searching = true
-                },
+                onClick = { if (searching) closeSearch() else searching = true },
                 modifier = Modifier.size(CollectionMetrics.ActionSize)
             ) {
                 Icon(
@@ -1429,6 +1433,16 @@ private fun HistoryCover(modifier: Modifier = Modifier, iconSize: Int = 26) {
 // Shared collection detail (favorites / history / downloads) + In-Collection Search
 // ==========================================
 
+/** Puts the cursor in a search field that opens; a page that comes back with its search open keeps the keyboard down. */
+@Composable
+private fun FocusWhenOpened(open: Boolean, field: FocusRequester) {
+    val wasOpen = remember { booleanArrayOf(open) }
+    LaunchedEffect(open) {
+        if (open && !wasOpen[0]) runCatching { field.requestFocus() }
+        wasOpen[0] = open
+    }
+}
+
 @Composable
 private fun CollectionDetail(
     collection: LibraryCollection,
@@ -1436,12 +1450,9 @@ private fun CollectionDetail(
     currentTrackId: String?,
     isPlaying: Boolean,
     isFavorite: (String) -> Boolean,
-    listState: LazyListState,
     onBack: () -> Unit,
-    onTrackClick: (Track) -> Unit,
+    onPlay: (songs: List<Track>, index: Int) -> Unit,
     onFavoriteToggle: (Track) -> Unit,
-    onPlayAll: () -> Unit,
-    onShuffle: () -> Unit,
     onAddToQueue: (Track) -> Unit,
     onPlayNextTrack: (Track) -> Unit = {},
     onAddToPlaylist: ((Track) -> Unit)?,
@@ -1453,10 +1464,16 @@ private fun CollectionDetail(
     val scheme = LocalBackgroundScheme.current
     val motion = LocalMotionPreferences.current
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     val coverUrl = tracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
     var detailSearchOpen by rememberSaveable(collection) { mutableStateOf(false) }
     var detailQuery by rememberSaveable(collection) { mutableStateOf("") }
     val detailFocus = remember { FocusRequester() }
+    fun closeSearch() {
+        detailSearchOpen = false
+        detailQuery = ""
+    }
+    BackHandler(enabled = detailSearchOpen) { closeSearch() }
     val trimmedDetailQuery = detailQuery.trim()
     val shownTracks = remember(tracks, trimmedDetailQuery) {
         if (trimmedDetailQuery.isEmpty()) tracks
@@ -1473,7 +1490,7 @@ private fun CollectionDetail(
 
     LaunchedEffect(collection) { isReorderMode = false }
     LaunchedEffect(canReorder) { if (!canReorder) isReorderMode = false }
-    LaunchedEffect(detailSearchOpen) { if (detailSearchOpen) runCatching { detailFocus.requestFocus() } }
+    FocusWhenOpened(detailSearchOpen, detailFocus)
 
     val trackKeys = remember(shownTracks) { stableTrackKeys(shownTracks) }
     val reorderState = rememberReorderableLazyListState(listState) { from, to ->
@@ -1499,19 +1516,13 @@ private fun CollectionDetail(
             CollectionTopBar(
                 title = stringResource(collection.titleRes),
                 collapsed = collapsed || isReorderMode || detailSearchOpen,
-                onBack = {
-                    if (detailSearchOpen) {
-                        detailSearchOpen = false
-                        detailQuery = ""
-                    } else onBack()
-                },
+                onBack = { if (detailSearchOpen) closeSearch() else onBack() },
             ) {
                 if (tracks.isNotEmpty()) {
                     IconButton(
                         onClick = {
                             if (detailSearchOpen) {
-                                detailSearchOpen = false
-                                detailQuery = ""
+                                closeSearch()
                             } else {
                                 isReorderMode = false
                                 detailSearchOpen = true
@@ -1605,8 +1616,8 @@ private fun CollectionDetail(
                             subtitle = stringResource(collection.subtitleRes),
                             metadata = collectionMetadata(tracks),
                             hasTracks = tracks.isNotEmpty(),
-                            onPlay = onPlayAll,
-                            onShuffle = onShuffle,
+                            onPlay = { onPlay(tracks, 0) },
+                            onShuffle = { onPlay(tracks.shuffled(), 0) },
                             downloadProgress = if (collection == LibraryCollection.FAVORITES) downloadProgress else null,
                             onToggleDownload = onToggleDownload,
                             modifier = Modifier.padding(horizontal = Spacing.gutter, vertical = Spacing.sm),
@@ -1696,7 +1707,7 @@ private fun CollectionDetail(
                                 isPlaying = isCurrent && isPlaying,
                                 isFavorite = if (collection == LibraryCollection.FAVORITES) true else isFavorite(track.id),
                                 onPlay = {
-                                    if (!isReorderMode) onTrackClick(track)
+                                    if (!isReorderMode) onPlay(shownTracks, index)
                                 },
                                 onFavoriteClick = { onFavoriteToggle(track) },
                                 fallbackCoverUrl = coverUrl,

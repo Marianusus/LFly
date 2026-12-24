@@ -79,7 +79,11 @@ fun rememberPlaylistPageState(
     }
     val state = remember(listState, reorderState) { PlaylistPageState(listState, reorderState, keys) }
     state.trackKeys = keys
+    val shown = remember { arrayOf(playlist.id) }
     LaunchedEffect(playlist.id) {
+        // The same playlist, back from an artist or after the phone turned: it stays where it was.
+        if (shown[0] == playlist.id) return@LaunchedEffect
+        shown[0] = playlist.id
         state.isReorderMode = false
         state.descriptionExpanded = false
         listState.scrollToItem(0)

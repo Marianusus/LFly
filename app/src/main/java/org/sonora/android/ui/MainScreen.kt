@@ -110,6 +110,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
@@ -246,6 +247,7 @@ fun MainScreen(
 ) {
     val currentTab by viewModel.currentTab.collectAsState()
     val searchFocusRequests by viewModel.searchFocusRequests.collectAsState()
+    val libraryVisits by viewModel.libraryVisits.collectAsState()
     val activityContext = LocalContext.current
     val motion = LocalMotionPreferences.current
     val motionTx = rememberMotionTransitions()
@@ -858,7 +860,15 @@ fun MainScreen(
                         .fillMaxSize()
                         .padding(paddingValues)
                 ) {
+                // A page is found where it was left for as long as it is in the stack; opened again
+                // after it was closed, it starts from its top.
                 val navHolder = rememberSaveableStateHolder()
+                var keptPages by rememberSaveable { mutableStateOf(emptyList<String>()) }
+                LaunchedEffect(currentDestination) {
+                    val open = viewModel.openPages.map { it.navKey() }
+                    (keptPages - open.toSet()).forEach(navHolder::removeState)
+                    keptPages = open
+                }
                 val navDepthSeen = remember { intArrayOf(1) }
                 val navIsBack = remember(currentDestination) {
                     val depth = viewModel.navDepth
@@ -1032,15 +1042,11 @@ fun MainScreen(
                                     currentTrackId = collectionCurrentTrackId,
                                     isPlaying = playbackState.isPlaying,
                                     isFavorite = favoriteLookup,
-                                    onTrackClick = { track ->
-                                        val ctx = if (track.provider.equals("Local", ignoreCase = true)) mainContextDownloaded else mainContextFavorites
-                                        viewModel.playTrack(track, ctx)
-                                    },
+                                    visit = libraryVisits,
+                                    onPlayFavorites = { songs, index -> viewModel.playQueue(songs, index, mainContextFavorites) },
+                                    onPlayHistory = { songs, index -> viewModel.playQueue(songs, index, mainContextHistory) },
+                                    onPlayDownloads = { songs, index -> viewModel.playQueue(songs, index, mainContextDownloaded) },
                                     onFavoriteToggle = { track -> viewModel.toggleFavorite(track) },
-                                    onPlayAllFavorites = { viewModel.playQueue(favorites, 0, mainContextFavorites) },
-                                    onShuffleFavorites = {
-                                        viewModel.playQueue(favorites.shuffled(), 0, mainContextFavorites)
-                                    },
                                     onToggleFavoritesDownload = { viewModel.toggleFavoritesDownload() },
                                     favoritesDownloadProgress = favoritesDownloadProgress,
                                     onCreatePlaylist = { name ->
@@ -1064,14 +1070,6 @@ fun MainScreen(
                                         val id = artist.browseId ?: artist.channelId
                                         if (id != null) viewModel.navigateToYouTubeArtist(id, artist.name)
                                     },
-                                    onPlayAllHistory = {
-                                        if (history.isNotEmpty())
-                                            viewModel.playQueue(history, 0, mainContextHistory)
-                                    },
-                                    onShuffleHistory = {
-                                        if (history.isNotEmpty())
-                                            viewModel.playQueue(history.shuffled(), 0, mainContextHistory)
-                                    },
                                     isOnline = isOnline,
                                     downloadedTracks = offlineTracks,
                                     savedMixes = savedMixes,
@@ -1081,12 +1079,6 @@ fun MainScreen(
                                     },
                                     onSaveSongs = { name, songs -> viewModel.createPlaylistWithTracks(name, songs) },
                                     onOpenArtist = viewModel::openArtist,
-                                    onPlayDownloads = { tracks ->
-                                        if (tracks.isNotEmpty()) viewModel.playQueue(tracks, 0, mainContextDownloaded)
-                                    },
-                                    onShuffleDownloads = { tracks ->
-                                        if (tracks.isNotEmpty()) viewModel.playQueue(tracks.shuffled(), 0, mainContextDownloaded)
-                                    },
                                     onReorderFavorites = { from, to ->
                                         viewModel.reorderFavorites(from, to)
                                     },
@@ -1577,6 +1569,7 @@ fun MainScreen(
                             tracks = page?.tracks.orEmpty(),
                             isLoading = isLoadingYtSongs,
                             errorMessage = ytSongsError,
+                            onRetry = { viewModel.loadYouTubeArtistSongs(dest.browseId, dest.params) },
                             hasMore = !page?.continuation.isNullOrBlank(),
                             playbackState = homePlaybackState,
                             isFavorite = favoriteLookup,
