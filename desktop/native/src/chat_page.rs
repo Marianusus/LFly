@@ -121,6 +121,50 @@ struct Draft {
     image: Option<String>,
 }
 
+/// The page's margins, and the space between its columns.
+const PAGE_PAD: f32 = 20.;
+const COLUMN_GAP: f32 = 14.;
+/// The friends' list: as wide as it likes to be, and as narrow as it can get.
+const LIST_W: f32 = 326.;
+const LIST_MIN: f32 = 232.;
+/// The conversation needs this much to be read and written in.
+const CHAT_MIN: f32 = 320.;
+/// The panel on the right (Jam, info, profile).
+pub(crate) const DRAWER_W: f32 = 340.;
+/// Beside the messages: the conversation's edge and margins.
+const CHAT_PAD: f32 = 18.;
+/// The friend's picture and the space after it.
+const AVATAR_ROOM: f32 = 36.;
+
+/// How the columns share the page's width. A panel opened where there is no room for all three
+/// takes the place of the friends' list, and in a small window of the conversation too: both are
+/// back when it is closed. (It used to squeeze the conversation: 130 px of it were left in a
+/// window of the usual size, with no field to write in.)
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Columns {
+    list: Option<f32>,
+    chat: Option<f32>,
+}
+
+fn columns(page_w: f32, panel: bool) -> Columns {
+    let room = (page_w - 2. * PAGE_PAD).max(LIST_MIN);
+    let beside = |room: f32| {
+        let list = (room - COLUMN_GAP - CHAT_MIN).clamp(LIST_MIN, LIST_W);
+        Columns { list: Some(list), chat: Some((room - COLUMN_GAP - list).max(0.)) }
+    };
+    if !panel {
+        return beside(room);
+    }
+    let left = room - DRAWER_W - COLUMN_GAP;
+    if left >= LIST_W + COLUMN_GAP + CHAT_MIN {
+        beside(left)
+    } else if left >= CHAT_MIN {
+        Columns { list: None, chat: Some(left) }
+    } else {
+        Columns { list: None, chat: None }
+    }
+}
+
 pub struct ChatPage {
     pub(crate) core: Arc<Core>,
     pub(crate) player: Entity<PlayerModel>,
@@ -143,6 +187,8 @@ pub struct ChatPage {
     pub(crate) song_search_input: Entity<InputState>,
     pub(crate) moment_caption_input: Entity<InputState>,
     // State
+    /// The width the page is laid out for (the window tells it).
+    pub(crate) page_width: f32,
     pub(crate) msg_scroll: ScrollHandle,
     /// The conversation shown and the last thing in it: another one scrolls down to it.
     last_scroll_key: Option<(String, Option<String>, Option<u64>)>,
@@ -272,6 +318,7 @@ impl ChatPage {
             note_reply_input,
             song_search_input,
             moment_caption_input,
+            page_width: 852.,
             msg_scroll: ScrollHandle::new(),
             last_scroll_key: None,
             add_open: false,
@@ -832,7 +879,10 @@ impl Render for ChatPage {
 
         if let Some(ref thr) = active_thread {
             let key = (thr.friend.chat_id.clone(), thr.messages.last().map(|m| m.id.clone()), outbox.last().map(|m| m.key));
-            if self.last_scroll_key.as_ref() != Some(&key) {
+            // Whoever is at the end stays there: with the Jam's strip, a quote or a panel coming in,
+            // the last messages went out of sight.
+            let at_end = self.msg_scroll.offset().y <= px(0.5) - self.msg_scroll.max_offset().y;
+            if at_end || self.last_scroll_key.as_ref() != Some(&key) {
                 self.last_scroll_key = Some(key);
                 self.msg_scroll.scroll_to_bottom();
             }
@@ -856,34 +906,33 @@ impl Render for ChatPage {
             .unwrap_or(&me.friend_code)
             .to_string();
 
-        let left = self.render_left_column(
-            &me.uid,
-            &my_name,
-            my_photo.as_deref(),
-            &my_code,
-            my_note.as_ref(),
-            &threads,
-            active_chat_id.as_deref(),
-            &jam,
-            busy_add,
-            now,
-            ink,
-            glass_look,
-            cx,
-        );
+        let cols = columns(self.page_width, self.drawer.is_some());
+        let left = cols.list.map(|w| {
+            self.render_left_column(
+                w,
+                &me.uid,
+                &my_name,
+                my_photo.as_deref(),
+                &my_code,
+                my_note.as_ref(),
+                &threads,
+                active_chat_id.as_deref(),
+                &jam,
+                busy_add,
+                now,
+                ink,
+                glass_look,
+                cx,
+            )
+            .into_any_element()
+        });
 
-        let center = self.render_center_column(
-            active_thread.as_ref(),
-            &jam,
-            &outbox,
-            now,
-            ink,
-            glass_look,
-            window,
-            cx,
-        );
+        let center = cols.chat.map(|w| {
+            self.render_center_column(w, active_thread.as_ref(), &jam, &outbox, now, ink, glass_look, window, cx)
+                .into_any_element()
+        });
 
-        let right_drawer = self.render_drawer(&me.uid, &threads, &jam, now, ink, glass_look, window, cx);
+        let right_drawer = self.render_drawer(cols.chat.is_none(), &me.uid, &threads, &jam, now, ink, glass_look, window, cx);
         let modal_overlay = self.render_modal(&me.uid, &threads, now, ink, window, cx);
 
         div()
@@ -894,11 +943,11 @@ impl Render for ChatPage {
                     .size_full()
                     .pt(px(64.))
                     .pb(px(114.))
-                    .px(px(20.))
+                    .px(px(PAGE_PAD))
                     .flex()
-                    .gap(px(14.))
-                    .child(left)
-                    .child(center)
+                    .gap(px(COLUMN_GAP))
+                    .children(left)
+                    .children(center)
                     .children(right_drawer),
             )
             .children(modal_overlay)
@@ -1021,6 +1070,7 @@ impl ChatPage {
     #[allow(clippy::too_many_arguments)]
     fn render_left_column(
         &mut self,
+        width: f32,
         my_uid: &str,
         my_name: &str,
         my_photo: Option<&str>,
@@ -1333,7 +1383,7 @@ impl ChatPage {
 
         div()
             .relative()
-            .w(px(326.))
+            .w(px(width))
             .flex_none()
             .h_full()
             .rounded(px(22.))
@@ -1563,6 +1613,7 @@ impl ChatPage {
     #[allow(clippy::too_many_arguments)]
     fn render_center_column(
         &mut self,
+        width: f32,
         thread: Option<&ChatThread>,
         jam: &JamSession,
         outbox: &[Outgoing],
@@ -1868,11 +1919,10 @@ impl ChatPage {
         // ── Grouped messages with 1-hour time separators (`ChatConversation.kt`) ──
         let msgs = &thread.messages;
         let friend_read_at = thread.friend_read_at_ms;
-        let last_mine_id = msgs.iter().rev().find(|m| m.from_me).map(|m| m.id.clone());
-        let last_seen_id = msgs
-            .last()
-            .filter(|m| m.from_me && friend_read_at >= m.sent_at_ms && friend_read_at > 0)
-            .map(|m| m.id.clone());
+        // (Nothing once the friend has answered.)
+        let last_mine = msgs.last().filter(|m| m.from_me);
+        let last_mine_id = last_mine.map(|m| m.id.clone());
+        let last_seen_id = last_mine.filter(|m| friend_read_at >= m.sent_at_ms && friend_read_at > 0).map(|m| m.id.clone());
         let current_track_id = self.player.read(cx).current().map(|t| t.id.clone());
         let playing_voice_id = SocialModel::entity(cx).read(cx).playing_voice_id.clone();
 
@@ -1926,6 +1976,7 @@ impl ChatPage {
                 friend_avatar.clone(),
                 current_track_id.as_deref(),
                 playing_voice_id.as_deref(),
+                width - 2. - 2. * CHAT_PAD,
                 ink,
                 cx,
             );
@@ -2101,6 +2152,7 @@ impl ChatPage {
                             .child(
                                 div()
                                     .id("conv-jam-btn")
+                                    .flex_none()
                                     .h(px(34.))
                                     .px(px(12.))
                                     .rounded_full()
@@ -2162,6 +2214,7 @@ impl ChatPage {
                             .child(
                                 div()
                                     .id("conv-info-btn")
+                                    .flex_none()
                                     .size(px(34.))
                                     .rounded_full()
                                     .bg(if info_drawer_open { ink.fill } else { transparent_black() })
@@ -2192,7 +2245,7 @@ impl ChatPage {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .px(px(18.))
+                            .px(px(CHAT_PAD))
                             .py(px(12.))
                             .flex()
                             .flex_col()
@@ -2497,10 +2550,14 @@ impl ChatPage {
         friend_avatar: Option<Arc<Image>>,
         current_track_id: Option<&str>,
         playing_voice_id: Option<&str>,
+        // How wide the conversation is where the messages stand.
+        room: f32,
         ink: Ink,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mine = m.from_me;
+        // As wide as [w], where the conversation is.
+        let wide = |w: f32| px(w.min(room - if mine { 0. } else { AVATAR_ROOM }).max(60.));
         let big = px(20.);
         let small = px(5.);
         let rtl = if !mine && !first { small } else { big };
@@ -2529,8 +2586,8 @@ impl ChatPage {
             let me_open = cx.entity().downgrade();
             div()
                 .id(SharedString::from(format!("msg-img-{}", m.id)))
-                .w(px(230.))
-                .h(px(230.))
+                .w(wide(230.))
+                .h(wide(230.))
                 .rounded(px(20.))
                 .overflow_hidden()
                 .bg(ink.fill)
@@ -2564,7 +2621,7 @@ impl ChatPage {
             let me_ent = cx.entity().downgrade();
             div()
                 .id(SharedString::from(format!("msg-trk-{}", m.id)))
-                .w(px(232.))
+                .w(wide(232.))
                 .rounded(px(20.))
                 .overflow_hidden()
                 .bg(if mine { ink.text.opacity(0.11) } else { ink.bubble_in })
@@ -2674,7 +2731,7 @@ impl ChatPage {
             let me_play = cx.entity().downgrade();
             div()
                 .id(SharedString::from(format!("msg-pl-{}", m.id)))
-                .w(px(248.))
+                .w(wide(248.))
                 .p(px(10.))
                 .rounded(px(18.))
                 .bg(if mine { ink.text.opacity(0.11) } else { ink.bubble_in })
@@ -2769,7 +2826,7 @@ impl ChatPage {
             let bars = [8., 15., 22., 12., 26., 18., 10., 24., 16., 20., 11., 18., 14., 9.];
             div()
                 .id(SharedString::from(format!("msg-voc-{}", m.id)))
-                .w(px(230.))
+                .w(wide(230.))
                 .px(px(12.))
                 .py(px(10.))
                 .rounded_tl(rtl)
@@ -2877,7 +2934,7 @@ impl ChatPage {
                 Some(
                     div()
                         .id(SharedString::from(format!("msg-tx-{}", m.id)))
-                        .max_w(px(420.))
+                        .max_w(wide(420.))
                         .px(px(14.))
                         .py(px(9.))
                         .rounded_tl(rtl)
@@ -2943,9 +3000,12 @@ impl ChatPage {
         let reply_id = m.id.clone();
         let copy_text = m.text.clone();
         let (cid_del, mid_del, soc_del) = (chat_id.clone(), msg_id.clone(), social.clone());
+        let actions = quick_emojis.len() + 1 + usize::from(!copy_text.is_empty()) + usize::from(mine);
+        // Its buttons, a pixel between them, its margins and edge.
+        let actions_w = actions as f32 * 24. - 1. + 12.;
 
         let hover_actions = div()
-            .flex_none()
+            .w(px(actions_w))
             .px(px(5.))
             .py(px(3.))
             .rounded_full()
@@ -2958,6 +3018,9 @@ impl ChatPage {
             .id("hover-actions")
             .opacity(0.)
             .group_hover(row_group.clone(), |s| s.opacity(1.))
+            // Over the message (below) its clicks are its own.
+            .block_mouse_except_scroll()
+            .hover(|s| s.opacity(1.))
             .children(quick_emojis.iter().enumerate().map(|(idx, emoji)| {
                 let cid = chat_id.clone();
                 let mid = msg_id.clone();
@@ -3042,6 +3105,7 @@ impl ChatPage {
             });
 
         let body_stack = div()
+            .flex_none()
             .flex()
             .flex_col()
             .gap(px(4.))
@@ -3055,7 +3119,7 @@ impl ChatPage {
 
         let avatar_slot = (!mine).then(|| {
             div()
-                .w(px(28.))
+                .w(px(AVATAR_ROOM))
                 .flex_none()
                 .flex()
                 .items_end()
@@ -3099,7 +3163,7 @@ impl ChatPage {
                 .child(div().text_size(px(10.5)).text_color(ink.text3).child(who_label))
                 .child(
                     div()
-                        .max_w(px(320.))
+                        .max_w(px((room - 64.).clamp(60., 320.)))
                         .px(px(10.))
                         .py(px(5.))
                         .rounded(px(13.))
@@ -3118,17 +3182,15 @@ impl ChatPage {
             .group(row_group)
             .w_full()
             .flex()
-            .items_end()
-            .gap(px(8.));
-        let row_line = if mine {
-            row_line.justify_end().child(hover_actions).child(body_stack)
-        } else {
-            row_line
-                .justify_start()
-                .children(avatar_slot)
-                .child(body_stack)
-                .child(hover_actions)
-        };
+            .items_end();
+        // They stand beside the message; where there is no room (a long message, a narrow
+        // conversation) this gives way and they stand over the message's edge. (Out of the
+        // conversation they could not be reached.) After the message, to be drawn on top of it.
+        let beside = div().relative().w(px(actions_w + 8.)).min_w_0().child(
+            hover_actions.absolute().bottom_0().map(|d| if mine { d.left_0() } else { d.right_0() }),
+        );
+        let row_line = if mine { row_line.flex_row_reverse() } else { row_line.children(avatar_slot) };
+        let row_line = row_line.child(body_stack).child(beside);
 
         div()
             .w_full()
@@ -3210,8 +3272,6 @@ impl ChatPage {
     }
 }
 
-/// Renders one Instagram-style floating thought-bubble note item (`ChatNotes.kt`).
-#[allow(clippy::too_many_arguments)]
 /// A message on its way, or that did not leave, with what can be done about it.
 fn render_outgoing(m: &Outgoing, ink: Ink) -> AnyElement {
     let attached = if let Some(t) = &m.track {
@@ -3270,6 +3330,8 @@ fn render_outgoing(m: &Outgoing, ink: Ink) -> AnyElement {
         .into_any_element()
 }
 
+/// Renders one Instagram-style floating thought-bubble note item (`ChatNotes.kt`).
+#[allow(clippy::too_many_arguments)]
 fn render_note_item(
     id: impl Into<ElementId>,
     text: &str,
@@ -3424,4 +3486,38 @@ fn render_note_item(
             )
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{columns, Columns, CHAT_MIN, COLUMN_GAP, DRAWER_W, LIST_MIN, LIST_W, PAGE_PAD};
+
+    /// The conversation keeps room to be read and written in, whatever the window's width and
+    /// whether a panel is open; the columns never go past the page.
+    #[test]
+    fn the_conversation_keeps_its_room() {
+        // The window's usual size (1100): the sidebar takes 232.
+        assert_eq!(columns(868., false), Columns { list: Some(LIST_W), chat: Some(868. - 40. - 14. - LIST_W) });
+        // It was 134 px wide here.
+        assert_eq!(columns(868., true), Columns { list: None, chat: Some(868. - 40. - 14. - DRAWER_W) });
+        // A large window has room for all three.
+        assert_eq!(columns(1600., true).list, Some(LIST_W));
+        // The smallest window (720, the sidebar folded): the list gets narrower; a panel has the page.
+        assert_eq!(columns(632., false).chat, Some(CHAT_MIN));
+        assert_eq!(columns(632., true), Columns { list: None, chat: None });
+
+        for w in 560..2600 {
+            for panel in [false, true] {
+                let c = columns(w as f32, panel);
+                assert!(c.chat.is_none_or(|w| w >= 230.), "{w} {panel}: {c:?}");
+                assert!(c.list.is_none_or(|l| (LIST_MIN..=LIST_W).contains(&l)), "{w} {panel}: {c:?}");
+                let mut widths: Vec<f32> = c.list.into_iter().chain(c.chat).collect();
+                if panel {
+                    widths.push(DRAWER_W);
+                }
+                let all = widths.iter().sum::<f32>() + COLUMN_GAP * (widths.len() - 1) as f32 + 2. * PAGE_PAD;
+                assert!(all <= w as f32 + 0.01, "{w} {panel}: {all} {c:?}");
+            }
+        }
+    }
 }

@@ -1552,6 +1552,11 @@ impl Render for Lfly {
                 cx.notify();
             }
         });
+        self.chat.update(cx, |c, cx| {
+            if put(&mut c.page_width, page_w) {
+                cx.notify();
+            }
+        });
         self.artist.update(cx, |a, cx| {
             if put(&mut a.width, win_w) | put(&mut a.page_width, page_w) | put(&mut a.height, win_h) {
                 cx.notify();

@@ -27,6 +27,8 @@ impl ChatPage {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_drawer(
         &mut self,
+        // It has the whole page (a small window).
+        alone: bool,
         my_uid: &str,
         threads: &[ChatThread],
         jam: &JamSession,
@@ -54,8 +56,7 @@ impl ChatPage {
         Some(
             div()
                 .relative()
-                .w(px(340.))
-                .flex_none()
+                .map(|d| if alone { d.flex_1().min_w_0() } else { d.w(px(crate::chat_page::DRAWER_W)).flex_none() })
                 .h_full()
                 .rounded(px(22.))
                 .overflow_hidden()
