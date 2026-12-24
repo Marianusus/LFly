@@ -126,6 +126,9 @@ final class Player {
     private var unshuffled: [Song]?
     private var sleepTask: Task<Void, Never>?
     private var extending = false
+    /// Songs in a row that could not play: a few are skipped, more than that is the network missing.
+    private var failures = 0
+    private static let maxFailures = 3
 
     init(core: Core, library: Library) {
         self.core = core
@@ -180,19 +183,31 @@ final class Player {
         controlObs = nil
     }
 
-    /// Plays [songs] from [start]: the queue becomes that list.
+    /// Plays [songs] from [start]: the queue becomes that list, mixed after that song when shuffle
+    /// is on, as on the phone.
     func play(_ songs: [Song], from start: Int = 0) {
         guard songs.indices.contains(start) else { return }
         cancelCrossfade()
-        queue = songs
-        index = start
+        failures = 0
+        if shuffle {
+            unshuffled = songs
+            var rest = songs
+            let first = rest.remove(at: start)
+            queue = [first] + rest.shuffled()
+            index = 0
+        } else {
+            queue = songs
+            index = start
+        }
         load()
     }
 
     /// Puts [song] right after the one playing.
     func playNext(_ song: Song) {
-        guard current != nil else { return play([song]) }
-        queue.removeAll { $0.id == song.id && $0.id != current?.id }
+        guard let playing = current else { return play([song]) }
+        // A copy of it before the one playing leaves its place: the index moves back with it.
+        index -= queue[..<index].filter { $0.id == song.id && $0.id != playing.id }.count
+        queue.removeAll { $0.id == song.id && $0.id != playing.id }
         queue.insert(song, at: min(index + 1, queue.count))
         prepareNext()
     }
@@ -243,8 +258,12 @@ final class Player {
     func toggleShuffle() {
         guard let cur = current else { return }
         if shuffle, let original = unshuffled {
-            queue = original
-            index = original.firstIndex { $0.id == cur.id } ?? 0
+            // What was taken out meanwhile stays out, what was added follows.
+            let here = Set(queue.map(\.id))
+            let kept = original.filter { here.contains($0.id) }
+            let had = Set(kept.map(\.id))
+            queue = kept + queue.filter { !had.contains($0.id) }
+            index = queue.firstIndex { $0.id == cur.id } ?? 0
             unshuffled = nil
         } else {
             unshuffled = queue
@@ -267,12 +286,14 @@ final class Player {
 
     /// Near the queue's end with autoplay on: YouTube Music's next songs join it.
     private func extendIfNeeded() {
-        guard autoplay, repeatMode == .off, let cur = current, index + 2 >= queue.count, !extending else { return }
+        guard autoplay, partyTransport == nil, repeatMode == .off, let cur = current, index + 2 >= queue.count, !extending else { return }
         extending = true
         Task { [weak self] in
             guard let self else { return }
             defer { self.extending = false }
             let more = (try? await self.core.upNext(song: cur)) ?? []
+            // Another list may play by now: these songs were for the one before.
+            guard self.queue.contains(where: { $0.id == cur.id }) else { return }
             let have = Set(self.queue.map(\.id))
             let new = more.filter { !have.contains($0.id) }.prefix(20)
             guard !new.isEmpty else { return }
@@ -397,6 +418,10 @@ final class Player {
     func toggle() {
         if let route = partyTransport, route(.toggle, 0) { return }
         guard current != nil else { return }
+        // Nothing to go on with (it could not play before): the song is looked for again.
+        if !isPlaying, !isLoading, avPlayer.currentItem == nil || avPlayer.currentItem?.status == .failed {
+            return load()
+        }
         if isPlaying { avPlayer.pause() } else { avPlayer.play(); if rate != 1 { avPlayer.rate = rate } }
         isPlaying.toggle()
         updateNowPlaying()
@@ -412,6 +437,9 @@ final class Player {
 
     /// A song played to its end: the sleep timer, repeat one, then the next (or the first again).
     private func ended() {
+        // A Party's guest waits for its host, whose song ends too: asking for the next one would
+        // make the host, and everybody with it, skip one more.
+        if partyTransport != nil { return }
         if sleepAtEndOfSong {
             sleepAtEndOfSong = false
             avPlayer.pause()
@@ -430,9 +458,13 @@ final class Player {
         if let route = partyTransport, route(.next, 0) { return }
         cancelCrossfade()
         if index + 1 >= queue.count, autoplay, let cur = current {
+            let place = index
+            let wasPlaying = isPlaying
             Task { [weak self] in
                 guard let self else { return }
                 let more = (try? await self.core.upNext(song: cur)) ?? []
+                // The listener chose something else, or paused, while these were looked for.
+                guard self.current?.id == cur.id, self.index == place, !wasPlaying || self.isPlaying else { return }
                 let have = Set(self.queue.map(\.id))
                 let new = more.filter { !have.contains($0.id) }.prefix(20)
                 if new.isEmpty { self.stopAtEnd() } else {
@@ -665,7 +697,9 @@ final class Player {
                 self.watch(item, song: song)
                 self.avPlayer.replaceCurrentItem(with: item)
                 self.avPlayer.isMuted = self.launchMuted
-                self.avPlayer.volume = self.launchMuted ? 0.0 : initialVolume
+                // In a crossfade the volume is the fade's: over already when the song took long to
+                // come, and putting it back to 0 here would leave the song silent.
+                if initialVolume > 0 { self.avPlayer.volume = self.launchMuted ? 0.0 : initialVolume }
                 self.avPlayer.play()
                 if self.rate != 1 { self.avPlayer.rate = self.rate }
                 self.isPlaying = true
@@ -678,10 +712,25 @@ final class Player {
                 guard !Task.isCancelled else { return }
                 self.isLoading = false
                 self.error = error.localizedDescription
-                // A song that cannot play is skipped, as on the phone.
-                if self.index + 1 < self.queue.count { self.next() }
+                self.skipUnplayable()
             }
         }
+    }
+
+    /// A song that cannot play is skipped, as on the phone; after a few in a row the music stops
+    /// there, or a moment without a network would run through the whole queue. A Party's guest
+    /// waits for its host's next song.
+    private func skipUnplayable() {
+        failures += 1
+        guard partyTransport == nil, failures < Self.maxFailures, index + 1 < queue.count else {
+            if partyTransport == nil {
+                failures = 0
+                isPlaying = false
+                updateNowPlaying()
+            }
+            return
+        }
+        next()
     }
 
     func loadLyrics(forceSource: String? = nil) {
@@ -867,6 +916,7 @@ final class Player {
     private func controlChanged() {
         let sounding = avPlayer.timeControlStatus == .playing
         if isSounding != sounding { isSounding = sounding }
+        if sounding { failures = 0 }
         guard avPlayer.currentItem != nil else { return }
         let waiting = avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
         if isLoading != waiting {
@@ -894,7 +944,7 @@ final class Player {
                     self.isLoading = false
                     self.isPlaying = false
                     self.error = reason ?? "Il brano non si riproduce"
-                    if self.index + 1 < self.queue.count { self.next() }
+                    self.skipUnplayable()
                 }
             }
         }

@@ -104,8 +104,11 @@ final class PoTokenPage: NSObject {
                 guard let self else { throw PoTokenError.closed }
                 return try await self.mintNow(identifier)
             }
-            group.addTask {
+            group.addTask { [weak self] in
                 try await Task.sleep(nanoseconds: UInt64(Self.mintTimeout * 1_000_000_000))
+                // The group waits for both tasks: a page that never answers has to be given up on,
+                // or this would never return and the song would never start.
+                await self?.failMint(identifier, PoTokenError.timeout)
                 throw PoTokenError.timeout
             }
             guard let token = try await group.next() else { throw PoTokenError.timeout }
@@ -133,17 +136,23 @@ final class PoTokenPage: NSObject {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { [weak self] in
                 guard let self else { throw PoTokenError.closed }
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    self.initContinuation = continuation
-                    self.webView.loadHTMLString(Self.html, baseURL: URL(string: Self.origin))
-                }
+                try await self.openPage()
             }
-            group.addTask {
+            group.addTask { [weak self] in
                 try await Task.sleep(nanoseconds: UInt64(Self.initTimeout * 1_000_000_000))
+                await self?.failInitialization(PoTokenError.timeout)
                 throw PoTokenError.timeout
             }
             guard try await group.next() != nil else { throw PoTokenError.timeout }
             group.cancelAll()
+        }
+    }
+
+    /// Loads the page, and returns once it holds an integrity token ([exchangeToken]).
+    private func openPage() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            initContinuation = continuation
+            webView.loadHTMLString(Self.html, baseURL: URL(string: Self.origin))
         }
     }
 

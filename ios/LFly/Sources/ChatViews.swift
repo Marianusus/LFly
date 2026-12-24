@@ -634,6 +634,31 @@ struct ChatConversationView: View {
 
     private func isMine(_ m: ChatMessage) -> Bool { m.fromUid == chat.myProfile.id || m.fromUid == "me" }
 
+    /// Under one's own last message, whether it arrived; under each that did not leave, the way to
+    /// try again.
+    @ViewBuilder private func delivery(_ msg: ChatMessage, isLast: Bool) -> some View {
+        switch chat.delivery(of: msg.id) {
+        case .failed:
+            Button { chat.resend(msg.id) } label: {
+                Label(L10n.t("Non inviato. Tocca per riprovare"), systemImage: "exclamationmark.circle").labelStyle(.titleAndIcon)
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(.red)
+                    .padding(.horizontal, 6).padding(.vertical, 8)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        case .leaving where isLast:
+            Text(L10n.t("Invio…"))
+                .font(.system(size: 11)).foregroundStyle(theme.tertiaryInk)
+                .padding(.trailing, 6).padding(.top, 2)
+        case .sent where isLast:
+            Label(L10n.t("Inviato"), systemImage: "checkmark").labelStyle(.titleAndIcon)
+                .font(.system(size: 11)).foregroundStyle(theme.tertiaryInk)
+                .padding(.trailing, 6).padding(.top, 2)
+        default:
+            EmptyView()
+        }
+    }
+
     private func separator(_ ms: Int64) -> String {
         let d = Date(timeIntervalSince1970: Double(ms) / 1000)
         let time = Date.FormatStyle(locale: L10n.locale)
@@ -739,11 +764,7 @@ struct ChatConversationView: View {
                     .padding(.leading, mine ? 0 : 44).padding(.trailing, 6).padding(.top, 2)
                     .transition(.opacity)
             }
-            if mine, msg.id == thread.messages.last(where: isMine)?.id {
-                Label(L10n.t("Inviato"), systemImage: "checkmark").labelStyle(.titleAndIcon)
-                    .font(.system(size: 11)).foregroundStyle(theme.tertiaryInk)
-                    .padding(.trailing, 6).padding(.top, 2)
-            }
+            if mine { delivery(msg, isLast: msg.id == thread.messages.last(where: isMine)?.id) }
         }
         .animation(theme.fade(Motion.bouncy), value: reactions.map(\.key))
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)

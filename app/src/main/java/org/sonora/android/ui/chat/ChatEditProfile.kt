@@ -208,7 +208,7 @@ internal fun ChatEditProfileScreen(
                     .weight(1f)
                     .semantics { heading() }
             )
-            Box(Modifier.width(88.dp), contentAlignment = Alignment.CenterEnd) {
+            Box(Modifier.widthIn(min = 88.dp), contentAlignment = Alignment.CenterEnd) {
                 if (saving) {
                     CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.padding(end = 16.dp).size(20.dp))
                 } else {

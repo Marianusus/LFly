@@ -211,6 +211,22 @@ final class ChatStore {
     private var cachedDevices: [String: (fetchedAtMs: Int64, devices: [String: E2eCodec.DevicePublic])] = [:]
     private var mutedThreadIds: Set<String>
 
+    /// A message of this iPhone that the server does not have yet: leaving, or not gone.
+    private struct Outgoing {
+        let threadId: String
+        let message: ChatMessage
+        let replyTo: ChatMessage?
+        var failed = false
+    }
+    private var outgoing: [String: Outgoing] = [:]
+
+    enum Delivery { case sent, leaving, failed }
+
+    /// Where a message of this iPhone stands.
+    func delivery(of messageId: String) -> Delivery {
+        outgoing[messageId].map { $0.failed ? .failed : .leaving } ?? .sent
+    }
+
     init() {
         let d = UserDefaults.standard
         self.e2eSeenUids = Set(d.stringArray(forKey: "e2eSeenUids") ?? [])
@@ -505,15 +521,30 @@ final class ChatStore {
         }
 
         guard !isDemoMode, authSession != nil else { return }
+        outgoing[msgId] = Outgoing(threadId: threadId, message: msg, replyTo: replyTo)
+        deliver(msgId)
+    }
+
+    /// Tries a message that did not leave once more. It keeps its id: if the server had it after
+    /// all and only the answer was lost, it stays one message.
+    func resend(_ messageId: String) {
+        guard outgoing[messageId]?.failed == true else { return }
+        outgoing[messageId]?.failed = false
+        deliver(messageId)
+    }
+
+    private func deliver(_ messageId: String) {
+        guard let out = outgoing[messageId] else { return }
         Task {
-            await sendFirestoreMessage(
-                threadId: threadId,
-                messageId: msgId,
-                text: trimmed,
-                track: track,
-                playlist: playlist,
-                replyTo: replyTo
+            let arrived = await sendFirestoreMessage(
+                threadId: out.threadId,
+                messageId: messageId,
+                text: out.message.text,
+                track: out.message.track,
+                playlist: out.message.playlist,
+                replyTo: out.replyTo
             )
+            if arrived { outgoing[messageId] = nil } else { outgoing[messageId]?.failed = true }
         }
     }
 
@@ -799,6 +830,7 @@ final class ChatStore {
         threads = []
         notes = []
         moments = []
+        outgoing = [:]
         activeJam = nil
     }
 
@@ -1006,10 +1038,12 @@ final class ChatStore {
                 let nowDoc = try? await fsGetDoc(token: session.idToken, relPath: "users/\(peerUid)/shared/now")
                 let noteDoc = try? await fsGetDoc(token: session.idToken, relPath: "users/\(peerUid)/shared/note")
                 let peerDevs = (try? await devicesOf(token: session.idToken, uid: peerUid)) ?? [:]
+                // What could not be read this time stays as it was shown.
+                let shown = threads.first { $0.id == doc.id }
 
                 let nickname = doc.map("names")?[peerUid].flatMap { $0["stringValue"] as? String }
-                let peerName = nickname ?? peerDoc?.str("name") ?? "Amico"
-                let peerAvatar = ChatWire.photo(custom: peerDoc?.str("photoCustom"), google: peerDoc?.str("photo"))
+                let peerName = nickname ?? peerDoc?.str("name") ?? shown?.peer.name ?? "Amico"
+                let peerAvatar = peerDoc.map { ChatWire.photo(custom: $0.str("photoCustom"), google: $0.str("photo")) } ?? shown?.peer.avatarUrl
                 let presState = presDoc?.str("state") ?? "away"
                 let presAt = presDoc?.timestampMs("at") ?? 0
                 let isOnline = (presState == "app" || presState == "music") && (Self.nowMs() - presAt < 300_000)
@@ -1018,9 +1052,9 @@ final class ChatStore {
                 let peer = ChatUser(
                     id: peerUid,
                     name: peerName,
-                    username: peerDoc?.str("username") ?? "",
+                    username: peerDoc?.str("username") ?? shown?.peer.username ?? "",
                     avatarUrl: peerAvatar,
-                    bio: peerDoc?.str("bio") ?? "",
+                    bio: peerDoc?.str("bio") ?? shown?.peer.bio ?? "",
                     isOnline: isOnline,
                     currentSongTitle: nowTrack?["title"].flatMap { $0["stringValue"] as? String },
                     currentSongArtist: nowTrack?["artist"].flatMap { $0["stringValue"] as? String },
@@ -1044,7 +1078,10 @@ final class ChatStore {
                 }
 
                 let myReadMs = doc.map("read")?[session.uid].flatMap(Self.timestampMsFromVal) ?? 0
-                let msgs = await fetchMessages(token: session.idToken, me: session.uid, chatId: doc.id, limit: 25)
+                let asked = Self.nowMs()
+                let leaving = Set(outgoing.keys)
+                let fetched = await fetchMessages(token: session.idToken, me: session.uid, chatId: doc.id, limit: 25)
+                let msgs = fetched.map { withOwn($0, in: doc.id, leaving: leaving, since: asked) } ?? shown?.messages ?? []
                 let lastMsg = msgs.last
                 let unread = msgs.filter { $0.fromUid != session.uid && $0.sentAtMs > myReadMs }.count
 
@@ -1069,24 +1106,39 @@ final class ChatStore {
 
     private func loadMessagesAndMarkRead(threadId: String) async {
         guard let session = try? await validSession() else { return }
-        let msgs = await fetchMessages(token: session.idToken, me: session.uid, chatId: threadId, limit: 150)
+        let asked = Self.nowMs()
+        let leaving = Set(outgoing.keys)
+        // Without an answer the conversation stays as it is, and nothing new was read.
+        guard let msgs = await fetchMessages(token: session.idToken, me: session.uid, chatId: threadId, limit: 150) else { return }
         if let idx = threads.firstIndex(where: { $0.id == threadId }) {
-            threads[idx].messages = msgs
+            threads[idx].messages = withOwn(msgs, in: threadId, leaving: leaving, since: asked)
             threads[idx].unreadCount = 0
         }
-        let readMask = "read.\(session.uid)"
+        let readMask = Self.fieldOf("read", session.uid)
         let write = Self.fsWriteUpdate(relPath: "chats/\(threadId)", fields: [:], mask: [], serverTimestamps: [readMask], preconditionExists: true)
         _ = try? await fsCommit(token: session.idToken, writes: [write])
     }
 
-    private func fetchMessages(token: String, me: String, chatId: String, limit: Int) async -> [ChatMessage] {
+    /// The messages [fetched] from the server, with those written here that it does not have yet:
+    /// still leaving, not gone, or sent while it was being asked.
+    private func withOwn(_ fetched: [ChatMessage], in threadId: String, leaving: Set<String>, since: Int64) -> [ChatMessage] {
+        let have = Set(fetched.map(\.id))
+        let here = threads.first { $0.id == threadId }?.messages ?? []
+        return fetched + here.filter { m in
+            !have.contains(m.id) && m.fromUid == myProfile.id
+                && (outgoing[m.id] != nil || leaving.contains(m.id) || m.sentAtMs >= since)
+        }
+    }
+
+    /// The last messages of a conversation, oldest first; nil when the server did not answer.
+    private func fetchMessages(token: String, me: String, chatId: String, limit: Int) async -> [ChatMessage]? {
         let query: [String: Any] = [
             "from": [["collectionId": "messages"]],
             "orderBy": [["field": ["fieldPath": "sentAt"], "direction": "DESCENDING"]],
             "limit": limit,
         ]
         guard let docs = try? await fsRunQuery(token: token, parentRelPath: "chats/\(chatId)", structuredQuery: query) else {
-            return []
+            return nil
         }
         var out: [ChatMessage] = []
         for doc in docs.reversed() {
@@ -1159,6 +1211,7 @@ final class ChatStore {
         return out
     }
 
+    /// True when the server has the message.
     private func sendFirestoreMessage(
         threadId: String,
         messageId: String,
@@ -1166,11 +1219,11 @@ final class ChatStore {
         track: Song?,
         playlist: SharedPlaylist?,
         replyTo: ChatMessage?
-    ) async {
+    ) async -> Bool {
         do {
             let session = try await validSession()
             let otherUid = threads.first(where: { $0.id == threadId })?.peer.id ?? ""
-            guard !otherUid.isEmpty else { return }
+            guard !otherUid.isEmpty else { return false }
 
             var plainPayload: [String: Any] = ["text": text]
             if let track { plainPayload["track"] = Self.trackToPlain(track) }
@@ -1192,12 +1245,12 @@ final class ChatStore {
             if !theirs.isEmpty || knownE2e {
                 guard !theirs.isEmpty else {
                     statusMessage = "Chiavi dell'amico non disponibili: impossibile inviare in chiaro."
-                    return
+                    return false
                 }
                 markE2eSeen(otherUid)
                 guard let myDev = await ensureDevicePublished(token: session.idToken, uid: session.uid) else {
                     statusMessage = "Chiavi di cifratura non disponibili su questo iPhone."
-                    return
+                    return false
                 }
                 var recipients: [String: E2eCodec.DevicePublic] = theirs
                 let myDevs = (try? await devicesOf(token: session.idToken, uid: session.uid)) ?? [:]
@@ -1230,8 +1283,8 @@ final class ChatStore {
                 serverTimestamps: ["sentAt"],
                 preconditionExists: false
             )
-            let readMask = "read.\(session.uid)"
-            let typingMask = "typing.\(session.uid)"
+            let readMask = Self.fieldOf("read", session.uid)
+            let typingMask = Self.fieldOf("typing", session.uid)
             let chatWrite = Self.fsWriteUpdate(
                 relPath: "chats/\(threadId)",
                 fields: [:],
@@ -1240,8 +1293,12 @@ final class ChatStore {
                 preconditionExists: true
             )
             try await fsCommit(token: session.idToken, writes: [msgWrite, chatWrite])
+            return true
         } catch {
+            // It had arrived before, only the answer was lost.
+            if (error as NSError).userInfo["status"] as? String == "ALREADY_EXISTS" { return true }
             statusMessage = error.localizedDescription
+            return false
         }
     }
 
@@ -1259,7 +1316,7 @@ final class ChatStore {
         }
         let write: [String: Any] = [
             "update": ["name": Self.fsDocName(rel), "fields": fields],
-            "updateMask": ["fieldPaths": ["reactions.\(session.uid)"]],
+            "updateMask": ["fieldPaths": [Self.fieldOf("reactions", session.uid)]],
             "updateTransforms": [heartTransform],
             "currentDocument": ["exists": true],
         ]
@@ -1366,10 +1423,12 @@ final class ChatStore {
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["writes": writes])
-        let (_, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await URLSession.shared.data(for: req)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            throw NSError(domain: "Firestore", code: status, userInfo: [NSLocalizedDescriptionKey: "Firestore commit (\(status))"])
+            let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let word = (answer?["error"] as? [String: Any])?["status"] as? String ?? ""
+            throw NSError(domain: "Firestore", code: status, userInfo: [NSLocalizedDescriptionKey: "Firestore commit (\(status))", "status": word])
         }
     }
 
@@ -1391,6 +1450,10 @@ final class ChatStore {
     }
 
     // MARK: Firestore Typed Value Helpers
+
+    /// One person's entry in a map field, as read.`uid`. The quotes are needed: without them
+    /// Firestore refuses the whole write when the uid starts with a digit, as one in six does.
+    private nonisolated static func fieldOf(_ map: String, _ uid: String) -> String { "\(map).`\(uid)`" }
 
     private static func fsDocName(_ relPath: String) -> String {
         let clean = relPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))

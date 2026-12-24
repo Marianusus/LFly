@@ -4,13 +4,17 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -115,6 +119,9 @@ class FailedSearchTest {
 
     @After
     fun tearDown() {
+        // What is still at work on another thread ends on Main: it must find it there.
+        val scope = PlaybackManager::class.java.getDeclaredField("managerScope").apply { isAccessible = true }.get(manager) as CoroutineScope
+        runBlocking { withTimeoutOrNull(10_000) { scope.coroutineContext.job.cancelAndJoin() } }
         Dispatchers.resetMain()
         main.close()
         setField(null, StreamResolver::class.java, "instance", null)

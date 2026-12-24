@@ -233,6 +233,8 @@ final class PartyManager {
     private var hostLoop: Task<Void, Never>?
     private var pingLoop: Task<Void, Never>?
     private var alignTask: Task<Void, Never>?
+    /// Looking for the party whose code was typed or scanned.
+    private var joinTask: Task<Void, Never>?
 
     init(player: Player) {
         self.player = player
@@ -290,14 +292,18 @@ final class PartyManager {
     @discardableResult
     func join(code raw: String) -> Bool {
         guard let c = PartyCode.normalize(raw) ?? PartyCode.parse(uri: raw) else { return false }
+        joinTask?.cancel()
         if let f = found.first(where: { $0.code == c }) { join(f.id); return true }
         if role != .guest { startDiscovery() }
-        Task {
+        joinTask = Task { [weak self] in
             for _ in 0..<40 {
-                if let f = found.first(where: { $0.code == c }) { join(f.id); return }
+                // The search was given up, or another party joined meanwhile.
+                guard let self, !Task.isCancelled, self.role == .guest, !self.inParty else { return }
+                if let f = self.found.first(where: { $0.code == c }) { self.join(f.id); return }
                 try? await Task.sleep(for: .milliseconds(500))
             }
-            error = "Nessun Party con questo codice"
+            guard let self, !Task.isCancelled, self.role == .guest, !self.inParty else { return }
+            self.error = "Nessun Party con questo codice"
         }
         return true
     }
@@ -345,7 +351,10 @@ final class PartyManager {
                 startGuestLoops()
             }
         case .disconnected:
-            if role == .host { guests.removeAll { $0.id == endpoint } } else if endpoint == hostEndpoint { reset("La connessione con l'host si è persa") }
+            if role == .host { guests.removeAll { $0.id == endpoint } } else if endpoint == hostEndpoint { reset("La connessione con l'host si è persa") } else {
+                // It never came to be a connection: the party can be tried again.
+                busy = false
+            }
         case .rejected:
             busy = false; error = "Connessione rifiutata"
         case .connecting:
@@ -524,8 +533,8 @@ final class PartyManager {
     }
 
     private func reset(_ reason: String?) {
-        hostLoop?.cancel(); pingLoop?.cancel(); alignTask?.cancel()
-        hostLoop = nil; pingLoop = nil; alignTask = nil
+        hostLoop?.cancel(); pingLoop?.cancel(); alignTask?.cancel(); joinTask?.cancel()
+        hostLoop = nil; pingLoop = nil; alignTask = nil; joinTask = nil
         pendingState = nil; lastRawState = nil; hostEndpoint = nil
         guests = []; found = []; clock.reset(); syncReady = false
         player.partyTransport = nil
