@@ -302,23 +302,20 @@ pub fn forget_device(uid: &str) {
 }
 
 /// This computer's device id and keys for `uid`, created once and kept in the system keyring.
-/// `Err` when the keyring cannot be read right now: never replace keys that may still exist.
+/// While that cannot be read they are others, kept apart: those it may hold are never replaced
+/// (friends write to all of them, so either can read what comes from now on).
 pub fn load_or_create_device(uid: &str) -> Result<(String, DeviceKeys), String> {
-    let name = format!("e2e-device-{uid}");
-    if let Some(v) = super::secret_store::get(&name)? {
-        let parsed = v.split_once(':').and_then(|(id, b)| {
-            let bytes: [u8; 64] = B64.decode(b).ok()?.try_into().ok()?;
-            Some((id.to_string(), bytes))
-        });
-        let (id, b) = parsed.ok_or("e2e keys unreadable")?;
-        let x: [u8; 32] = b[..32].try_into().unwrap();
-        let s: [u8; 32] = b[32..].try_into().unwrap();
-        return Ok((id, DeviceKeys::from_bytes(&x, &s)));
-    }
-    let id = uuid::Uuid::new_v4().to_string();
-    let keys = DeviceKeys::generate();
-    super::secret_store::set(&name, &format!("{id}:{}", B64.encode(keys.to_bytes())))?;
-    Ok((id, keys))
+    let v = super::secret_store::get_or_make(&format!("e2e-device-{uid}"), || {
+        format!("{}:{}", uuid::Uuid::new_v4(), B64.encode(DeviceKeys::generate().to_bytes()))
+    })?;
+    let parsed = v.split_once(':').and_then(|(id, b)| {
+        let bytes: [u8; 64] = B64.decode(b).ok()?.try_into().ok()?;
+        Some((id.to_string(), bytes))
+    });
+    let (id, b) = parsed.ok_or("e2e keys unreadable")?;
+    let x: [u8; 32] = b[..32].try_into().unwrap();
+    let s: [u8; 32] = b[32..].try_into().unwrap();
+    Ok((id, DeviceKeys::from_bytes(&x, &s)))
 }
 
 #[cfg(test)]

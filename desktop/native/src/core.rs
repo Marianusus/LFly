@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use lfly_connect::protocol::{State, TrackRef};
+use lfly_connect::protocol::{State, TrackRef, CMD_VOLUME, CMD_VOLUME_STEP, EDIT_ADD, EDIT_NEXT};
 use lfly_core::dj::session::{DjSession, DjState};
 use lfly_core::player::{LocalPlayer, PlayerHost};
 use lfly_yt::{AudioPreference, Track, YtMusic, YtMusicConfig};
@@ -87,6 +87,19 @@ impl PlayerHost for NativeHost {
     }
 }
 
+/// What the listener asks for while this computer follows a friend's Jam: it goes to who hosts it
+/// (social.rs), and the player here does only what comes back.
+#[derive(Debug)]
+pub enum Wish {
+    /// A `protocol::CMD_*` and its value.
+    Command(String, i64),
+    Play(TrackRef),
+    /// These in the queue; true: right after the song playing.
+    Add(Vec<TrackRef>, bool),
+    /// Another change of the queue.
+    Arrange,
+}
+
 pub struct Core {
     pub yt: YtMusic,
     pub player: Arc<LocalPlayer>,
@@ -94,6 +107,8 @@ pub struct Core {
     /// The device this computer controls on LFly Connect: play, commands and queue changes go
     /// to it instead of the local player.
     remote: std::sync::RwLock<Option<Remote>>,
+    /// Who hosts the Jam this computer follows.
+    jam_host: std::sync::RwLock<Option<mpsc::UnboundedSender<Wish>>>,
     /// The DJ (captions only for now), and its updates until the window takes them.
     pub dj: Arc<DjSession>,
     pub dj_updates: std::sync::Mutex<Option<mpsc::UnboundedReceiver<DjState>>>,
@@ -161,7 +176,7 @@ impl Core {
         // The window speaks Italian, so does the DJ.
         let dj = DjSession::spawn(runtime().handle(), Arc::downgrade(&player), yt.clone(), None, "it", sink);
         let _ = dj_slot.set(dj.clone());
-        Ok((Arc::new(Self { yt, player, http, remote: Default::default(), dj, dj_updates: std::sync::Mutex::new(Some(dj_rx)) }), rx))
+        Ok((Arc::new(Self { yt, player, http, remote: Default::default(), jam_host: Default::default(), dj, dj_updates: std::sync::Mutex::new(Some(dj_rx)) }), rx))
     }
 
     #[allow(dead_code)] // examples/smoke.rs
@@ -174,7 +189,10 @@ impl Core {
 
     /// Plays [tracks] from [index]: the full stream is resolved by the shared player.
     pub fn play(&self, tracks: &[Track], index: usize) {
-        let queue: Vec<TrackRef> = tracks.iter().filter_map(track_ref).collect();
+        self.play_refs(tracks.iter().filter_map(track_ref).collect(), index)
+    }
+
+    pub fn play_refs(&self, queue: Vec<TrackRef>, index: usize) {
         match self.remote() {
             Some(r) => {
                 log::info!("play: {} tracks to the device this computer controls", queue.len());
@@ -186,11 +204,31 @@ impl Core {
                 from_device_id: r.me_id,
             }))
             }
+            None if !queue.is_empty() && self.wished(|| Wish::Play(queue[index.min(queue.len() - 1)].clone())) => {}
             None => {
                 // The listener chose something else: the DJ steps aside.
                 self.dj.stop();
                 self.player.play_queue(queue, index as i32, 0, true)
             }
+        }
+    }
+
+    /// Follows the Jam of [host] from now on (None: no longer).
+    pub fn follow_jam(&self, host: Option<mpsc::UnboundedSender<Wish>>) {
+        let follows = host.is_some();
+        *self.jam_host.write().unwrap_or_else(|e| e.into_inner()) = host;
+        self.player.set_guest(follows);
+    }
+
+    /// Tells [wish] to who hosts the Jam this computer follows; false when it follows none.
+    fn wished(&self, wish: impl FnOnce() -> Wish) -> bool {
+        self.jam_host.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|host| host.send(wish()).is_ok())
+    }
+
+    /// Starts the DJ (not in a Jam, where the music is the host's).
+    pub fn start_dj(&self) {
+        if !self.wished(|| Wish::Arrange) {
+            self.dj.start();
         }
     }
 
@@ -206,6 +244,10 @@ impl Core {
     pub fn edit(&self, op: &str, tracks: Vec<TrackRef>, index: i32, to: i32) {
         match self.remote() {
             Some(r) => r.controller.send(lfly_connect::Message::QueueEdit { op: op.to_string(), tracks, index, to }),
+            None if self.wished(|| match op {
+                EDIT_ADD | EDIT_NEXT => Wish::Add(tracks.clone(), op == EDIT_NEXT),
+                _ => Wish::Arrange,
+            }) => {}
             None => self.player.edit_queue(op, tracks, index, to),
         }
     }
@@ -228,12 +270,22 @@ impl Core {
     /// `playSongWithRadio`).
     pub fn play_with_radio(self: &Arc<Self>, track: Track) {
         self.play(std::slice::from_ref(&track), 0);
+        // In a Jam the song was only asked for.
+        let guest = |me: &Self| me.jam_host.read().unwrap_or_else(|e| e.into_inner()).is_some();
+        if self.remote().is_none() && guest(self) {
+            return;
+        }
         let me = self.clone();
+        let played_on = self.remote().map(|r| Arc::as_ptr(&r.controller) as usize);
         runtime().spawn(async move {
             if let Ok(radio) = lfly_core::pages::radio(&me.yt, track.clone()).await {
                 let more: Vec<TrackRef> = radio.iter().filter(|t| t.id != track.id).take(40).filter_map(track_ref).collect();
-                if !more.is_empty() {
-                    me.edit("add", more, -1, -1);
+                // Something else was started meanwhile, or the music went to another device: its
+                // queue is not this song's.
+                let there = me.remote().map(|r| Arc::as_ptr(&r.controller) as usize) == played_on
+                    && (played_on.is_some() || (!guest(&me) && me.player.state().queue.iter().any(|t| t.id == track.id)));
+                if there && !more.is_empty() {
+                    me.edit(EDIT_ADD, more, -1, -1);
                 }
             }
         });
@@ -269,6 +321,8 @@ impl Core {
     pub fn command(&self, action: &str, value: i64) {
         match self.remote() {
             Some(r) => r.controller.command(action, value),
+            // The volume stays this computer's own.
+            None if !matches!(action, CMD_VOLUME | CMD_VOLUME_STEP) && self.wished(|| Wish::Command(action.to_string(), value)) => {}
             None => self.player.run(action, value),
         }
     }

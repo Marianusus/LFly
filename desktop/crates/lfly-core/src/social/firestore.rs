@@ -213,6 +213,22 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> Option<i64> {
     Some(era * 146_097 + (doe as i64) - 719_468)
 }
 
+/// Unix epoch milliseconds as Firestore wants a time in a query.
+pub fn fs_timestamp(ms: i64) -> Value {
+    let (days, rest) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
+    // The inverse of days_from_civil (also Howard Hinnant's).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let (h, m, s) = (rest / 3_600_000, rest / 60_000 % 60, rest / 1_000 % 60);
+    json!({ "timestampValue": format!("{year:04}-{month:02}-{day:02}T{h:02}:{m:02}:{s:02}.{:03}Z", rest % 1_000) })
+}
+
 // ── REST operations ─────────────────────────────────────────────────────────
 
 /// Fetches a document by relative path (e.g. `users/{uid}`).
@@ -423,6 +439,11 @@ mod tests {
             parse_rfc3339_ms("2024-02-29T12:30:45.678901Z"),
             Some(1_709_209_845_678)
         );
+        // And back.
+        assert_eq!(fs_timestamp(1_709_209_845_678), json!({ "timestampValue": "2024-02-29T12:30:45.678Z" }));
+        for ms in [0, 999, 951_782_400_000, 951_868_799_999, 1_735_689_599_999, 1_798_761_600_000, 4_107_542_400_000] {
+            assert_eq!(val_timestamp_ms(&fs_timestamp(ms)), Some(ms));
+        }
     }
 }
 

@@ -339,6 +339,8 @@ impl ConnectModel {
     fn set_following(&mut self, device: Option<ConnectDevice>, cx: &mut Context<Self>) {
         let entering = device.is_some() && self.following.is_none();
         if let Some(d) = &device {
+            // The music is over there now: a friend's Jam would start this computer's again.
+            crate::social::SocialModel::leave_as_guest(cx);
             // Picking another device moves the music playing here to it, like Spotify.
             if entering && self.core.player.is_playing() {
                 if let Some(transfer) = HostPlayer::release(self.core.player.as_ref()) {

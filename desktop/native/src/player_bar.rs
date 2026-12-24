@@ -214,11 +214,6 @@ impl Render for PlayerBar {
         let cmd = move |action: &'static str, value: i64| {
             let model = model.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                if let Some(social) = crate::social::SocialModel::try_entity(cx) {
-                    if social.update(cx, |s, _| s.intercept_guest_transport(action, value)) {
-                        return;
-                    }
-                }
                 model.read(cx).command(action, value);
             }
         };
@@ -431,12 +426,6 @@ impl Render for PlayerBar {
                             let _ = me2.update(cx, |this, cx| {
                                 this.scrubbing = None;
                                 let target_ms = (f * duration_ms as f32) as i64;
-                                if let Some(social) = crate::social::SocialModel::try_entity(cx) {
-                                    if social.update(cx, |s, _| s.intercept_guest_transport(protocol::CMD_SEEK, target_ms)) {
-                                        cx.notify();
-                                        return;
-                                    }
-                                }
                                 this.model.read(cx).command(protocol::CMD_SEEK, target_ms);
                                 cx.notify();
                             });

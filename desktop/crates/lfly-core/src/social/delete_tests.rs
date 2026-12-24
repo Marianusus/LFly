@@ -11,17 +11,22 @@ use serde_json::{json, Map, Value};
 use super::auth::SavedAccount;
 use super::chat::SocialClient;
 use super::delete::{DeleteError, Step};
-use super::firestore::{doc_name, plain_to_fs};
+use super::firestore::{doc_name, plain_to_fs, val_timestamp_ms};
 use super::http::Http;
 use super::{now_ms, ACCOUNT_GONE};
 
-const ME: &str = "1me";
-const FRIEND: &str = "9friend";
-const CHAT: &str = "chats/1me_9friend";
+pub(super) const ME: &str = "1me";
+pub(super) const FRIEND: &str = "9friend";
+pub(super) const CHAT: &str = "chats/1me_9friend";
 
 #[derive(Default)]
-struct Cloud {
-    docs: BTreeMap<String, Map<String, Value>>,
+pub(super) struct Cloud {
+    pub docs: BTreeMap<String, Map<String, Value>>,
+    /// Every document read, as Firestore counts them: also those that are not there, and one for a
+    /// query that finds nothing.
+    pub reads: Vec<String>,
+    /// The server's clock, as [at].
+    pub clock: usize,
     /// Google accounts with a Firebase one: Google token -> uid.
     accounts: BTreeMap<String, String>,
     /// What was deleted or cleared, in order ("auth" for the sign-in).
@@ -30,16 +35,22 @@ struct Cloud {
     contended: usize,
     /// Answers 500 to every write from this one on.
     writes_left: Option<usize>,
+    /// Answers 500 to the next writes.
+    pub fail_next: usize,
     /// What accounts:delete answers instead of deleting.
     refuse_auth: Option<&'static str>,
     /// Deletes the sign-in, then hangs up without an answer.
     lose_answer: bool,
-    /// The paths whose GET answers 500.
-    broken: BTreeSet<String>,
+    /// Does the next write, then hangs up without an answer.
+    pub lose_write: bool,
+    /// The paths (of a collection: its queries) that answer 500.
+    pub broken: BTreeSet<String>,
+    /// The collections whose queries the rules refuse.
+    pub refused: BTreeSet<String>,
 }
 
 impl Cloud {
-    fn put(&mut self, path: &str, fields: Value) {
+    pub fn put(&mut self, path: &str, fields: Value) {
         let Value::Object(o) = fields else { panic!() };
         self.docs.insert(path.into(), o.iter().map(|(k, v)| (k.clone(), if v.get("timestampValue").is_some() { v.clone() } else { plain_to_fs(v) })).collect());
     }
@@ -70,6 +81,10 @@ impl Cloud {
             self.contended -= 1;
             return (409, json!({}));
         }
+        if self.fail_next > 0 {
+            self.fail_next -= 1;
+            return (500, json!({}));
+        }
         if let Some(n) = self.writes_left.as_mut() {
             if *n == 0 {
                 return (500, json!({}));
@@ -93,6 +108,11 @@ impl Cloud {
             if must == Some(true) && !self.docs.contains_key(&path) {
                 return (404, json!({}));
             }
+            if must == Some(false) && self.docs.contains_key(&path) {
+                return (409, json!({ "error": { "status": "ALREADY_EXISTS" } }));
+            }
+            self.clock += 1;
+            let now = at(self.clock);
             let doc = self.docs.entry(path.clone()).or_default();
             let new = w["update"]["fields"].as_object().cloned().unwrap_or_default();
             match w["updateMask"]["fieldPaths"].as_array() {
@@ -104,8 +124,14 @@ impl Cloud {
                             Some((map, key)) => {
                                 // As Firestore: a name that starts with a digit must be quoted.
                                 assert!(key.starts_with('`') || !key.starts_with(|c: char| c.is_ascii_digit()), "{f}");
-                                if let Some(m) = doc.get_mut(map).and_then(|m| m.pointer_mut("/mapValue/fields")).and_then(Value::as_object_mut) {
-                                    m.remove(key.trim_matches('`'));
+                                let key = key.trim_matches('`');
+                                match new.get(map).and_then(|m| m["mapValue"]["fields"].get(key)) {
+                                    Some(v) => set_in(doc, map, key, v.clone()),
+                                    None => {
+                                        if let Some(m) = doc.get_mut(map).and_then(|m| m.pointer_mut("/mapValue/fields")).and_then(Value::as_object_mut) {
+                                            m.remove(key);
+                                        }
+                                    }
                                 }
                             }
                             None => match new.get(f) {
@@ -116,13 +142,26 @@ impl Cloud {
                     }
                 }
             }
+            for t in w["updateTransforms"].as_array().into_iter().flatten().filter(|t| t["setToServerValue"] == "REQUEST_TIME") {
+                match t["fieldPath"].as_str().unwrap().split_once('.') {
+                    Some((map, key)) => set_in(doc, map, key.trim_matches('`'), now.clone()),
+                    None => drop(doc.insert(t["fieldPath"].as_str().unwrap().into(), now.clone())),
+                }
+            }
             self.log.push(format!("write {path}"));
         }
         (200, json!({}))
     }
 
-    fn query(&self, parent: &str, q: &Value) -> Value {
+    fn query(&mut self, parent: &str, q: &Value) -> (u16, Value) {
         let prefix = format!("{}{}/", if parent.is_empty() { String::new() } else { format!("{parent}/") }, q["from"][0]["collectionId"].as_str().unwrap());
+        let of = prefix.trim_end_matches('/');
+        if self.broken.contains(of) {
+            return (500, json!({}));
+        }
+        if self.refused.contains(of) {
+            return (403, json!({}));
+        }
         let filter = &q["where"]["fieldFilter"];
         let mut found: Vec<_> = self
             .docs
@@ -135,6 +174,7 @@ impl Cloud {
                     "EQUAL" => has == Some(&filter["value"]),
                     "ARRAY_CONTAINS" => has.is_some_and(|a| a["arrayValue"]["values"].as_array().unwrap().contains(&filter["value"])),
                     "LESS_THAN_OR_EQUAL" => has.is_some_and(|t| t["timestampValue"].as_str() <= filter["value"]["timestampValue"].as_str()),
+                    "GREATER_THAN" => has.is_some_and(|t| val_timestamp_ms(t) > val_timestamp_ms(&filter["value"])),
                     _ => panic!("{op}"),
                 }
             })
@@ -143,11 +183,15 @@ impl Cloud {
             found.sort_by_key(|(_, d)| std::cmp::Reverse(d["sentAt"]["timestampValue"].as_str().unwrap().to_string()));
         }
         let limit = q["limit"].as_u64().unwrap_or(u64::MAX) as usize;
-        let mut rows: Vec<Value> = found.into_iter().take(limit).map(|(p, d)| json!({ "document": { "name": doc_name(p), "fields": d } })).collect();
+        found.truncate(limit);
+        let mut rows: Vec<Value> = found.iter().map(|(p, d)| json!({ "document": { "name": doc_name(p), "fields": d } })).collect();
+        let mut read: Vec<String> = found.iter().map(|(p, _)| p.to_string()).collect();
         if rows.is_empty() {
             rows.push(json!({ "readTime": "2026-01-01T00:00:00Z" }));
+            read.push(of.into());
         }
-        rows.into()
+        self.reads.extend(read);
+        (200, rows.into())
     }
 
     /// The answer; None hangs up.
@@ -186,10 +230,11 @@ impl Cloud {
         }
         let path = url.split_once("/documents").unwrap().1.trim_start_matches('/');
         if path == ":commit" {
-            return Some(self.commit(&v));
+            let answer = self.commit(&v);
+            return (!std::mem::take(&mut self.lose_write)).then_some(answer);
         }
         if let Some(parent) = path.strip_suffix(":runQuery") {
-            return Some((200, self.query(parent, &v["structuredQuery"])));
+            return Some(self.query(parent, &v["structuredQuery"]));
         }
         if self.broken.contains(path) {
             return Some((500, json!({})));
@@ -197,6 +242,7 @@ impl Cloud {
         if method == "DELETE" {
             return Some(self.commit(&json!({ "writes": [{ "delete": doc_name(path) }] })));
         }
+        self.reads.push(path.into());
         Some(match self.docs.get(path) {
             Some(d) => (200, json!({ "name": doc_name(path), "fields": d })),
             None => (404, json!({})),
@@ -235,13 +281,19 @@ fn serve(stream: TcpStream, cloud: &Mutex<Cloud>) -> std::io::Result<()> {
     write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len())
 }
 
-fn at(second: usize) -> Value {
+fn set_in(doc: &mut Map<String, Value>, map: &str, key: &str, value: Value) {
+    let m = doc.entry(map).or_insert_with(|| json!({ "mapValue": { "fields": {} } }));
+    m["mapValue"]["fields"][key] = value;
+}
+
+/// A time of the server's, of a day long gone.
+pub(super) fn at(second: usize) -> Value {
     json!({ "timestampValue": format!("2026-03-01T{:02}:{:02}:{:02}Z", second / 3600, second / 60 % 60, second % 60) })
 }
 
 /// An account with a friend and [mine] messages, and its friend's.
-fn cloud(mine: usize) -> Cloud {
-    let mut c = Cloud::default();
+pub(super) fn cloud(mine: usize) -> Cloud {
+    let mut c = Cloud { clock: 40_000, ..Default::default() };
     c.accounts = [("google-me".to_string(), ME.to_string()), ("google-friend".to_string(), FRIEND.to_string())].into();
     c.put(&format!("users/{ME}"), json!({ "name": "Me", "username": "me.me", "photoCustom": "x" }));
     c.put(&format!("users/{ME}/private/meta"), json!({ "code": "AAAA-2222" }));
@@ -279,13 +331,13 @@ fn preview(c: &mut Cloud, second: usize) {
     c.docs.get_mut(CHAT).unwrap().insert("last".into(), json!({ "mapValue": { "fields": { "text": { "stringValue": "🔒" }, "at": at(second) } } }));
 }
 
-struct World {
-    cloud: Arc<Mutex<Cloud>>,
+pub(super) struct World {
+    pub cloud: Arc<Mutex<Cloud>>,
     http: String,
 }
 
 impl World {
-    fn new(c: Cloud) -> Self {
+    pub fn new(c: Cloud) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let http = format!("http://{}", listener.local_addr().unwrap());
         let cloud = Arc::new(Mutex::new(c));
@@ -299,14 +351,18 @@ impl World {
         Self { cloud, http }
     }
 
-    fn device(&self) -> SocialClient {
+    pub fn device(&self) -> SocialClient {
+        self.device_of(ME, "AAAA-2222")
+    }
+
+    pub fn device_of(&self, uid: &str, code: &str) -> SocialClient {
         let account = SavedAccount {
-            uid: ME.into(),
+            uid: uid.into(),
             display_name: "Me".into(),
-            refresh_token: format!("refresh-{ME}"),
-            id_token: format!("id-{ME}"),
+            refresh_token: format!("refresh-{uid}"),
+            id_token: format!("id-{uid}"),
             expires_at_ms: now_ms() + 3_600_000,
-            friend_code: "AAAA-2222".into(),
+            friend_code: code.into(),
             profile_seen: true,
             ..Default::default()
         };
@@ -394,12 +450,14 @@ async fn a_run_that_stops_anywhere_can_be_repeated() {
         assert_eq!(done, Err(DeleteError::Offline));
         assert!(w.cloud.lock().unwrap().uid_exists(ME), "the sign-in is the last to go");
         assert!(device.current_user().await.is_some(), "still signed in");
-        // The server is back, and this device must still not write anything new.
+        // The server is back, and this device must still not write anything new. (A deletion that
+        // was on its way when the server stopped can still arrive.)
         w.cloud.lock().unwrap().writes_left = None;
         let before = w.left();
         assert!(device.publish_presence("app").await.is_err());
-        assert!(device.ensure_profile().await.is_err() || w.left() == before);
-        assert_eq!(w.left(), before);
+        let _ = device.ensure_profile().await;
+        assert_eq!(w.left().iter().filter(|p| !before.contains(p)).count(), 0);
+        assert!(!w.log().iter().any(|l| l.starts_with("write users/")), "{:?}", w.log());
         delete(&device).await.unwrap();
         w.assert_gone();
         stops += 1;
@@ -525,7 +583,7 @@ async fn a_profile_that_does_not_answer_is_not_a_deleted_account() {
     let device = w.device();
     w.cloud.lock().unwrap().broken.extend([format!("users/{ME}"), format!("users/{FRIEND}")]);
     assert_ne!(device.check_profile().await, Err(ACCOUNT_GONE.into()));
-    let t = device.fetch_threads(None).await.unwrap();
+    let t = device.fetch_threads(None, true).await.unwrap();
     assert!(!t[0].friend.deleted);
     assert_eq!(t[0].friend.name, "Pal");
 }
@@ -536,7 +594,7 @@ async fn the_friend_keeps_the_chat_with_a_deleted_account() {
     delete(&w.device()).await.unwrap();
     let friend = SavedAccount { uid: FRIEND.into(), refresh_token: format!("refresh-{FRIEND}"), friend_code: "BBBB-3333".into(), ..Default::default() };
     let friend = SocialClient::with(Http::at(&w.http, &w.http, &w.http), Some(friend), false);
-    let t = friend.fetch_threads(Some("1me_9friend")).await.unwrap();
+    let t = friend.fetch_threads(Some("1me_9friend"), true).await.unwrap();
     let t = t.iter().find(|t| t.friend.uid == ME).unwrap();
     assert!(t.friend.deleted);
     assert_eq!(t.friend.name, "Account eliminato");

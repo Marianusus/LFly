@@ -96,7 +96,7 @@ impl DjModel {
         if self.state.active {
             self.core.dj.stop();
         } else {
-            self.core.dj.start();
+            self.core.start_dj();
         }
     }
 }

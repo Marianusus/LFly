@@ -1114,6 +1114,9 @@ impl DjDecks {
     }
 
     fn pause_player(&mut self, cx: &mut Context<Self>) {
+        if self.model.read(cx).remote.is_none() {
+            crate::social::SocialModel::leave_as_guest(cx);
+        }
         let m = self.model.read(cx);
         if m.wants_play() && m.remote.is_none() {
             m.command(protocol::CMD_PAUSE, 0);

@@ -69,6 +69,8 @@ pub struct SavedAccount {
     pub profile_seen: bool,
     /// The deletion of this account started here and has not finished: nothing may be published.
     pub deletion_pending: bool,
+    /// Friends seen with device keys: they are never written to in clear again.
+    pub e2e_friends: std::collections::BTreeSet<String>,
 }
 
 impl SavedAccount {
@@ -241,6 +243,7 @@ pub async fn exchange_google_id_token(
         friend_code: String::new(),
         profile_seen: false,
         deletion_pending: false,
+        e2e_friends: Default::default(),
     })
 }
 

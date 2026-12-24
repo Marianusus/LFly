@@ -8,23 +8,27 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use lfly_connect::protocol::{
-    TrackRef, CMD_NEXT, CMD_PAUSE, CMD_PLAY, CMD_PREVIOUS, CMD_SEEK, EDIT_ADD, EDIT_NEXT,
+    TrackRef, CMD_NEXT, CMD_PAUSE, CMD_PLAY, CMD_PREVIOUS, CMD_SEEK, CMD_SKIP_TO, CMD_TOGGLE,
+    EDIT_ADD, EDIT_NEXT,
 };
 use lfly_core::social::chat::SocialClient;
 use lfly_core::social::delete::{DeleteError, Step};
 use lfly_core::social::{
-    now_ms, ChatReply, ChatThread, FriendEntry, FriendNote, LFlyProfile, Moment, NoteTag,
+    now_ms, told, ChatReply, ChatThread, FriendEntry, FriendNote, LFlyProfile, Moment, NoteTag,
     PhotoChange, PrivacyPrefs, ProfileCard, SharedPlaylist, SocialUser, TaggedArtist,
     ACCOUNT_GONE, JAM_MAX_QUEUE_WINDOW,
 };
 
-use crate::core::{runtime, Core};
+use crate::connect::ConnectModel;
+use crate::core::{runtime, Core, Wish};
 use crate::i18n::tr;
 use crate::player_model::{PlayerEvent, PlayerModel};
 use crate::toast::Toasts;
 
 const PRIVACY_STORE_KEY: &str = "social-privacy";
 const NUDGE_STORE_KEY: &str = "social-jam-nudge";
+/// A host that plays tells its place every few seconds: later than this it is no longer known.
+const JAM_SILENT_MS: i64 = 12_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum JamSession {
@@ -91,6 +95,38 @@ impl Deletion {
     }
 }
 
+/// A message on its way, or that did not leave: it shows in its conversation until it is there.
+#[derive(Clone, Debug, Default)]
+pub struct Outgoing {
+    pub key: u64,
+    pub chat_id: String,
+    pub text: String,
+    pub track: Option<TrackRef>,
+    pub playlist: Option<SharedPlaylist>,
+    pub image: Option<String>,
+    pub reply_to: Option<ChatReply>,
+    pub failed: bool,
+    /// Its id once it left, until the conversation read from the server has it.
+    pub sent: Option<String>,
+}
+
+/// How often the server is asked: every document read counts for all of LFly's users together.
+/// [moving]: somebody wrote a moment ago.
+fn pace(on_screen: bool, focused: bool, moving: bool) -> Duration {
+    Duration::from_millis(match (on_screen, focused) {
+        (true, true) if moving => 2_200,
+        (true, true) => 5_000,
+        (true, false) => 10_000,
+        // Only the count of what is new, in the sidebar.
+        (false, true) => 30_000,
+        (false, false) => 90_000,
+    })
+}
+
+/// After somebody wrote, the conversation is looked at more often for this long.
+const MOVING: Duration = Duration::from_secs(120);
+const MY_NOTE_EVERY: Duration = Duration::from_secs(60);
+
 pub struct SocialModel {
     core: Arc<Core>,
     client: Arc<SocialClient>,
@@ -105,14 +141,24 @@ pub struct SocialModel {
     pub deletion_pending: bool,
     pub threads: Vec<ChatThread>,
     pub active_chat_id: Option<String>,
+    /// The chat page is open.
     pub chat_open: bool,
+    /// The window can be seen, and is the one being used.
+    shown: bool,
+    focused: bool,
+    /// When the server last answered, when something last moved, when the own note was read.
+    looked_at: Option<Instant>,
+    moved_at: Instant,
+    my_note_at: Option<Instant>,
+    pub outbox: Vec<Outgoing>,
+    outgoing_key: u64,
     pub jam: JamSession,
     pub jam_track: Option<TrackRef>,
     pub jam_queue: Vec<TrackRef>,
     pub jam_index: usize,
     pub jam_nudge_ms: i64,
     pub busy_add: bool,
-    pub busy_send: bool,
+    busy_send: bool,
     pub busy_profile: bool,
     pub error: Option<String>,
     /// Cached per-uid social profile details (fetched on demand when opening Profile/Info).
@@ -208,6 +254,10 @@ impl SocialModel {
                     };
                     this.on_playback_changed(track, playing, cx);
                 }
+                // Another device's music came here: it takes the place of the Jam's.
+                if matches!(ev, PlayerEvent::Arrived) && matches!(this.jam, JamSession::Guest { .. }) {
+                    this.leave_jam(cx);
+                }
             });
             Self {
                 core,
@@ -222,6 +272,13 @@ impl SocialModel {
                 threads: Vec::new(),
                 active_chat_id: None,
                 chat_open: false,
+                shown: true,
+                focused: true,
+                looked_at: None,
+                moved_at: Instant::now(),
+                my_note_at: None,
+                outbox: Vec::new(),
+                outgoing_key: 0,
                 jam: JamSession::Idle,
                 jam_track: None,
                 jam_queue: Vec::new(),
@@ -266,14 +323,47 @@ impl SocialModel {
         self.threads.iter().filter(|t| t.unread()).count()
     }
 
+    fn on_screen(&self) -> bool {
+        self.chat_open && self.shown
+    }
+
     pub fn set_chat_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        if self.chat_open == open {
-            return;
+        self.look_changes(open, self.shown, self.focused, cx);
+    }
+
+    pub fn set_window(&mut self, shown: bool, focused: bool, cx: &mut Context<Self>) {
+        self.look_changes(self.chat_open, shown, focused, cx);
+    }
+
+    /// The chats, or the window, are looked at again or no longer: when they are, what is new shows
+    /// now and not at the next turn.
+    fn look_changes(&mut self, open: bool, shown: bool, focused: bool, cx: &mut Context<Self>) {
+        let (seen, used) = (self.on_screen(), self.focused);
+        (self.chat_open, self.shown, self.focused) = (open, shown, focused);
+        let (seen, used) = (self.on_screen() && !seen, focused && !used);
+        if seen {
+            self.moved_at = Instant::now();
         }
-        self.chat_open = open;
-        if open && self.user.is_some() {
+        self.read_open_chat(cx);
+        let old = self.looked_at.is_none_or(|t| t.elapsed() > Duration::from_secs(5));
+        if seen || (used && old) {
             self.refresh_now(cx);
         }
+    }
+
+    /// The open conversation is read, when it is really in front of the person.
+    fn read_open_chat(&mut self, cx: &mut Context<Self>) {
+        if !self.on_screen() || !self.focused || self.deletion_pending {
+            return;
+        }
+        let Some(t) = self.threads.iter_mut().find(|t| self.active_chat_id.as_ref() == Some(&t.friend.chat_id) && t.unread()) else { return };
+        // (The clock here may be behind the message's.)
+        t.my_read_at_ms = t.last_message.as_ref().map_or(0, |m| m.sent_at_ms).max(now_ms());
+        let (client, chat_id) = (self.client.clone(), t.friend.chat_id.clone());
+        runtime().spawn(async move {
+            let _ = client.mark_read(&chat_id).await;
+        });
+        cx.notify();
     }
 
     /// Launches `lfly-web firebase-login` and signs into LFly Social (Firebase Auth).
@@ -318,7 +408,7 @@ impl SocialModel {
                     Err(e) => {
                         log::warn!("LFly Social sign-in: {e}");
                         crate::web_runtime::sign_in_failed(&e, tr("Accesso LFly non riuscito"), cx);
-                        this.error = Some(crate::web_runtime::reason(&e).map_or(e, str::to_string));
+                        this.error = Some(crate::web_runtime::reason(&e).map_or_else(|| told(&e), str::to_string));
                     }
                 }
                 cx.notify();
@@ -352,7 +442,9 @@ impl SocialModel {
         self.user = None;
         self.my_profile = None;
         self.my_note = None;
+        self.my_note_at = None;
         self.threads.clear();
+        self.outbox.clear();
         self.profiles.clear();
         self.cards.clear();
         self.moments.clear();
@@ -372,7 +464,7 @@ impl SocialModel {
             return;
         }
         // Not left with a word to the friend: that would write in the chat again.
-        self.jam = JamSession::Idle;
+        self.set_jam(JamSession::Idle);
         self.forget_user(cx);
         let client = self.client.clone();
         cx.spawn(async move |_, cx| {
@@ -389,7 +481,7 @@ impl SocialModel {
         if error == ACCOUNT_GONE {
             self.left_if_gone(&error, cx);
         } else {
-            Toasts::say(error, cx);
+            Toasts::say(told(&error), cx);
         }
     }
 
@@ -477,7 +569,7 @@ impl SocialModel {
                 .spawn(async move {
                     let user = client.ensure_profile().await?;
                     let profile = client.fetch_my_profile().await.ok();
-                    let note = client.fetch_my_note().await.ok().flatten();
+                    let note = client.fetch_my_note().await.ok();
                     Ok::<_, String>((user, profile, note))
                 })
                 .await;
@@ -495,61 +587,62 @@ impl SocialModel {
                         this.profiles.insert(user.uid.clone(), p.clone());
                         this.my_profile = Some(p);
                     }
-                    this.my_note = note;
+                    if let Some(note) = note {
+                        this.my_note = note;
+                        this.my_note_at = Some(Instant::now());
+                    }
                     cx.notify();
                 });
             }
         })
         .detach();
 
-        self.start_polling(cx);
-        self.start_presence_heartbeat(cx);
         self.refresh_now(cx);
+        self.start_presence_heartbeat(cx);
     }
 
-    fn start_polling(&mut self, cx: &mut Context<Self>) {
+    /// Looks at the conversations now, then again and again as long as the account is here.
+    pub fn refresh_now(&mut self, cx: &mut Context<Self>) {
+        if self.user.is_none() || self.deletion_pending {
+            return;
+        }
         let client = self.client.clone();
-        self._poll_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                let (signed_in, open, active_id) = this
-                    .read_with(cx, |this, _| {
-                        (this.user.is_some(), this.chat_open, this.active_chat_id.clone())
-                    })
-                    .unwrap_or((false, false, None));
-                if !signed_in {
-                    break;
-                }
-                let wait = if open {
-                    Duration::from_millis(2200)
-                } else {
-                    Duration::from_secs(12)
-                };
-                cx.background_executor().timer(wait).await;
-
-                let (still_in, active_now) = this
-                    .read_with(cx, |this, _| (this.user.is_some(), this.active_chat_id.clone()))
-                    .unwrap_or((false, None));
-                if !still_in {
-                    break;
-                }
-                let target_id = active_now.or(active_id);
-                let c = client.clone();
-                let res = runtime()
-                    .spawn(async move {
-                        let threads = c.fetch_threads(target_id.as_deref()).await?;
-                        let my_note = c.fetch_my_note().await.ok().flatten();
-                        Ok::<_, String>((threads, my_note))
-                    })
-                    .await;
-                let _ = this.update(cx, |this, cx| match res {
-                    Ok(Ok((threads, my_note))) => {
-                        this.my_note = my_note;
+        // (The look of a loop that this one replaces goes on, and this one finds what it read.)
+        self._poll_task = Some(cx.spawn(async move |this, cx| loop {
+            let asked = this.read_with(cx, |this, _| {
+                let on_screen = this.on_screen();
+                let my_note = on_screen && this.my_note_at.is_none_or(|t| t.elapsed() >= MY_NOTE_EVERY);
+                this.user.is_some().then(|| (this.active_chat_id.clone(), on_screen, my_note))
+            });
+            let Ok(Some((active, on_screen, my_note))) = asked else { break };
+            let c = client.clone();
+            let res = runtime()
+                .spawn(async move {
+                    let threads = c.fetch_threads(active.as_deref(), on_screen).await?;
+                    let note = if my_note { c.fetch_my_note().await.ok() } else { None };
+                    Ok::<_, String>((threads, note))
+                })
+                .await;
+            let wait = this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok((threads, note))) => {
+                        if let Some(note) = note {
+                            this.my_note = note;
+                            this.my_note_at = Some(Instant::now());
+                        }
+                        this.looked_at = Some(Instant::now());
                         this.apply_threads(threads, cx);
                     }
-                    Ok(Err(e)) => this.left_if_gone(&e, cx),
-                    Err(_) => {}
-                });
-            }
+                    Ok(Err(e)) => {
+                        log::debug!("Social refresh: {e}");
+                        this.left_if_gone(&e, cx);
+                    }
+                    Err(e) => log::warn!("Social refresh join: {e}"),
+                }
+                pace(this.on_screen(), this.focused, this.moved_at.elapsed() < MOVING)
+            });
+            let Ok(wait) = wait else { break };
+            cx.background_executor().timer(wait).await;
         }));
     }
 
@@ -584,59 +677,33 @@ impl SocialModel {
         }));
     }
 
-    pub fn refresh_now(&mut self, cx: &mut Context<Self>) {
-        if self.user.is_none() {
-            return;
-        }
-        let client = self.client.clone();
-        let active_id = self.active_chat_id.clone();
-        cx.spawn(async move |this, cx| {
-            let res = runtime()
-                .spawn(async move {
-                    let threads = client.fetch_threads(active_id.as_deref()).await?;
-                    let my_note = client.fetch_my_note().await.ok().flatten();
-                    Ok::<_, String>((threads, my_note))
-                })
-                .await;
-            match res {
-                Ok(Ok((threads, my_note))) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.my_note = my_note;
-                        this.apply_threads(threads, cx);
-                    });
-                }
-                Ok(Err(e)) => {
-                    log::warn!("Social refresh: {e}");
-                    let _ = this.update(cx, |this, cx| this.left_if_gone(&e, cx));
-                }
-                Err(e) => log::warn!("Social refresh join: {e}"),
-            }
-        })
-        .detach();
-    }
-
-    fn apply_threads(&mut self, mut threads: Vec<ChatThread>, cx: &mut Context<Self>) {
+    fn apply_threads(&mut self, threads: Vec<ChatThread>, cx: &mut Context<Self>) {
         // An answer that comes after signing out.
         if self.user.is_none() {
             return;
         }
-        if self.active_chat_id.is_none() {
-            if let Some(first) = threads.first() {
-                self.active_chat_id = Some(first.friend.chat_id.clone());
+        // The first one to begin with, and when the open one is no longer there.
+        let there = self.active_chat_id.as_ref().is_some_and(|id| threads.iter().any(|t| t.friend.chat_id == *id));
+        if !there && self.on_screen() {
+            self.active_chat_id = threads.first().map(|t| t.friend.chat_id.clone());
+            if self.active_chat_id.is_some() {
+                self.refresh_now(cx);
             }
         }
-        let active_id = self.active_chat_id.clone();
-        for t in &mut threads {
-            if Some(&t.friend.chat_id) == active_id.as_ref() && t.unread() && self.chat_open {
-                let cid = t.friend.chat_id.clone();
-                let c = self.client.clone();
-                runtime().spawn(async move {
-                    let _ = c.mark_read(&cid).await;
-                });
-                t.my_read_at_ms = now_ms();
-            }
+        // What moves: a message, or the friend writing one.
+        let signs = |ts: &[ChatThread]| -> Vec<(Option<String>, i64)> {
+            ts.iter().map(|t| (t.last_message.as_ref().map(|m| m.id.clone()), t.friend_typing_at_ms)).collect()
+        };
+        if signs(&threads) != signs(&self.threads) {
+            self.moved_at = Instant::now();
         }
+        self.outbox.retain(|m| {
+            m.sent.as_ref().is_none_or(|id| {
+                threads.iter().any(|t| t.friend.chat_id == m.chat_id && !t.messages.iter().chain(&t.last_message).any(|x| x.id == *id))
+            })
+        });
         self.threads = threads;
+        self.read_open_chat(cx);
         cx.notify();
     }
 
@@ -644,11 +711,9 @@ impl SocialModel {
         if self.active_chat_id.as_deref() == Some(chat_id.as_str()) {
             return;
         }
-        self.active_chat_id = Some(chat_id.clone());
-        let client = self.client.clone();
-        runtime().spawn(async move {
-            let _ = client.mark_read(&chat_id).await;
-        });
+        self.active_chat_id = Some(chat_id);
+        self.moved_at = Instant::now();
+        self.read_open_chat(cx);
         cx.notify();
         self.refresh_now(cx);
     }
@@ -669,22 +734,20 @@ impl SocialModel {
             };
             let res = runtime()
                 .spawn(async move { client.add_friend(nick_opt.as_deref(), &code).await })
-                .await;
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |this, cx| {
                 this.busy_add = false;
                 match res {
-                    Ok(Ok(chat_id)) => {
+                    Ok(chat_id) => {
                         this.active_chat_id = Some(chat_id);
                         this.error = None;
                         Toasts::say(tr("Amico aggiunto"), cx);
                         this.refresh_now(cx);
                     }
-                    Ok(Err(e)) => {
-                        this.error = (e != ACCOUNT_GONE).then(|| e.clone());
-                        this.refused(e, cx);
-                    }
+                    Err(e) if e == ACCOUNT_GONE => this.left_if_gone(&e, cx),
                     Err(e) => {
-                        let msg = e.to_string();
+                        let msg = told(&e);
                         this.error = Some(msg.clone());
                         Toasts::say(msg, cx);
                     }
@@ -706,12 +769,14 @@ impl SocialModel {
         cx.spawn(async move |this, cx| {
             let res = runtime()
                 .spawn(async move { client.set_nickname(&chat_id, &other_uid, &nickname).await })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if let Ok(Ok(())) = res {
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(()) => {
                     Toasts::say(tr("Soprannome aggiornato"), cx);
                     this.refresh_now(cx);
                 }
+                Err(e) => this.refused(e, cx),
             });
         })
         .detach();
@@ -750,43 +815,72 @@ impl SocialModel {
         reply_to: Option<ChatReply>,
         cx: &mut Context<Self>,
     ) {
-        if self.busy_send || self.user.is_none() {
+        if self.user.is_none() {
             return;
         }
         if self.threads.iter().any(|t| t.friend.chat_id == chat_id && t.friend.deleted) {
             Toasts::say(tr("Questo account è stato eliminato: non può ricevere messaggi"), cx);
             return;
         }
-        self.busy_send = true;
         self.last_typing_sent.remove(&chat_id);
+        self.outgoing_key += 1;
+        let key = self.outgoing_key;
+        self.outbox.push(Outgoing { key, chat_id, text, track, playlist, image, reply_to, ..Default::default() });
+        self.send_next(cx);
+    }
+
+    /// Sends the first message waiting, then the others: one at a time, as they were written.
+    fn send_next(&mut self, cx: &mut Context<Self>) {
         cx.notify();
+        if self.busy_send {
+            return;
+        }
+        let Some(m) = self.outbox.iter().find(|m| !m.failed && m.sent.is_none()).cloned() else { return };
+        self.busy_send = true;
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
+            let key = m.key;
             let res = runtime()
                 .spawn(async move {
                     client
-                        .send_message(
-                            &chat_id,
-                            &text,
-                            track.as_ref(),
-                            playlist.as_ref(),
-                            image.as_deref(),
-                            reply_to.as_ref(),
-                        )
+                        .send_message(&m.chat_id, &m.text, m.track.as_ref(), m.playlist.as_ref(), m.image.as_deref(), m.reply_to.as_ref())
                         .await
                 })
-                .await;
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |this, cx| {
                 this.busy_send = false;
-                match res {
-                    Ok(Ok(_)) => this.refresh_now(cx),
-                    Ok(Err(e)) => this.refused(e, cx),
-                    Err(e) => Toasts::say(e.to_string(), cx),
+                // (None: signed out meanwhile.)
+                if let Some(m) = this.outbox.iter_mut().find(|m| m.key == key) {
+                    match res {
+                        Ok(id) => {
+                            m.sent = Some(id);
+                            this.moved_at = Instant::now();
+                            this.refresh_now(cx);
+                        }
+                        Err(e) => {
+                            m.failed = true;
+                            this.refused(e, cx);
+                        }
+                    }
                 }
-                cx.notify();
+                this.send_next(cx);
             });
         })
         .detach();
+    }
+
+    /// Sends once more a message that did not leave.
+    pub fn send_again(&mut self, key: u64, cx: &mut Context<Self>) {
+        if let Some(m) = self.outbox.iter_mut().find(|m| m.key == key) {
+            m.failed = false;
+            self.send_next(cx);
+        }
+    }
+
+    pub fn discard(&mut self, key: u64, cx: &mut Context<Self>) {
+        self.outbox.retain(|m| m.key != key || !m.failed);
+        cx.notify();
     }
 
     pub fn toggle_reaction(
@@ -810,10 +904,12 @@ impl SocialModel {
                         .set_reaction(&chat_id, &message_id, next.as_deref())
                         .await
                 })
-                .await;
-            if let Ok(Ok(())) = res {
-                let _ = this.update(cx, |this, cx| this.refresh_now(cx));
-            }
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(()) => this.refresh_now(cx),
+                Err(e) => this.refused(e, cx),
+            });
         })
         .detach();
     }
@@ -823,10 +919,12 @@ impl SocialModel {
         cx.spawn(async move |this, cx| {
             let res = runtime()
                 .spawn(async move { client.delete_message(&chat_id, &message_id).await })
-                .await;
-            if let Ok(Ok(())) = res {
-                let _ = this.update(cx, |this, cx| this.refresh_now(cx));
-            }
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(()) => this.refresh_now(cx),
+                Err(e) => this.refused(e, cx),
+            });
         })
         .detach();
     }
@@ -989,6 +1087,7 @@ impl SocialModel {
             let _ = this.update(cx, |this, cx| match res {
                 Ok(Ok(())) => {
                     Toasts::say(tr("Nota pubblicata"), cx);
+                    this.my_note_at = None;
                     this.refresh_now(cx);
                 }
                 Ok(Err(e)) => this.refused(e, cx),
@@ -1002,13 +1101,20 @@ impl SocialModel {
         if self.user.is_none() {
             return;
         }
-        self.my_note = None;
+        let kept = self.my_note.take();
         cx.notify();
         let client = self.client.clone();
         cx.spawn(async move |this, cx| {
-            let _ = runtime().spawn(async move { client.delete_note().await }).await;
-            let _ = this.update(cx, |_, cx| {
-                Toasts::say(tr("Nota rimossa"), cx);
+            let res = runtime().spawn(async move { client.delete_note().await }).await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(()) => Toasts::say(tr("Nota rimossa"), cx),
+                    // The friends still see it.
+                    Err(e) => {
+                        this.my_note = kept;
+                        this.refused(e, cx);
+                    }
+                }
                 cx.notify();
             });
         })
@@ -1050,13 +1156,15 @@ impl SocialModel {
         cx.spawn(async move |this, cx| {
             let res = runtime()
                 .spawn(async move { client.delete_moment(&moment_id).await })
-                .await;
-            if let Ok(Ok(())) = res {
-                let _ = this.update(cx, |this, cx| {
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(()) => {
                     this.load_profile_bundle(uid, cx);
                     Toasts::say(tr("Momento eliminato"), cx);
-                });
-            }
+                }
+                Err(e) => this.refused(e, cx),
+            });
         })
         .detach();
     }
@@ -1231,11 +1339,11 @@ impl SocialModel {
         self.jam_track = st.queue.get(idx).cloned();
         self.jam_queue = st.queue.iter().take(JAM_MAX_QUEUE_WINDOW).cloned().collect();
         self.jam_index = idx;
-        self.jam = JamSession::Host {
+        self.set_jam(JamSession::Host {
             chat_id: chat_id.clone(),
             friend_name,
             allow_guest_control,
-        };
+        });
         cx.notify();
 
         let client = self.client.clone();
@@ -1294,7 +1402,7 @@ impl SocialModel {
                                     }
                                     "play_track" => {
                                         if let Some(t) = cmd.track {
-                                            core.player.play_queue(vec![t], 0, 0, true);
+                                            play_now(&core, t);
                                         }
                                     }
                                     _ => {}
@@ -1378,6 +1486,12 @@ impl SocialModel {
             return;
         }
         self.leave_jam(cx);
+        // A Jam plays on this computer: it no longer controls another device.
+        if let Some(connect) = ConnectModel::try_entity(cx) {
+            if connect.read(cx).following.is_some() {
+                connect.update(cx, |c, cx| c.disconnect(cx));
+            }
+        }
         let preview = self
             .threads
             .iter()
@@ -1394,13 +1508,23 @@ impl SocialModel {
         self.jam_queue.clear();
         self.jam_index = 0;
 
-        self.jam = JamSession::Guest {
+        self.set_jam(JamSession::Guest {
             chat_id: chat_id.clone(),
             friend_name: friend_name.clone(),
             host_name,
             allow_guest_control,
             is_playing,
-        };
+        });
+        let (host, mut wishes) = tokio::sync::mpsc::unbounded_channel();
+        self.core.follow_jam(Some(host));
+        cx.spawn(async move |this, cx| {
+            while let Some(wish) = wishes.recv().await {
+                if this.update(cx, |this, cx| this.ask_host(wish, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.notify();
 
         let client = self.client.clone();
@@ -1454,11 +1578,14 @@ impl SocialModel {
 
                             if let Some(track) = snap.track {
                                 let elapsed = if snap.is_playing {
-                                    (now_ms() - snap.updated_at_ms).clamp(0, 12_000)
+                                    (now_ms() - snap.updated_at_ms).clamp(0, JAM_SILENT_MS)
                                 } else {
                                     0
                                 };
                                 let target_pos = (snap.position_ms + elapsed + nudge_ms).max(0);
+                                // A host heard no more (a phone in a tunnel): its song goes on here
+                                // instead of starting over from the last place it told.
+                                let silent = snap.is_playing && now_ms() - snap.updated_at_ms > JAM_SILENT_MS;
                                 let track_changed =
                                     last_track_id.as_deref() != Some(track.id.as_str());
                                 let local = core.player.state();
@@ -1485,7 +1612,8 @@ impl SocialModel {
                                         );
                                     }
                                     let drift = (local.position_ms - target_pos).abs();
-                                    if drift > 1_800 {
+                                    // (Nor while the song, or the place asked before, still loads.)
+                                    if drift > 1_800 && !silent && !core.player.settling() {
                                         core.player.run(CMD_SEEK, target_pos);
                                     }
                                 }
@@ -1493,7 +1621,7 @@ impl SocialModel {
                         }
                         _ => {
                             let _ = this.update(cx, |this, cx| {
-                                this.jam = JamSession::Idle;
+                                this.set_jam(JamSession::Idle);
                                 this.jam_track = None;
                                 this.jam_queue.clear();
                                 this._jam_task = None;
@@ -1553,9 +1681,7 @@ impl SocialModel {
 
     pub fn play_track_in_jam(&mut self, track: TrackRef) {
         match &self.jam {
-            JamSession::Host { .. } => {
-                self.core.player.play_queue(vec![track], 0, 0, true);
-            }
+            JamSession::Host { .. } => play_now(&self.core, track),
             JamSession::Guest { allow_guest_control: true, .. } => {
                 self.send_guest_command("play_track", 0, Some(track));
             }
@@ -1586,37 +1712,59 @@ impl SocialModel {
         });
     }
 
-    /// Intercepts player transport controls while acting as a Jam Guest: forwards allowed
-    /// actions to the host (`live/jam_cmd`) and swallows them if guest control is disabled.
-    pub fn intercept_guest_transport(&mut self, action: &str, value: i64) -> bool {
-        let JamSession::Guest {
-            allow_guest_control,
-            is_playing,
-            ..
-        } = self.jam
-        else {
-            return false;
-        };
-        let mapped = match action {
-            "play" => Some(("play", 0)),
-            "pause" => Some(("pause", 0)),
-            "toggle" => Some((if is_playing { "pause" } else { "play" }, 0)),
-            "next" => Some(("next", 0)),
-            "previous" => Some(("previous", 0)),
-            "seek" => Some(("seek", value.max(0))),
-            _ => None,
-        };
-        let Some((cmd, pos)) = mapped else {
-            return false;
-        };
-        if allow_guest_control {
-            self.send_guest_command(cmd, pos, None);
+    /// What the listener asked for while following a Jam (`Core::wished`): it goes to the host, when
+    /// they let their guests choose.
+    fn ask_host(&mut self, wish: Wish, cx: &mut Context<Self>) {
+        let JamSession::Guest { allow_guest_control, is_playing, .. } = self.jam else { return };
+        if !allow_guest_control {
+            return Toasts::say(tr("Solo chi ospita la Jam può cambiare la musica"), cx);
         }
-        true
+        match wish {
+            Wish::Command(action, value) => match action.as_str() {
+                CMD_PLAY => self.send_guest_command("play", 0, None),
+                CMD_PAUSE => self.send_guest_command("pause", 0, None),
+                CMD_TOGGLE => self.send_guest_command(if is_playing { "pause" } else { "play" }, 0, None),
+                CMD_NEXT => self.send_guest_command("next", 0, None),
+                CMD_PREVIOUS => self.send_guest_command("previous", 0, None),
+                CMD_SEEK => self.send_guest_command("seek", value.max(0), None),
+                CMD_SKIP_TO => {
+                    if let Some(t) = self.core.player.state().queue.get(value.max(0) as usize).cloned() {
+                        self.send_guest_command("play_track", 0, Some(t));
+                    }
+                }
+                _ => Toasts::say(tr("La coda della Jam è di chi la ospita"), cx),
+            },
+            Wish::Play(t) => {
+                self.send_guest_command("play_track", 0, Some(t));
+                Toasts::say(tr("Brano mandato alla Jam"), cx);
+            }
+            Wish::Add(tracks, next) => match <[TrackRef; 1]>::try_from(tracks) {
+                Ok([t]) => self.add_track_to_jam(t, next, cx),
+                Err(_) => Toasts::say(tr("In una Jam si aggiunge un brano alla volta"), cx),
+            },
+            Wish::Arrange => Toasts::say(tr("La coda della Jam è di chi la ospita"), cx),
+        }
+    }
+
+    /// Something on this computer takes the place of the music of the Jam it follows, if any.
+    pub fn leave_as_guest(cx: &mut App) {
+        if let Some(social) = Self::try_entity(cx) {
+            if matches!(social.read(cx).jam, JamSession::Guest { .. }) {
+                social.update(cx, |s, cx| s.leave_jam(cx));
+            }
+        }
+    }
+
+    /// The only place that changes [SocialModel::jam]: out of a Jam the controls are this
+    /// computer's again, and its player goes on by itself.
+    fn set_jam(&mut self, jam: JamSession) {
+        self.core.follow_jam(None);
+        self.jam = jam;
     }
 
     pub fn leave_jam(&mut self, cx: &mut Context<Self>) {
-        let prev = std::mem::replace(&mut self.jam, JamSession::Idle);
+        let prev = self.jam.clone();
+        self.set_jam(JamSession::Idle);
         self.jam_track = None;
         self.jam_queue.clear();
         self.jam_index = 0;
@@ -1628,6 +1776,21 @@ impl SocialModel {
             });
         }
         cx.notify();
+    }
+}
+
+/// Plays [track] here: from the queue when it is in there, else put right after the song playing.
+/// The rest of the queue stays.
+fn play_now(core: &Core, track: TrackRef) {
+    let place = || core.player.state().queue.iter().position(|t| t.id == track.id);
+    if place().is_none() {
+        if core.player.state().index < 0 {
+            return core.player.play_queue(vec![track], 0, 0, true);
+        }
+        core.player.edit_queue(EDIT_NEXT, vec![track.clone()], 0, 0);
+    }
+    if let Some(i) = place() {
+        core.player.run(CMD_SKIP_TO, i as i64);
     }
 }
 

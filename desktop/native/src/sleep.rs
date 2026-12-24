@@ -69,6 +69,8 @@ impl SleepTimer {
         log::info!("sleep timer: pause");
         self.v = Sleep::Off;
         self.seq += 1;
+        // It is this computer that goes quiet, not the friend's.
+        crate::social::SocialModel::leave_as_guest(cx);
         let m = self.model.read(cx);
         if m.wants_play() {
             m.command(protocol::CMD_PAUSE, 0);

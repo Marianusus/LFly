@@ -28,12 +28,52 @@ pub fn get(name: &str) -> Result<Option<String>, String> {
     if no_keyring() {
         return Ok(None);
     }
-    let from_file = || fallback_path(name).and_then(|p| std::fs::read_to_string(p).ok());
-    let asked = keyring::Entry::new(SERVICE, name).and_then(|e| e.get_password());
+    found(ask(name), fallback_path(name).as_deref())
+}
+
+fn ask(name: &str) -> keyring::Result<String> {
+    keyring::Entry::new(SERVICE, name).and_then(|e| e.get_password())
+}
+
+fn found(asked: keyring::Result<String>, file: Option<&Path>) -> Result<Option<String>, String> {
+    let from_file = || file.and_then(|p| std::fs::read_to_string(p).ok());
     match asked {
         Ok(v) => Ok(Some(v)),
         Err(keyring::Error::NoEntry) => Ok(from_file()),
         Err(e) => from_file().map(Some).ok_or_else(|| e.to_string()),
+    }
+}
+
+/// The secret [name], made with [make] the first time.
+pub fn get_or_make(name: &str, make: impl FnOnce() -> String) -> Result<String, String> {
+    if no_keyring() {
+        return Ok(make());
+    }
+    found_or_made(ask(name), fallback_path(name).as_deref(), make, |v| set(name, v))
+}
+
+/// Where the keyring cannot be asked (a computer that has none never can) a new secret goes to the
+/// private file, and the keyring is not written: it may hold an older one, which is used again as
+/// soon as it can be read.
+fn found_or_made(
+    asked: keyring::Result<String>,
+    file: Option<&Path>,
+    make: impl FnOnce() -> String,
+    set: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<String, String> {
+    match found(asked, file) {
+        Ok(Some(v)) => Ok(v),
+        Ok(None) => {
+            let v = make();
+            set(&v)?;
+            Ok(v)
+        }
+        Err(e) => {
+            log::warn!("keyring unavailable ({e}): a new secret is kept in a private file");
+            let v = make();
+            write_private(file.ok_or("Nessuna cartella di configurazione")?, &v)?;
+            Ok(v)
+        }
     }
 }
 
@@ -92,4 +132,34 @@ pub(crate) fn write_private(path: &Path, value: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
     }
     res.map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn silent() -> keyring::Error {
+        keyring::Error::PlatformFailure("no Secret Service".into())
+    }
+
+    #[test]
+    fn a_computer_without_a_keyring_keeps_its_secret_in_the_file() {
+        let dir = std::env::temp_dir().join(format!("lfly-core-test-secret-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("lfly").join("secret-x");
+        let never = |_: &str| -> Result<(), String> { panic!("the keyring may hold an older one") };
+
+        assert_eq!(found_or_made(Err(silent()), Some(&file), || "new".into(), never), Ok("new".into()));
+        // The same at the next start, and also once there is a keyring that knows nothing of it.
+        assert_eq!(found_or_made(Err(silent()), Some(&file), || "other".into(), never), Ok("new".into()));
+        assert_eq!(found_or_made(Err(keyring::Error::NoEntry), Some(&file), || "other".into(), never), Ok("new".into()));
+        // What a keyring holds comes first.
+        assert_eq!(found_or_made(Ok("old".into()), Some(&file), || "other".into(), never), Ok("old".into()));
+        // Asked and empty: the new one goes there.
+        std::fs::remove_file(&file).unwrap();
+        let mut kept = None;
+        assert_eq!(found_or_made(Err(keyring::Error::NoEntry), Some(&file), || "first".into(), |v| { kept = Some(v.to_string()); Ok(()) }), Ok("first".into()));
+        assert_eq!(kept.as_deref(), Some("first"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

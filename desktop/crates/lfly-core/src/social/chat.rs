@@ -4,7 +4,10 @@
 //! `ChatJamManager.kt` and `firebase/firestore.rules`.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::time::Instant;
 
+use futures_util::StreamExt;
 use lfly_connect::protocol::TrackRef;
 use rand::Rng;
 use serde_json::{json, Map, Value};
@@ -14,6 +17,8 @@ use super::auth::{self, SavedAccount};
 use super::delete::{DeleteError, Eraser, Step};
 use super::e2e::{self, DeviceKeys, DevicePublic, Envelope};
 use super::http::Http;
+use super::seen::{self, Ask, Friend, Seen};
+use crate::lang::pick;
 use std::collections::BTreeMap;
 use super::firestore::{
     self, fs_array, fs_bool, fs_i64, fs_map, fs_str, val_array, val_bool, val_i64, val_map,
@@ -23,8 +28,8 @@ use super::{
     chat_id_with, normalize_friend_code, normalize_username, now_ms, ChatFriend, ChatMessage,
     ChatReply, ChatThread, FriendEntry, FriendNote, FriendPresence, JamCommand, JamSnapshot,
     LFlyProfile, Moment, NoteTag, NowListening, PhotoChange, ProfileCard, RemoteJamPreview,
-    SharedPlaylist, SocialUser, TaggedArtist, ACCOUNT_GONE, JAM_MAX_QUEUE_WINDOW, JAM_STALE_MS,
-    MOMENT_MAX_CAPTION, NOTE_MAX_CHARS, NOTE_MAX_TAGS, NOW_LISTENING_STALE_MS,
+    SharedPlaylist, SocialUser, TaggedArtist, ACCOUNT_GONE, JAM_MAX_QUEUE_WINDOW,
+    MOMENT_MAX_CAPTION, NOTE_MAX_CHARS, NOTE_MAX_TAGS,
 };
 
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -40,8 +45,8 @@ pub struct SocialClient {
     devices: Mutex<HashMap<String, CachedDevices>>,
     /// Decrypted payloads by (chat, message); None = never readable here. Bounded.
     opened: Mutex<OpenedCache>,
-    /// Friends seen with device keys: never fall back to plain text with them again.
-    e2e_friends: Mutex<std::collections::HashSet<String>>,
+    /// The conversations of this uid as last read, by chat.
+    seen: Mutex<(String, HashMap<String, Seen>)>,
 }
 
 #[derive(Default)]
@@ -73,9 +78,27 @@ pub struct Fresh(Option<SavedAccount>);
 /// Message fields that travel only inside the end-to-end envelope (same as Android).
 const SECRET_FIELDS: [&str; 7] = ["text", "track", "image", "playlist", "audio", "audioMs", "replyTo"];
 const LOCKED_TEXT: &str = "🔒 Messaggio cifrato end-to-end: aggiorna LFly per leggerlo";
-const UNREADABLE_TEXT: &str = "🔒 Messaggio cifrato non leggibile su questo dispositivo";
 const DEVICES_TTL_MS: i64 = 60_000;
+/// Asked again for a device that is missing, no sooner than this: many messages in a row can be of
+/// one that is gone for good.
+const DEVICES_AGAIN_MS: i64 = 3_000;
 type CachedDevices = (i64, BTreeMap<String, DevicePublic>);
+
+fn unreadable_text() -> &'static str {
+    pick(
+        "🔒 Messaggio cifrato non leggibile su questo dispositivo",
+        "🔒 Encrypted message, not readable on this device",
+        "🔒 Mesaj criptat, nu poate fi citit pe acest dispozitiv",
+    )
+}
+
+/// [ask]'s answer when it is [due] and there is one.
+async fn when<T>(due: bool, ask: impl Future<Output = Result<T, String>>) -> Option<T> {
+    if !due {
+        return None;
+    }
+    ask.await.map_err(|e| log::debug!("LFly Social: {e}")).ok()
+}
 
 impl Default for SocialClient {
     fn default() -> Self {
@@ -98,7 +121,7 @@ impl SocialClient {
             device: Mutex::new(None),
             devices: Mutex::new(HashMap::new()),
             opened: Mutex::new(OpenedCache::default()),
-            e2e_friends: Mutex::new(Default::default()),
+            seen: Mutex::default(),
         }
     }
 
@@ -119,7 +142,7 @@ impl SocialClient {
             return None;
         }
         if !self.kept {
-            let (id, keys) = ("test".to_string(), DeviceKeys::generate());
+            let (id, keys) = (uuid::Uuid::new_v4().to_string(), DeviceKeys::generate());
             *guard = Some((uid.to_string(), id.clone(), keys.clone(), false));
             return Some((id, keys));
         }
@@ -140,21 +163,24 @@ impl SocialClient {
         }
     }
 
-    /// Publishes this computer's public keys once per session (retried until it succeeds).
-    async fn ensure_device_published(&self, token: &str, uid: &str) -> Option<(String, DeviceKeys)> {
-        let dev = self.device(uid).await?;
-        let published = self.device.lock().await.as_ref().map(|d| d.3).unwrap_or(false);
+    /// This computer's keys, once the public ones are on the server: what they sign can be read
+    /// only with those. Published once per session, tried again until it succeeds.
+    async fn published_device(&self, token: &str, uid: &str) -> Result<(String, DeviceKeys), String> {
+        let dev = self.device(uid).await.ok_or_else(|| {
+            pick(
+                "Messaggio non inviato: le chiavi di cifratura di questo computer non sono disponibili",
+                "Message not sent: this computer's encryption keys are not available",
+                "Mesajul nu a fost trimis: cheile de criptare ale acestui computer nu sunt disponibile",
+            )
+        })?;
+        let published = self.device.lock().await.as_ref().is_some_and(|d| d.3);
         if !published {
-            match self.publish_device(token, uid, &dev.0, &dev.1).await {
-                Ok(()) => {
-                    if let Some(d) = self.device.lock().await.as_mut() {
-                        d.3 = true;
-                    }
-                }
-                Err(e) => log::warn!("e2e publish device: {e}"),
+            self.publish_device(token, uid, &dev.0, &dev.1).await?;
+            if let Some(d) = self.device.lock().await.as_mut() {
+                d.3 = true;
             }
         }
-        Some(dev)
+        Ok(dev)
     }
 
     /// Publishes this computer's public keys in `users/{uid}/devices/{deviceId}`.
@@ -180,13 +206,12 @@ impl SocialClient {
         firestore::commit(&self.http, token, vec![w]).await
     }
 
-    /// Public keys of every valid device of `uid` (cached for a minute unless `force`).
+    /// Public keys of every valid device of `uid` (cached for a minute, or a moment with `force`).
     async fn devices_of(&self, token: &str, uid: &str, force: bool) -> Result<BTreeMap<String, DevicePublic>, String> {
-        if !force {
-            if let Some((at, map)) = self.devices.lock().await.get(uid) {
-                if now_ms() - at < DEVICES_TTL_MS {
-                    return Ok(map.clone());
-                }
+        let good_for = if force { DEVICES_AGAIN_MS } else { DEVICES_TTL_MS };
+        if let Some((at, map)) = self.devices.lock().await.get(uid) {
+            if (0..good_for).contains(&(now_ms() - at)) {
+                return Ok(map.clone());
             }
         }
         let query = json!({ "from": [{ "collectionId": "devices" }] });
@@ -200,6 +225,26 @@ impl SocialClient {
             .collect();
         self.devices.lock().await.insert(uid.to_string(), (now_ms(), map.clone()));
         Ok(map)
+    }
+
+    #[cfg(test)]
+    pub(super) async fn forget_devices(&self) {
+        self.devices.lock().await.clear();
+    }
+
+    /// Whether [uid] was ever seen with device keys.
+    async fn has_keys(&self, uid: &str) -> bool {
+        self.account.lock().await.as_ref().is_some_and(|a| a.e2e_friends.contains(uid))
+    }
+
+    async fn seen_with_keys(&self, uid: &str) {
+        if let Some(a) = self.account.lock().await.as_mut() {
+            if a.e2e_friends.insert(uid.to_string()) {
+                if let Err(e) = self.keep(a) {
+                    log::warn!("e2e friends: {e}");
+                }
+            }
+        }
     }
 
     /// Safety code of a conversation (same on both sides), or None before the friend has keys.
@@ -216,14 +261,16 @@ impl SocialClient {
 
     /// Replaces the `e2e` envelope of a message document with its decrypted fields
     /// (only the secret fields: never `from`, `sentAt`, hearts or reactions from inside).
-    async fn open_message(&self, token: &str, me: &str, chat_id: &str, doc: &mut FsDoc) {
-        let Some(sealed) = doc.fields.get("e2e").map(firestore::fs_to_plain) else { return };
+    /// True: it cannot be read now, and may be later.
+    async fn open_message(&self, token: &str, me: &str, chat_id: &str, doc: &mut FsDoc) -> bool {
+        let Some(sealed) = doc.fields.get("e2e").map(firestore::fs_to_plain) else { return false };
         let from = doc.get_str("from").unwrap_or_default();
         for k in SECRET_FIELDS {
             doc.fields.remove(k);
         }
         let key = (chat_id.to_string(), doc.id.clone());
         let cached = self.opened.lock().await.get(&key).cloned();
+        let mut later = false;
         let result = match cached {
             Some(r) => r,
             None => {
@@ -232,7 +279,7 @@ impl SocialClient {
                 match &r {
                     Ok(fields) => self.opened.lock().await.put(key, Some(fields.clone())),
                     Err(true) => self.opened.lock().await.put(key, None),
-                    Err(false) => {}
+                    Err(false) => later = true,
                 }
                 r.ok()
             }
@@ -240,9 +287,10 @@ impl SocialClient {
         match result {
             Some(fields) => doc.fields.extend(fields),
             None => {
-                doc.fields.insert("text".into(), fs_str(UNREADABLE_TEXT));
+                doc.fields.insert("text".into(), fs_str(unreadable_text()));
             }
         }
+        later
     }
 
     /// `Err(true)`: can never be read on this device; `Err(false)`: maybe later (keys not loaded).
@@ -274,7 +322,7 @@ impl SocialClient {
             matches!(e, e2e::E2eError::NotForThisDevice | e2e::E2eError::UnsupportedVersion | e2e::E2eError::BadEncoding)
         })?;
         if from != me {
-            self.e2e_friends.lock().await.insert(from.to_string());
+            self.seen_with_keys(from).await;
         }
         let v: Value = serde_json::from_slice(&bytes).map_err(|_| true)?;
         Ok(v.as_object()
@@ -323,7 +371,7 @@ impl SocialClient {
         *self.device.lock().await = None;
         self.devices.lock().await.clear();
         *self.opened.lock().await = OpenedCache::default();
-        self.e2e_friends.lock().await.clear();
+        *self.seen.lock().await = Default::default();
         if let (true, true, Some(a)) = (deleted, self.kept, account) {
             e2e::forget_device(&a.uid);
             if let Some(voice) = crate::cache_dir().map(|d| d.join("lfly").join("voice")) {
@@ -411,7 +459,7 @@ impl SocialClient {
     /// Returns `(uid, display_name, valid_id_token)`, refreshing via Firebase if expired.
     async fn session(&self) -> Result<(String, String, String), String> {
         let mut guard = self.account.lock().await;
-        let acc = guard.as_mut().ok_or("Non autenticato su LFly")?;
+        let acc = guard.as_mut().ok_or_else(|| pick("Accedi a LFly per usare la chat", "Sign in to LFly to use the chat", "Conectează-te la LFly ca să folosești chatul"))?;
         if !acc.token_valid(now_ms()) {
             match auth::refresh_id_token(&self.http, acc).await {
                 // Deleted, or its session ended by Google: it cannot be used again.
@@ -435,7 +483,9 @@ impl SocialClient {
         if existing_user.is_none() && self.had_profile().await {
             return Err(ACCOUNT_GONE.into());
         }
-        self.ensure_device_published(&token, &uid).await;
+        if let Err(e) = self.published_device(&token, &uid).await {
+            log::warn!("e2e publish device: {e}");
+        }
         let mut photo_url = {
             let guard = self.account.lock().await;
             guard.as_ref().and_then(|a| a.photo_url.clone())
@@ -561,7 +611,7 @@ impl SocialClient {
                     friend_code: acc.friend_code.clone(),
                 }
             } else {
-                return Err("Account scollegato".into());
+                return Err(pick("Account LFly scollegato", "Signed out of LFly", "Deconectat de la LFly").into());
             }
         };
         Ok(user)
@@ -638,7 +688,7 @@ impl SocialClient {
                 firestore::get_doc(&self.http, &token, &format!("usernames/{wanted}")).await?
             {
                 if taken.get_str("uid").as_deref() != Some(uid.as_str()) {
-                    return Err("Questo username è già occupato".into());
+                    return Err(pick("Questo @username è già preso", "That @username is taken", "Acest @username este deja luat").into());
                 }
             } else {
                 let mut uf = Map::new();
@@ -691,7 +741,7 @@ impl SocialClient {
             }
             PhotoChange::Set(ref data_uri) => {
                 if data_uri.len() > 120_000 {
-                    return Err("Foto profilo troppo grande".into());
+                    return Err(pick("Foto del profilo troppo grande", "Profile photo too large", "Fotografia de profil este prea mare").into());
                 }
                 fields.insert("photoCustom".into(), fs_str(data_uri.clone()));
                 mask.push("photoCustom");
@@ -834,7 +884,7 @@ impl SocialClient {
         let (me, _, token) = self.session().await?;
         let words: String = text.trim().chars().take(NOTE_MAX_CHARS).collect();
         if words.is_empty() && track.is_none() {
-            return Err("Scrivi una nota o scegli un brano".into());
+            return Err(pick("Scrivi una nota o scegli un brano", "Write a note or choose a song", "Scrie o notă sau alege o melodie").into());
         }
         let mut fields = Map::new();
         fields.insert("text".into(), fs_str(words));
@@ -891,7 +941,7 @@ impl SocialClient {
     ) -> Result<String, String> {
         let (me, _, token) = self.session().await?;
         if !image_data_uri.starts_with("data:image/") || image_data_uri.len() > 400_000 {
-            return Err("Immagine momento non valida o troppo grande".into());
+            return Err(pick("Foto non valida o troppo grande", "Photo not valid or too large", "Fotografie nevalidă sau prea mare").into());
         }
         let id = uuid::Uuid::new_v4().to_string().replace('-', "");
         let mut fields = Map::new();
@@ -921,13 +971,22 @@ impl SocialClient {
 
     // ── Conversations & Messages ────────────────────────────────────────────
 
-    /// Lists all conversations for the signed-in user along with friend profiles, presence,
-    /// Now Listening, 24h Notes, typing state, active Jam preview, and messages.
-    pub async fn fetch_threads(
-        &self,
-        active_chat_id: Option<&str>,
-    ) -> Result<Vec<ChatThread>, String> {
+    /// Every conversation of the signed-in user, with its friend's profile, presence, Now
+    /// Listening, 24h note and Jam, and the messages of those that were opened.
+    ///
+    /// [on_screen]: the chats are being looked at, [active_chat_id] is the open one. Else only what
+    /// tells how much is new is asked. Either way, only what may have changed ([Seen]).
+    pub async fn fetch_threads(&self, active_chat_id: Option<&str>, on_screen: bool) -> Result<Vec<ChatThread>, String> {
+        self.look(active_chat_id, on_screen, Instant::now()).await
+    }
+
+    pub(super) async fn look(&self, active_chat_id: Option<&str>, on_screen: bool, at: Instant) -> Result<Vec<ChatThread>, String> {
+        // One at a time: a second look finds what the first has just read.
+        let mut seen = self.seen.lock().await;
         let (me, _, token) = self.session().await?;
+        if seen.0 != me {
+            *seen = (me.clone(), HashMap::new());
+        }
         let query = json!({
             "from": [{ "collectionId": "chats" }],
             "where": {
@@ -938,176 +997,129 @@ impl SocialClient {
                 }
             }
         });
-        let chat_docs = firestore::run_query(&self.http, &token, "", query).await?;
-        let now = now_ms();
-
-        let mut threads = Vec::with_capacity(chat_docs.len());
-        for doc in chat_docs {
-            let chat_id = doc.id.clone();
-            let members: Vec<String> = doc
-                .get_array("members")
-                .unwrap_or_default()
-                .iter()
-                .filter_map(val_str)
-                .collect();
-            let Some(other_uid) = members.into_iter().find(|u| u != &me) else {
-                continue;
-            };
-            let nickname = doc
-                .get_map("names")
-                .and_then(|m| m.get(&other_uid))
-                .and_then(val_str)
-                .filter(|s| !s.trim().is_empty());
-            let created_at_ms = doc.get_timestamp_ms("createdAt").unwrap_or(0);
-            let my_read_at_ms = doc
-                .get_map("read")
-                .and_then(|m| m.get(&me))
-                .and_then(val_timestamp_ms)
-                .unwrap_or(0);
-            let friend_read_at_ms = doc
-                .get_map("read")
-                .and_then(|m| m.get(&other_uid))
-                .and_then(val_timestamp_ms)
-                .unwrap_or(0);
-            let friend_typing_at_ms = doc
-                .get_map("typing")
-                .and_then(|m| m.get(&other_uid))
-                .and_then(val_timestamp_ms)
-                .unwrap_or(0);
-
-            let is_active = active_chat_id == Some(chat_id.as_str());
-            let msg_limit = if is_active { 150 } else { 1 };
-
-            let user_path = format!("users/{other_uid}");
-            let now_path = format!("users/{other_uid}/shared/now");
-            let pres_path = format!("users/{other_uid}/shared/presence");
-            let note_path = format!("users/{other_uid}/shared/note");
-            let jam_path = format!("chats/{chat_id}/live/jam");
-
-            let (user_res, now_res, pres_res, note_res, jam_res, msgs_res) = tokio::join!(
-                firestore::find_doc(&self.http, &token, &user_path),
-                firestore::get_doc(&self.http, &token, &now_path),
-                firestore::get_doc(&self.http, &token, &pres_path),
-                firestore::get_doc(&self.http, &token, &note_path),
-                firestore::get_doc(&self.http, &token, &jam_path),
-                self.fetch_messages_with_token(&token, &me, &other_uid, &chat_id, msg_limit),
-            );
-
-            let deleted = matches!(user_res, Ok(None));
-            let profile = user_res.ok().flatten();
-            let own_name = profile
-                .as_ref()
-                .and_then(|p| p.get_str("name"))
-                .filter(|s| !s.trim().is_empty());
-            let name = if deleted {
-                crate::lang::pick("Account eliminato", "Deleted account", "Cont șters").into()
-            } else {
-                nickname.or_else(|| own_name.clone()).unwrap_or_else(|| "Amico".into())
-            };
-            let photo_url = profile.as_ref().and_then(photo_of_doc);
-            let username = profile
-                .as_ref()
-                .and_then(|p| p.get_str("username"))
-                .filter(|s| !s.trim().is_empty());
-
-            let listening = now_res
-                .ok()
-                .flatten()
-                .and_then(|d| parse_now_listening(&d))
-                .filter(|nl| (now - nl.at_ms) <= NOW_LISTENING_STALE_MS);
-
-            let presence = pres_res.ok().flatten().map(|d| {
-                let state = d.get_str("state").unwrap_or_else(|| "away".into());
-                let at_ms = d.get_timestamp_ms("at").unwrap_or(0);
-                FriendPresence { state, at_ms }
-            });
-
-            let note = note_res
-                .ok()
-                .flatten()
-                .and_then(|d| parse_note(&d))
-                .filter(|n| n.is_fresh(now));
-
-            let jam = jam_res
-                .ok()
-                .flatten()
-                .and_then(|d| parse_jam_preview(&chat_id, &d))
-                .filter(|p| p.is_live(now));
-
-            let messages = msgs_res.unwrap_or_default();
-            let last_message = messages.last().cloned();
-
-            threads.push(ChatThread {
-                friend: ChatFriend {
-                    chat_id,
-                    uid: other_uid,
-                    name,
-                    own_name,
-                    photo_url,
-                    username,
-                    added_at_ms: created_at_ms,
-                    deleted,
-                },
-                messages: if is_active { messages } else { Vec::new() },
-                last_message,
-                created_at_ms,
-                my_read_at_ms,
-                friend_read_at_ms,
-                friend_typing_at_ms,
-                listening,
-                note,
-                presence,
-                jam,
-            });
+        let chats = firestore::run_query(&self.http, &token, "", query).await?;
+        // Those no longer listed are forgotten.
+        let mut before = std::mem::take(&mut seen.1);
+        let looks: Vec<_> = chats
+            .iter()
+            .filter_map(|doc| {
+                let members = doc.get_array("members").unwrap_or_default();
+                let other = members.iter().filter_map(val_str).find(|u| *u != me)?;
+                let mut known = before.remove(&doc.id).unwrap_or_default();
+                let open = on_screen && active_chat_id == Some(doc.id.as_str());
+                let (me, token) = (me.as_str(), token.as_str());
+                Some(async move {
+                    self.refresh(token, me, &other, doc, &mut known, open, on_screen, at).await;
+                    (thread_of(doc, me, other, &known), known)
+                })
+            })
+            .collect();
+        let looked: Vec<_> = futures_util::stream::iter(looks).buffered(6).collect().await;
+        let mut threads = Vec::with_capacity(looked.len());
+        for (thread, known) in looked {
+            seen.1.insert(thread.friend.chat_id.clone(), known);
+            threads.push(thread);
         }
-
         threads.sort_by_key(|t| std::cmp::Reverse(t.last_activity_ms()));
         Ok(threads)
     }
 
-    async fn fetch_messages_with_token(
-        &self,
-        token: &str,
-        me: &str,
-        other_uid: &str,
-        chat_id: &str,
-        limit: usize,
-    ) -> Result<Vec<ChatMessage>, String> {
-        let query = json!({
+    /// Asks what is due of one conversation; what does not answer stays as it was, and is asked
+    /// again at the next look.
+    #[allow(clippy::too_many_arguments)]
+    async fn refresh(&self, token: &str, me: &str, other: &str, chat: &FsDoc, known: &mut Seen, open: bool, on_screen: bool, at: Instant) {
+        let http = &self.http;
+        let shared = |what: &str| format!("users/{other}/shared/{what}");
+        let (user, now, presence, note) = (format!("users/{other}"), shared("now"), shared("presence"), shared("note"));
+        let jam = format!("chats/{}/live/jam", chat.id);
+        let jam_every = if open { seen::OPEN_JAM_EVERY } else { seen::JAM_EVERY };
+        let (friend, now, presence, note, jam, ()) = tokio::join!(
+            // The name and the photo are there from the start, for when the chats open.
+            when(known.friend.never() || (on_screen && known.friend.due(at, seen::FRIEND_EVERY)), firestore::find_doc(http, token, &user)),
+            when(on_screen && known.listening.due(at, seen::LISTENING_EVERY), firestore::get_doc(http, token, &now)),
+            when(on_screen && known.presence.due(at, seen::PRESENCE_EVERY), firestore::get_doc(http, token, &presence)),
+            when(on_screen && known.note.due(at, seen::NOTE_EVERY), firestore::get_doc(http, token, &note)),
+            when(on_screen && known.jam.due(at, jam_every), firestore::get_doc(http, token, &jam)),
+            async {
+                let mark = seen::mark_of(chat);
+                let mut ask = known.messages.ask(mark, open, on_screen, at);
+                while ask != Ask::Nothing {
+                    let (fresh, locked) = match self.fetch_messages(token, me, other, &chat.id, ask).await {
+                        Ok(answer) => answer,
+                        Err(e) => return log::debug!("LFly Social: {e}"),
+                    };
+                    ask = if known.messages.take(ask, fresh, locked, mark, at) { Ask::Nothing } else { Ask::Recent };
+                }
+            },
+        );
+        if let Some(doc) = friend {
+            let friend = doc.map_or(Friend::Gone, |d| {
+                let text = |field: &str| d.get_str(field).filter(|s| !s.trim().is_empty());
+                Friend::There { name: text("name"), photo: photo_of_doc(&d), username: text("username") }
+            });
+            known.friend.put(friend, at);
+        }
+        if let Some(doc) = now {
+            known.listening.put(doc.as_ref().and_then(parse_now_listening), at);
+        }
+        if let Some(doc) = presence {
+            let presence = doc.map(|d| FriendPresence {
+                state: d.get_str("state").unwrap_or_else(|| "away".into()),
+                at_ms: d.get_timestamp_ms("at").unwrap_or(0),
+            });
+            known.presence.put(presence, at);
+        }
+        if let Some(doc) = note {
+            known.note.put(doc.as_ref().and_then(parse_note), at);
+        }
+        if let Some(doc) = jam {
+            known.jam.put(doc.as_ref().and_then(|d| parse_jam_preview(&chat.id, d)), at);
+        }
+    }
+
+    /// The messages of [ask], oldest first, and whether one of them may be readable only later.
+    async fn fetch_messages(&self, token: &str, me: &str, other_uid: &str, chat_id: &str, ask: Ask) -> Result<(Vec<ChatMessage>, bool), String> {
+        let limit = match ask {
+            Ask::Nothing => return Ok((Vec::new(), false)),
+            Ask::Newest => 1,
+            Ask::Recent => seen::RECENT,
+            Ask::Since(_) | Ask::History => seen::HISTORY,
+        };
+        let mut query = json!({
             "from": [{ "collectionId": "messages" }],
             "orderBy": [{
                 "field": { "fieldPath": "sentAt" },
                 "direction": "DESCENDING",
             }],
-            "limit": limit as i64,
+            "limit": limit,
         });
-        let mut docs =
-            firestore::run_query(&self.http, token, &format!("chats/{chat_id}"), query).await?;
-        for d in docs.iter_mut() {
-            self.open_message(token, me, chat_id, d).await;
+        if let Ask::Since(ms) = ask {
+            query["where"] = json!({ "fieldFilter": { "field": { "fieldPath": "sentAt" }, "op": "GREATER_THAN", "value": firestore::fs_timestamp(ms) } });
         }
-        let mut msgs: Vec<ChatMessage> = docs
-            .iter()
-            .filter_map(|d| parse_message(chat_id, me, other_uid, d))
-            .collect();
+        let mut docs = firestore::run_query(&self.http, token, &format!("chats/{chat_id}"), query).await?;
+        let mut locked = false;
+        for d in docs.iter_mut() {
+            locked |= self.open_message(token, me, chat_id, d).await;
+        }
+        let mut msgs: Vec<ChatMessage> = docs.iter().filter_map(|d| parse_message(chat_id, me, other_uid, d)).collect();
         msgs.reverse();
-        Ok(msgs)
+        Ok((msgs, locked))
     }
 
     /// Adds a friend by their `XXXX-XXXX` invite code (or `lfly://...` link).
     pub async fn add_friend(&self, nickname: Option<&str>, raw_code: &str) -> Result<String, String> {
         let (me, my_name, token) = self.session().await?;
         let code = normalize_friend_code(raw_code)
-            .ok_or("Codice non valido (usa il formato XXXX-XXXX)")?;
+            .ok_or_else(|| pick("Codice non valido: è fatto così, XXXX-XXXX", "Not a valid code: it looks like XXXX-XXXX", "Cod nevalid: arată așa, XXXX-XXXX"))?;
         let code_doc = firestore::get_doc(&self.http, &token, &format!("codes/{code}"))
             .await?
-            .ok_or("Nessun account trovato con questo codice")?;
+            .ok_or_else(|| pick("Nessun account LFly con questo codice.", "No LFly account has this code.", "Niciun cont LFly nu are acest cod."))?;
         let other_uid = code_doc
             .get_str("uid")
             .filter(|s| !s.is_empty())
-            .ok_or("Codice non valido")?;
+            .ok_or_else(|| pick("Nessun account LFly con questo codice.", "No LFly account has this code.", "Niciun cont LFly nu are acest cod."))?;
         if other_uid == me {
-            return Err("Non puoi aggiungere te stesso".into());
+            return Err(pick("Questo è il tuo codice: serve quello del tuo amico", "This is your own code: you need your friend's", "Acesta este codul tău: ai nevoie de al prietenului").into());
         }
 
         let chat_id = chat_id_with(&me, &other_uid);
@@ -1210,7 +1222,7 @@ impl SocialClient {
         let trimmed: String = text.trim().chars().take(4000).collect();
         let valid_img = image.filter(|s| s.starts_with("data:image/") && s.len() <= 400_000);
         if trimmed.is_empty() && track.is_none() && playlist.is_none() && valid_img.is_none() {
-            return Err("Messaggio vuoto".into());
+            return Err(pick("Messaggio vuoto", "Empty message", "Mesaj gol").into());
         }
         let msg_id = uuid::Uuid::new_v4().to_string().replace('-', "");
         let mut fields = Map::new();
@@ -1228,7 +1240,7 @@ impl SocialClient {
         let other_uid = chat_id
             .strip_prefix(&format!("{me}_"))
             .or_else(|| chat_id.strip_suffix(&format!("_{me}")))
-            .ok_or("Chat non valida")?
+            .ok_or_else(|| pick("Chat non valida", "Not a valid chat", "Chat nevalid"))?
             .to_string();
         if let Some(r) = reply_to {
             let mut rm = Map::new();
@@ -1241,13 +1253,12 @@ impl SocialClient {
             fields.insert("replyTo".into(), fs_map(rm));
         }
         // End-to-end: when the friend has device keys, the content travels only encrypted.
-        // A failure never falls back to plain text once the friend is known to have keys.
-        let known_e2e = self.e2e_friends.lock().await.contains(&other_uid);
-        // Device list unreadable (rules not yet published, network): with a friend never seen
-        // with keys, send as before; with a known one, refuse rather than send in clear.
+        // A failure never falls back to plain text: only a friend who has none is written to in clear.
+        let known_e2e = self.has_keys(&other_uid).await;
         let theirs = match self.devices_of(&token, &other_uid, false).await {
             Ok(t) => t,
-            Err(e) if !known_e2e => {
+            // Rules older than the keys: nobody has any yet. (No answer says nothing about that.)
+            Err(e) if !known_e2e && e.contains("(403") => {
                 log::warn!("e2e devices of {other_uid}: {e}");
                 BTreeMap::new()
             }
@@ -1255,15 +1266,18 @@ impl SocialClient {
         };
         if !theirs.is_empty() || known_e2e {
             if theirs.is_empty() {
-                return Err("Chiavi dell'amico non disponibili: riprova".into());
+                return Err(pick(
+                    "Messaggio non inviato: le chiavi del tuo amico non ci sono ancora. Riprova tra poco.",
+                    "Message not sent: your friend's keys are not there yet. Try again in a moment.",
+                    "Mesajul nu a fost trimis: cheile prietenului nu sunt încă disponibile. Încearcă din nou imediat.",
+                )
+                .into());
             }
-            self.e2e_friends.lock().await.insert(other_uid.clone());
-            let (my_dev, keys) = self
-                .ensure_device_published(&token, &me)
-                .await
-                .ok_or("Chiavi di cifratura non disponibili su questo PC")?;
+            self.seen_with_keys(&other_uid).await;
+            let (my_dev, keys) = self.published_device(&token, &me).await?;
             let mut recipients: BTreeMap<String, DevicePublic> = theirs;
-            recipients.extend(self.devices_of(&token, &me, false).await.unwrap_or_default());
+            // Without them it could never be read on this person's phone.
+            recipients.extend(self.devices_of(&token, &me, false).await?);
             recipients.insert(my_dev.clone(), keys.public());
             let recipients: Vec<(String, DevicePublic)> = recipients.into_iter().collect();
             let secret: Map<String, Value> = SECRET_FIELDS
@@ -1298,7 +1312,16 @@ impl SocialClient {
             Some(true),
         );
 
-        firestore::commit(&self.http, &token, vec![msg_write, chat_write]).await?;
+        let writes = vec![msg_write, chat_write];
+        match firestore::commit(&self.http, &token, writes.clone()).await {
+            // No answer: it may have arrived all the same. Asked once more, with the same id, it
+            // either arrives now or is found there: never twice.
+            Err(e) if !e.starts_with("Firestore commit (") => match firestore::commit(&self.http, &token, writes).await {
+                Err(e) if e.contains("ALREADY_EXISTS") => {}
+                r => r?,
+            },
+            r => r?,
+        }
         Ok(msg_id)
     }
 
@@ -1343,13 +1366,23 @@ impl SocialClient {
             "updateTransforms": [heart_transform],
             "currentDocument": { "exists": true },
         });
-        firestore::commit(&self.http, &token, vec![write]).await
+        firestore::commit(&self.http, &token, vec![write]).await?;
+        if let Some(s) = self.seen.lock().await.1.get_mut(chat_id) {
+            s.messages.edit(message_id, |m| {
+                m.heart_by_me = clean.as_deref() == Some("❤️");
+                m.my_reaction = clean;
+            });
+        }
+        Ok(())
     }
 
     pub async fn delete_message(&self, chat_id: &str, message_id: &str) -> Result<(), String> {
         let (_, _, token) = self.session().await?;
-        firestore::delete_doc(&self.http, &token, &format!("chats/{chat_id}/messages/{message_id}"))
-            .await
+        firestore::delete_doc(&self.http, &token, &format!("chats/{chat_id}/messages/{message_id}")).await?;
+        if let Some(s) = self.seen.lock().await.1.get_mut(chat_id) {
+            s.messages.remove(message_id);
+        }
+        Ok(())
     }
 
     pub async fn mark_read(&self, chat_id: &str) -> Result<(), String> {
@@ -1521,6 +1554,47 @@ impl SocialClient {
             None,
         );
         firestore::commit(&self.http, &token, vec![write]).await
+    }
+}
+
+/// The conversation of [chat] with [other] as it is shown now, from what is [known] of it.
+fn thread_of(chat: &FsDoc, me: &str, other: String, known: &Seen) -> ChatThread {
+    let now = now_ms();
+    let entry = |map: &str, uid: &str| chat.get_map(map).and_then(|m| m.get(uid)).cloned();
+    let time = |map: &str, uid: &str| entry(map, uid).as_ref().and_then(val_timestamp_ms).unwrap_or(0);
+    let nickname = entry("names", &other).as_ref().and_then(val_str).filter(|s| !s.trim().is_empty());
+    let deleted = known.friend.value == Friend::Gone;
+    let (own_name, photo_url, username) = match &known.friend.value {
+        Friend::There { name, photo, username } => (name.clone(), photo.clone(), username.clone()),
+        Friend::Unknown | Friend::Gone => (None, None, None),
+    };
+    let name = if deleted {
+        pick("Account eliminato", "Deleted account", "Cont șters").into()
+    } else {
+        nickname.or_else(|| own_name.clone()).unwrap_or_else(|| pick("Amico", "Friend", "Prieten").into())
+    };
+    let created_at_ms = chat.get_timestamp_ms("createdAt").unwrap_or(0);
+    ChatThread {
+        messages: known.messages.history().cloned().unwrap_or_default(),
+        last_message: known.messages.newest().cloned(),
+        created_at_ms,
+        my_read_at_ms: time("read", me),
+        friend_read_at_ms: time("read", &other),
+        friend_typing_at_ms: time("typing", &other),
+        listening: known.listening.value.clone().filter(|l| l.is_fresh(now)),
+        note: known.note.value.clone().filter(|n| n.is_fresh(now)),
+        presence: known.presence.value.clone(),
+        jam: known.jam.value.clone().filter(|j| j.is_live(now)),
+        friend: ChatFriend {
+            chat_id: chat.id.clone(),
+            uid: other,
+            name,
+            own_name,
+            photo_url,
+            username,
+            added_at_ms: created_at_ms,
+            deleted,
+        },
     }
 }
 
@@ -1802,7 +1876,7 @@ fn parse_jam_snapshot(doc: &FsDoc) -> Option<JamSnapshot> {
         .filter_map(fs_to_track)
         .collect();
     let updated_at_ms = doc.get_timestamp_ms("updatedAt").unwrap_or(0);
-    let stale = now_ms() - updated_at_ms > JAM_STALE_MS;
+    let stale = super::jam_host_gone(is_playing, now_ms() - updated_at_ms);
     Some(JamSnapshot {
         active: active && !stale,
         host_uid,

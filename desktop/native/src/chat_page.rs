@@ -26,7 +26,7 @@ use crate::library_model::LibraryModel;
 use crate::look::Look;
 use crate::nav::Nav;
 use crate::player_model::PlayerModel;
-use crate::social::{JamSession, SocialModel};
+use crate::social::{JamSession, Outgoing, SocialModel};
 use crate::toast::Toasts;
 
 /// Signature LFly Social colours (`ChatParts.kt`): kept consistent across themes.
@@ -111,6 +111,16 @@ pub(crate) struct Ink {
     pub(crate) sheet: Hsla,
 }
 
+/// What was being written in a conversation, kept while another one is open.
+#[derive(Default)]
+struct Draft {
+    text: SharedString,
+    reply_to: Option<ChatReply>,
+    track: Option<TrackRef>,
+    playlist: Option<SharedPlaylist>,
+    image: Option<String>,
+}
+
 pub struct ChatPage {
     pub(crate) core: Arc<Core>,
     pub(crate) player: Entity<PlayerModel>,
@@ -134,12 +144,16 @@ pub struct ChatPage {
     pub(crate) moment_caption_input: Entity<InputState>,
     // State
     pub(crate) msg_scroll: ScrollHandle,
-    pub(crate) last_scroll_key: Option<(String, usize)>,
+    /// The conversation shown and the last thing in it: another one scrolls down to it.
+    last_scroll_key: Option<(String, Option<String>, Option<u64>)>,
     pub(crate) add_open: bool,
     pub(crate) reply_to: Option<ChatReply>,
     pub(crate) attach_track: Option<TrackRef>,
     pub(crate) attach_playlist: Option<SharedPlaylist>,
     pub(crate) attach_image: Option<String>,
+    /// The conversation the composer is on, and what waits in the others.
+    draft_of: Option<String>,
+    drafts: std::collections::HashMap<String, Draft>,
     pub(crate) expanded_time_id: Option<String>,
     pub(crate) drawer: Option<Drawer>,
     pub(crate) modal: Option<Modal>,
@@ -184,7 +198,10 @@ impl ChatPage {
             cx.observe(&covers, |_, _, cx| cx.notify()),
             cx.observe(&player, |_, _, cx| cx.notify()),
             cx.observe(&library, |_, _, cx| cx.notify()),
-            cx.observe(&SocialModel::entity(cx), |_, _, cx| cx.notify()),
+            cx.observe_in(&SocialModel::entity(cx), window, |this: &mut Self, _, window, cx| {
+                this.follow_chat(window, cx);
+                cx.notify();
+            }),
             cx.observe(&msg_input, |_, _, cx| cx.notify()),
             cx.observe(&filter_input, |_, _, cx| cx.notify()),
             cx.observe(&info_search_input, |_, _, cx| cx.notify()),
@@ -262,6 +279,8 @@ impl ChatPage {
             attach_track: None,
             attach_playlist: None,
             attach_image: None,
+            draft_of: None,
+            drafts: Default::default(),
             expanded_time_id: None,
             drawer: None,
             modal: None,
@@ -273,6 +292,38 @@ impl ChatPage {
             msg_seen_chat: None,
             _subs: subs,
         }
+    }
+
+    /// Another conversation is open: its own draft comes in the composer, and what was being
+    /// written (to someone else) waits in the one before.
+    fn follow_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let social = SocialModel::entity(cx);
+        let open = social.read(cx).active_chat_id.clone();
+        if open == self.draft_of {
+            return;
+        }
+        // Signed out: nothing of that account stays.
+        if social.read(cx).user.is_none() {
+            self.drafts.clear();
+            self.draft_of = None;
+        }
+        let draft = Draft {
+            text: self.msg_input.read(cx).value(),
+            reply_to: self.reply_to.take(),
+            track: self.attach_track.take(),
+            playlist: self.attach_playlist.take(),
+            image: self.attach_image.take(),
+        };
+        if let Some(before) = self.draft_of.take() {
+            if !draft.text.trim().is_empty() {
+                social.update(cx, |s, _| s.notify_typing(before.clone(), false));
+            }
+            self.drafts.insert(before, draft);
+        }
+        let next = open.as_ref().and_then(|id| self.drafts.remove(id)).unwrap_or_default();
+        self.draft_of = open;
+        (self.reply_to, self.attach_track, self.attach_playlist, self.attach_image) = (next.reply_to, next.track, next.playlist, next.image);
+        self.msg_input.update(cx, |i, cx| i.set_value(next.text, window, cx));
     }
 
     pub(crate) fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -414,6 +465,8 @@ impl ChatPage {
             multiple: false,
             prompt: Some(tr("Scegli una foto").into()),
         });
+        // Another conversation may be open once it is ready.
+        let chat = self.draft_of.clone();
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -423,7 +476,10 @@ impl ChatPage {
                 .await;
             let _ = this.update(cx, |this, cx| match encoded {
                 Ok(uri) => {
-                    this.attach_image = Some(uri);
+                    match chat {
+                        Some(id) if this.draft_of.as_ref() != Some(&id) => this.drafts.entry(id).or_default().image = Some(uri),
+                        _ => this.attach_image = Some(uri),
+                    }
                     cx.notify();
                 }
                 Err(e) => Toasts::say(e, cx),
@@ -553,13 +609,13 @@ impl ChatPage {
     }
 
     pub(crate) fn play_track(&self, track: TrackRef) {
-        self.core.player.play_queue(vec![track], 0, 0, true);
+        self.core.play_refs(vec![track], 0);
     }
 
     pub(crate) fn play_tracks(&self, tracks: Vec<TrackRef>, index: usize) {
         if !tracks.is_empty() {
-            let idx = index.min(tracks.len() - 1) as i32;
-            self.core.player.play_queue(tracks, idx, 0, true);
+            let index = index.min(tracks.len() - 1);
+            self.core.play_refs(tracks, index);
         }
     }
 }
@@ -746,7 +802,7 @@ impl Render for ChatPage {
         };
 
         let social = SocialModel::entity(cx);
-        let (user, my_profile, my_note, signing_in, threads, active_chat_id, jam, busy_add, busy_send, error) = {
+        let (user, my_profile, my_note, signing_in, threads, active_chat_id, jam, busy_add, outbox, error) = {
             let s = social.read(cx);
             (
                 s.user.clone(),
@@ -757,7 +813,7 @@ impl Render for ChatPage {
                 s.active_chat_id.clone(),
                 s.jam.clone(),
                 s.busy_add,
-                s.busy_send,
+                s.outbox.iter().filter(|m| s.active_chat_id.as_ref() == Some(&m.chat_id)).cloned().collect::<Vec<_>>(),
                 s.error.clone(),
             )
         };
@@ -775,7 +831,7 @@ impl Render for ChatPage {
             .cloned();
 
         if let Some(ref thr) = active_thread {
-            let key = (thr.friend.chat_id.clone(), thr.messages.len());
+            let key = (thr.friend.chat_id.clone(), thr.messages.last().map(|m| m.id.clone()), outbox.last().map(|m| m.key));
             if self.last_scroll_key.as_ref() != Some(&key) {
                 self.last_scroll_key = Some(key);
                 self.msg_scroll.scroll_to_bottom();
@@ -819,7 +875,7 @@ impl Render for ChatPage {
         let center = self.render_center_column(
             active_thread.as_ref(),
             &jam,
-            busy_send,
+            &outbox,
             now,
             ink,
             glass_look,
@@ -1509,7 +1565,7 @@ impl ChatPage {
         &mut self,
         thread: Option<&ChatThread>,
         jam: &JamSession,
-        busy_send: bool,
+        outbox: &[Outgoing],
         now: i64,
         ink: Ink,
         glass_look: glass::GlassLook,
@@ -1889,6 +1945,8 @@ impl ChatPage {
                 el
             });
         }
+
+        msg_els.extend(outbox.iter().map(|m| render_outgoing(m, ink)));
 
         // Animated typing bubble at bottom when friend is typing
         if typing {
@@ -2406,8 +2464,7 @@ impl ChatPage {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .when(busy_send, |d| d.opacity(0.5))
-                                            .when(!busy_send && draft_ready, |d| {
+                                            .when(draft_ready, |d| {
                                                 d.cursor_pointer().hover(|s| s.opacity(0.9)).on_click(
                                                     move |_, window, cx| {
                                                         let _ = me_send.update(cx, |this, cx| {
@@ -3155,6 +3212,64 @@ impl ChatPage {
 
 /// Renders one Instagram-style floating thought-bubble note item (`ChatNotes.kt`).
 #[allow(clippy::too_many_arguments)]
+/// A message on its way, or that did not leave, with what can be done about it.
+fn render_outgoing(m: &Outgoing, ink: Ink) -> AnyElement {
+    let attached = if let Some(t) = &m.track {
+        Some(("music", format!("{} · {}", t.title, t.artist)))
+    } else if let Some(p) = &m.playlist {
+        Some(("library", p.name.clone()))
+    } else {
+        m.image.as_ref().map(|_| ("image", tr("Foto").to_string()))
+    };
+    let key = m.key;
+    let action = |id: &'static str, label: &'static str, color: Hsla| {
+        div()
+            .id((id, key as usize))
+            .font_weight(FontWeight::BOLD)
+            .text_color(color)
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.75))
+            .child(label)
+    };
+    div()
+        .w_full()
+        .pt(px(8.))
+        .flex()
+        .flex_col()
+        .items_end()
+        .gap(px(3.))
+        .child(
+            div()
+                .max_w(relative(0.72))
+                .px(px(14.))
+                .py(px(9.))
+                .rounded(px(18.))
+                .bg(linear_gradient(135., linear_color_stop(chat_purple(), 0.), linear_color_stop(chat_pink(), 1.)))
+                .opacity(if m.sent.is_some() { 1. } else { 0.6 })
+                .text_size(px(14.))
+                .text_color(white())
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .when_some(attached, |d, (what, name)| {
+                    d.child(div().flex().items_center().gap(px(7.)).child(icon(what, 14., white())).child(div().min_w_0().child(name)))
+                })
+                .when(!m.text.is_empty(), |d| d.child(m.text.clone())),
+        )
+        .when(m.sent.is_none(), |d| {
+            d.child(div().px(px(6.)).flex().items_center().gap(px(10.)).text_size(px(11.)).text_color(ink.text3).map(|d| {
+                if m.failed {
+                    d.child(tr("Non inviato"))
+                        .child(action("send-again", tr("Riprova"), chat_pink()).on_click(move |_, _, cx| SocialModel::entity(cx).update(cx, |s, cx| s.send_again(key, cx))))
+                        .child(action("send-discard", tr("Rimuovi"), ink.text2).on_click(move |_, _, cx| SocialModel::entity(cx).update(cx, |s, cx| s.discard(key, cx))))
+                } else {
+                    d.child(tr("Invio…"))
+                }
+            }))
+        })
+        .into_any_element()
+}
+
 fn render_note_item(
     id: impl Into<ElementId>,
     text: &str,

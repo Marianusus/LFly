@@ -9,15 +9,20 @@ pub mod auth;
 pub mod chat;
 pub mod delete;
 #[cfg(test)]
+mod chat_tests;
+#[cfg(test)]
 mod delete_tests;
 pub mod e2e;
 pub mod http;
 pub mod media;
 pub mod secret_store;
 pub mod firestore;
+mod seen;
 
 use lfly_connect::protocol::TrackRef;
 use serde::{Deserialize, Serialize};
+
+use crate::lang::pick;
 
 pub const FIREBASE_PROJECT_ID: &str = "lfly-c6a50";
 pub const FIREBASE_API_KEY: &str = "AIzaSyCG42luL38U0xSbSbcJ8V3F3V0JYNZ6f2Q";
@@ -29,8 +34,15 @@ pub const FIREBASE_AUTH_HANDLER_URL: &str = "https://lfly-c6a50.firebaseapp.com/
 /// window then forgets it (`SocialClient::left_elsewhere`) instead of writing it anew.
 pub const ACCOUNT_GONE: &str = "LFly: account gone";
 
-/// A Jam document older than this is treated as stale (host disconnected without ending cleanly).
+/// The host of a Jam that says nothing for this long is gone: while it plays, it tells its place
+/// every few seconds; paused, its phone may be asleep (`ChatJamManager.STALE_MS`, `PAUSED_STALE_MS`).
 pub const JAM_STALE_MS: i64 = 90_000;
+pub const JAM_PAUSED_STALE_MS: i64 = 10 * 60_000;
+
+pub fn jam_host_gone(playing: bool, silent_ms: i64) -> bool {
+    silent_ms > if playing { JAM_STALE_MS } else { JAM_PAUSED_STALE_MS }
+}
+
 /// Maximum number of tracks pushed in a Jam queue window (mirrors `ChatJamManager.MAX_QUEUE_WINDOW`).
 pub const JAM_MAX_QUEUE_WINDOW: usize = 30;
 /// A shared song still appears as a note above the friend's avatar for 12 hours (`ChatParts.NOTE_FRESH_MS`).
@@ -314,7 +326,7 @@ pub struct RemoteJamPreview {
 
 impl RemoteJamPreview {
     pub fn is_live(&self, now: i64) -> bool {
-        (now - self.updated_at_ms) <= JAM_STALE_MS
+        !jam_host_gone(self.is_playing, now - self.updated_at_ms)
     }
 }
 
@@ -346,11 +358,11 @@ pub struct JamCommand {
     pub at_ms: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ChatThread {
     pub friend: ChatFriend,
-    pub messages: Vec<ChatMessage>,
+    /// Of a conversation that was opened; shared with the client, which reads only what is new.
+    pub messages: std::sync::Arc<Vec<ChatMessage>>,
     pub last_message: Option<ChatMessage>,
     pub created_at_ms: i64,
     pub my_read_at_ms: i64,
@@ -407,8 +419,13 @@ pub fn chat_id_with(a: &str, b: &str) -> String {
 
 /// Normalizes a friend code typed by the user into `XXXX-XXXX` if valid.
 pub fn normalize_friend_code(raw: &str) -> Option<String> {
-    // Also supports pasting `lfly://friend/XXXX-XXXX` or `https://.../XXXX-XXXX` links.
-    let candidate = raw.trim().rsplit('/').next().unwrap_or(raw).trim();
+    // Also supports pasting `lfly://friend/XXXX-XXXX` or `https://.../XXXX-XXXX` links, and what
+    // the profile's QR code holds: `lfly://friend?code=XXXXXXXX&name=Ana`.
+    let raw = raw.trim();
+    let candidate = match raw.split_once("code=") {
+        Some((_, code)) => code.split('&').next().unwrap_or(code),
+        None => raw.rsplit('/').next().unwrap_or(raw).trim(),
+    };
     let cleaned: String = candidate
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -437,9 +454,29 @@ pub fn normalize_username(raw: &str) -> Result<String, String> {
             .chars()
             .all(|c| matches!(c, 'a'..='z' | '0'..='9' | '.' | '_'))
     {
-        return Err("Lo username deve avere 3–24 caratteri (lettere, numeri, . o _)".into());
+        return Err(pick(
+            "Lo @username deve avere da 3 a 24 caratteri: lettere, numeri, punto o trattino basso",
+            "The @username must be 3 to 24 characters: letters, numbers, dot or underscore",
+            "@username trebuie să aibă între 3 și 24 de caractere: litere, cifre, punct sau underscore",
+        )
+        .into());
     }
     Ok(cleaned)
+}
+
+/// What to tell a person about [error]. What the network or the server says (addresses, codes)
+/// goes to the log, and stands for one thing: it did not get there.
+pub fn told(error: &str) -> String {
+    if !["Firestore ", "Firebase Auth: "].iter().any(|p| error.starts_with(p)) {
+        return error.to_string();
+    }
+    log::warn!("LFly Social: {error}");
+    pick(
+        "Non riuscito. Controlla la connessione e riprova.",
+        "It didn't work. Check your connection and try again.",
+        "Nu a reușit. Verifică conexiunea și încearcă din nou.",
+    )
+    .into()
 }
 
 pub fn now_ms() -> i64 {
@@ -488,8 +525,19 @@ mod tests {
             normalize_friend_code("lfly://add/ab23-cd45"),
             Some("AB23-CD45".into())
         );
+        assert_eq!(normalize_friend_code("lfly://friend?code=AB23CD45&name=Ana%20Maria"), Some("AB23-CD45".into()));
+        assert_eq!(normalize_friend_code("lfly://friend?code=AB23CD45"), Some("AB23-CD45".into()));
+        assert_eq!(normalize_friend_code("lfly://friend?name=Ana&code="), None);
         assert_eq!(normalize_friend_code("AB01-CD45"), None);
         assert_eq!(normalize_friend_code("SHORT"), None);
+    }
+
+    #[test]
+    fn a_person_is_not_told_addresses_and_codes() {
+        for technical in ["Firestore commit: error sending request for url (https://x/y)", "Firestore GET a (503): {}", "Firebase Auth: 500"] {
+            assert_eq!(told(technical), "Non riuscito. Controlla la connessione e riprova.");
+        }
+        assert_eq!(told("Nessun account LFly con questo codice."), "Nessun account LFly con questo codice.");
     }
 
     #[test]

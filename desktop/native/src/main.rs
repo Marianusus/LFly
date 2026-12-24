@@ -342,27 +342,35 @@ impl Lfly {
             }),
             // The "where" pill above the bar follows LFly Connect.
             cx.observe(&crate::connect::ConnectModel::entity(cx), |_, _, cx| cx.notify()),
-            cx.observe_window_activation(window, |_, window, cx| {
-                let active = window.is_window_active() || std::env::var_os("LFLY_FORCE_ACTIVE").is_some();
-                log::debug!("window active: {active}");
-                // (LFLY_MENU keeps it for the screenshot, taken with the window in the back.)
-                if !active && std::env::var_os("LFLY_MENU").is_none() {
-                    crate::menu::Menu::close(cx);
-                }
-            }),
+            {
+                let social = social.clone();
+                cx.observe_window_activation(window, move |_, window, cx| {
+                    let active = has_focus(window);
+                    log::debug!("window active: {active}");
+                    social.update(cx, |s, cx| s.set_window(crate::presented(window), active, cx));
+                    // (LFLY_MENU keeps it for the screenshot, taken with the window in the back.)
+                    if !active && std::env::var_os("LFLY_MENU").is_none() {
+                        crate::menu::Menu::close(cx);
+                    }
+                })
+            },
             // What moves (the position, the bars, the lyrics) stops only when the window is not
             // on screen at all; behind the focus it is still watched.
-            cx.observe_window_visibility(window, |this, _, window, cx| {
-                let shown = crate::presented(window);
-                log::debug!("window presented: {shown}");
-                this.model.update(cx, |m, cx| {
-                    if m.active != shown {
-                        m.active = shown;
-                        cx.emit(PlayerEvent::Activity);
-                        cx.notify();
-                    }
-                });
-            }),
+            {
+                let social = social.clone();
+                cx.observe_window_visibility(window, move |this, _, window, cx| {
+                    let shown = crate::presented(window);
+                    log::debug!("window presented: {shown}");
+                    social.update(cx, |s, cx| s.set_window(shown, has_focus(window), cx));
+                    this.model.update(cx, |m, cx| {
+                        if m.active != shown {
+                            m.active = shown;
+                            cx.emit(PlayerEvent::Activity);
+                            cx.notify();
+                        }
+                    });
+                })
+            },
             // Only real changes reach this view: the position ticks stay in the bar.
             cx.subscribe(&model, |this, _, ev: &PlayerEvent, cx| match ev {
                 PlayerEvent::StateChanged => {
@@ -1977,4 +1985,9 @@ fn main() {
 /// only behind the focus, beside the one in use, is still watched.
 pub(crate) fn presented(window: &Window) -> bool {
     window.is_visible() || std::env::var_os("LFLY_FORCE_ACTIVE").is_some()
+}
+
+/// Whether the window is the one being used.
+fn has_focus(window: &Window) -> bool {
+    window.is_window_active() || std::env::var_os("LFLY_FORCE_ACTIVE").is_some()
 }
