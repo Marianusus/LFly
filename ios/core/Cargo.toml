@@ -29,6 +29,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 log = "0.4"
 serde_json = "1"
 thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+
+# For the tests of the files shared with the desktop, which run here too.
+[dev-dependencies]
+rand = "0.8"
 
 [workspace]
 

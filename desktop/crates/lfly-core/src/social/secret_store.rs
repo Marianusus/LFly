@@ -5,8 +5,9 @@
 //!
 //! Keep values small: Windows Credential Manager refuses more than 2560 bytes.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
+
+pub(crate) use crate::store::write_private;
 
 const SERVICE: &str = "org.sonora.lfly";
 
@@ -109,29 +110,6 @@ pub fn delete(name: &str) {
     if let Some(p) = fallback_path(name) {
         let _ = std::fs::remove_file(p);
     }
-}
-
-/// Atomic write of a private file: a unique temp file created `0600` from the start, then renamed.
-pub(crate) fn write_private(path: &Path, value: &str) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let res = opts
-        .open(&tmp)
-        .and_then(|mut f| f.write_all(value.as_bytes()).and_then(|_| f.sync_all()))
-        .and_then(|_| std::fs::rename(&tmp, path));
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    res.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

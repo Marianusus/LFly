@@ -21,6 +21,9 @@ pub use connect::*;
 #[path = "../../../desktop/crates/lfly-core/src/lang.rs"]
 #[allow(dead_code)]
 mod lang;
+#[path = "../../../desktop/crates/lfly-core/src/store.rs"]
+#[allow(dead_code)]
+mod store;
 #[path = "../../../desktop/crates/lfly-core/src/library.rs"]
 #[allow(dead_code)]
 mod library;

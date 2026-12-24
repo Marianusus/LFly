@@ -250,6 +250,8 @@ final class Library {
     var onDownloadComplete: ((Song) -> Void)?
 
     private let dir: URL
+    /// The date of each library file when it was last read or written here.
+    @ObservationIgnored private var seen: [String: Date] = [:]
     private var batchQueue: [Song] = []
     private var batchRunning = false
 
@@ -268,8 +270,24 @@ final class Library {
     /// The folder LFly Connect syncs.
     var folder: URL { dir }
 
+    /// The files a sync rewrites.
+    private static let synced = ["favorites.json", "playlists.json", "history.json"]
+
+    private func changedAt(_ name: String) -> Date? {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: dir.appending(path: name).path)
+        return attributes?[.modificationDate] as? Date
+    }
+
+    /// Before an edit. A sync writes the files from its own thread and says so a moment later: an
+    /// edit made meanwhile on the lists from before would put those back, and the next sync would
+    /// take the songs just arrived for deleted, on every device of the account.
+    private func catchUp() {
+        if Self.synced.contains(where: { changedAt($0) != seen[$0] }) { reload() }
+    }
+
     /// Reads the files again (a sync rewrote them).
     func reload() {
+        for name in Self.synced { seen[name] = changedAt(name) }
         favorites = Self.songs(read("favorites.json"))
         history = Self.songs(read("history.json"))
         playlists = (read("playlists.json") ?? []).compactMap { p in
@@ -289,6 +307,7 @@ final class Library {
     func isFavorite(_ song: Song) -> Bool { favorites.contains { $0.id == song.id } }
 
     func toggleFavorite(_ song: Song) {
+        catchUp()
         if let i = favorites.firstIndex(where: { $0.id == song.id }) {
             favorites.remove(at: i)
         } else {
@@ -299,6 +318,7 @@ final class Library {
 
     /// Adds songs not there yet (YouTube Music's liked songs after signing in).
     func addFavorites(_ songs: [Song]) {
+        catchUp()
         let have = Set(favorites.map(\.id))
         let new = songs.filter { !have.contains($0.id) }
         guard !new.isEmpty else { return }
@@ -364,6 +384,7 @@ final class Library {
 
     @discardableResult
     func createPlaylist(_ name: String, songs: [Song] = [], coverUrl: String? = nil) -> LocalPlaylist {
+        catchUp()
         let p = LocalPlaylist(id: UUID().uuidString, name: name.isEmpty ? "La mia playlist" : name, songs: songs)
         playlists.insert(p, at: 0)
         savePlaylists(coverOf: coverUrl.map { [p.id: $0] } ?? [:])
@@ -371,6 +392,7 @@ final class Library {
     }
 
     func renamePlaylist(_ id: String, to name: String) {
+        catchUp()
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let i = playlists.firstIndex(where: { $0.id == id }) else { return }
         playlists[i].name = trimmed
@@ -378,12 +400,15 @@ final class Library {
     }
 
     func movePlaylistTrack(playlistId: String, from: IndexSet, to: Int) {
-        guard let i = playlists.firstIndex(where: { $0.id == playlistId }) else { return }
+        catchUp()
+        guard let i = playlists.firstIndex(where: { $0.id == playlistId }),
+              let last = from.last, last < playlists[i].songs.count, to <= playlists[i].songs.count else { return }
         playlists[i].songs.move(fromOffsets: from, toOffset: to)
         savePlaylists()
     }
 
     func mergePlaylists(into targetId: String, from sourceIds: [String]) {
+        catchUp()
         guard let targetIdx = playlists.firstIndex(where: { $0.id == targetId }) else { return }
         var existingIds = Set(playlists[targetIdx].songs.map(\.id))
         for srcId in sourceIds where srcId != targetId {
@@ -396,23 +421,27 @@ final class Library {
     }
 
     func add(_ song: Song, to playlist: LocalPlaylist) {
+        catchUp()
         guard let i = playlists.firstIndex(where: { $0.id == playlist.id }), !playlists[i].songs.contains(where: { $0.id == song.id }) else { return }
         playlists[i].songs.append(song)
         savePlaylists()
     }
 
     func remove(_ song: Song, from playlist: LocalPlaylist) {
+        catchUp()
         guard let i = playlists.firstIndex(where: { $0.id == playlist.id }) else { return }
         playlists[i].songs.removeAll { $0.id == song.id }
         savePlaylists()
     }
 
     func delete(_ playlist: LocalPlaylist) {
+        catchUp()
         playlists.removeAll { $0.id == playlist.id }
         savePlaylists()
     }
 
     func upsertPlaylists(_ imported: [LocalPlaylist]) {
+        catchUp()
         for item in imported {
             if let idx = playlists.firstIndex(where: { $0.id == item.id }) {
                 var have = Set(playlists[idx].songs.map(\.id))
@@ -433,6 +462,12 @@ final class Library {
         let old = Dictionary((read("playlists.json") ?? []).compactMap { p in (p["id"] as? String).map { ($0, p) } }, uniquingKeysWith: { a, _ in a })
         let list: [[String: Any]] = playlists.map { p in
             var o = old[p.id] ?? ["createdAt": now, "schemaVersion": 2]
+            // Only what changed takes a new date: when two devices sync the latest one wins, and a
+            // playlist left alone here must not win over a change made on another.
+            let unchanged = old[p.id] != nil && coverOf[p.id] == nil
+                && (o["name"] as? String) == p.name
+                && Self.songs(o["tracks"] as? [[String: Any]]).map(\.id) == p.songs.map(\.id)
+            if unchanged { return o }
             o["id"] = p.id
             o["name"] = p.name
             o["tracks"] = p.songs.map(Self.json)
@@ -446,6 +481,7 @@ final class Library {
     // MARK: History
 
     func played(_ song: Song) {
+        catchUp()
         history.removeAll { $0.id == song.id }
         history.insert(song, at: 0)
         if history.count > 200 { history.removeLast(history.count - 200) }
@@ -453,6 +489,7 @@ final class Library {
     }
 
     func addHistory(_ songs: [Song]) {
+        catchUp()
         var have = Set(history.map(\.id))
         for s in songs where have.insert(s.id).inserted {
             history.append(s)
@@ -792,6 +829,7 @@ final class Library {
     private func write(_ name: String, _ list: [[String: Any]]) {
         guard let data = try? JSONSerialization.data(withJSONObject: list) else { return }
         try? data.write(to: dir.appending(path: name), options: .atomic)
+        if Self.synced.contains(name) { seen[name] = changedAt(name) }
         if name != "downloads.json" { onEdit?() }
     }
 

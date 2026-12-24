@@ -121,7 +121,7 @@ pub fn load() -> Option<Saved> {
 
 pub fn save(saved: &Saved) -> Result<(), String> {
     let path = path().ok_or("no config dir")?;
-    crate::social::secret_store::write_private(&path, &serde_json::to_string(saved).map_err(|e| e.to_string())?)
+    crate::store::write_private(&path, &serde_json::to_string(saved).map_err(|e| e.to_string())?)
 }
 
 /// Disconnects: the cookie and the token go; imported playlists stay.

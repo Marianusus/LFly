@@ -9,9 +9,24 @@ on:
     paths:
       - "desktop/native/**"
       - "desktop/crates/**"
+      - "ios/core/**"
       - ".github/workflows/native.yml"
 
 jobs:
+  # The iPhone's core compiles the library, its merge and its sync from the desktop's own files:
+  # a change there can break it without a Mac around to notice.
+  iphone-core:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ios/core
+      - name: Test
+        working-directory: ios/core
+        run: cargo test --locked
+
   build:
     strategy:
       fail-fast: false
