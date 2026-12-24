@@ -62,12 +62,20 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -177,11 +185,13 @@ import org.sonora.android.ui.components.PlayerPlaybackOptions
 import org.sonora.android.ui.components.SourceSwitchMenuItems
 import org.sonora.android.ui.components.TrackSourceActions
 import org.sonora.android.ui.player.v2.ArtworkGradient
+import org.sonora.android.ui.player.v2.playerRoom
 import org.sonora.android.ui.player.v2.rememberArtworkGradient
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 import org.sonora.android.playback.automix.MixPoint
 import org.sonora.android.ui.theme.LocalMotionPreferences
 import org.sonora.android.ui.theme.artworkBottomFade
+import org.sonora.android.ui.theme.artworkEndFade
 import org.sonora.android.ui.theme.pressScale
 
 /**
@@ -426,15 +436,26 @@ fun PlayerScreenV2(
                 )
             )
     ) {
-        val coverHeight = (maxHeight * coverFraction)
-            .coerceAtMost(maxHeight - 360.dp)
-            .coerceAtLeast(240.dp)
         val thumbSize = 48.dp
         val thumbStart = 56.dp
         val thumbTop = 8.dp
         val headerHeight = 64.dp
         val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
         val statusBarTop = with(density) { statusBarTopPx.toDp() }
+        val navigationBar = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+        // Playing on another device: Spotify's green "Playing on …" with the controls.
+        val elsewhere = org.sonora.android.ui.components.rememberPlayingElsewhere()
+        val room = with(density) {
+            playerRoom(
+                width = maxWidth,
+                height = maxHeight,
+                controls = CONTROLS + CONTROLS_TEXT.toDp() + (if (elsewhere != null) ELSEWHERE + ELSEWHERE_TEXT.toDp() else 0.dp) + navigationBar,
+                close = TIGHT_CONTROLS + TIGHT_CONTROLS_TEXT.toDp() + navigationBar,
+                top = statusBarTop,
+            )
+        }
+        val sideways = room.sideways
+        val coverHeight = room.coverHeight
         val thumbStartPx = with(density) { thumbStart.toPx() }
         val thumbTopPx = statusBarTopPx + with(density) { thumbTop.toPx() }
         val heroScale = with(density) { thumbSize.toPx() } /
@@ -450,7 +471,8 @@ fun PlayerScreenV2(
             (maxWidth - compactTitleStart - 12.dp) / (maxWidth - 44.dp)
         ).coerceIn(0.70f, 0.85f)
         val titleTargetX = compactTitleStart - 22.dp * compactTitleScale
-        val titleTargetY = compactTitleTop - coverHeight - 18.dp * compactTitleScale
+        val titleTop = if (room.tight) 4.dp else 18.dp
+        val titleTargetY = compactTitleTop - coverHeight - titleTop * compactTitleScale
 
             // The song stays as a full-screen blur; the sharp sleeve dissolves into
             // that same image so there is no seam at the bottom of the cover.
@@ -493,13 +515,22 @@ fun PlayerScreenV2(
                 canGoPrevious = playbackState.hasPrevious,
                 canGoNext = playbackState.hasNext,
                 gradient = gradient,
-                bottomFade = !immersive,
+                fade = when {
+                    immersive -> CoverFade.NONE
+                    sideways -> CoverFade.END
+                    else -> CoverFade.BOTTOM
+                },
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .width(room.coverWidth)
                     .height(coverHeight)
                     .playerHeroMorph()
                     .graphicsLayer {
                         val p = queueSlide
+                        if (room.tight) {
+                            // Beside the controls, or low above them, the cover gives its place to the queue.
+                            alpha = 1f - p
+                            return@graphicsLayer
+                        }
                         val scale = 1f + (heroScale - 1f) * p
                         scaleX = scale
                         scaleY = scale
@@ -511,14 +542,14 @@ fun PlayerScreenV2(
                         if (immersive) {
                             Modifier
                                 .immersiveCardInset(
-                                    top = statusBarTop + 60.dp,
+                                    top = statusBarTop + if (room.tight) 8.dp else 60.dp,
                                     side = 28.dp,
-                                    bottom = 10.dp,
-                                    collapse = { queueSlide }
+                                    bottom = if (sideways) navigationBar + 16.dp else 10.dp,
+                                    collapse = { if (room.tight) 0f else queueSlide }
                                 )
                                 .graphicsLayer {
                                     // The thumbnail in the queue header stays full size while paused.
-                                    val scale = 1f - (1f - pausedScale) * (1f - queueSlide)
+                                    val scale = 1f - (1f - pausedScale) * (1f - if (room.tight) 0f else queueSlide)
                                     scaleX = scale
                                     scaleY = scale
                                 }
@@ -528,7 +559,7 @@ fun PlayerScreenV2(
                     )
                     // Immersive: the card sits above the scrim that darkens the backdrop.
                     .zIndex(if (immersive) 1f else 0f)
-                    .align(Alignment.TopCenter),
+                    .align(if (sideways) Alignment.TopStart else Alignment.TopCenter),
                 onPrevious = onPlayPrevious,
                 onNext = onPlayNext
             )
@@ -539,7 +570,15 @@ fun PlayerScreenV2(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
-                        if (immersive) {
+                        if (sideways) {
+                            // The controls are beside the sleeve: the dark is on their side.
+                            Brush.horizontalGradient(
+                                0f to Color.Black.copy(alpha = if (immersive) 0.40f else 0.10f),
+                                0.34f to Color.Black.copy(alpha = if (immersive) 0.46f else 0.16f),
+                                0.52f to Color.Black.copy(alpha = 0.60f),
+                                1f to Color.Black.copy(alpha = 0.72f)
+                            )
+                        } else if (immersive) {
                             Brush.verticalGradient(
                                 0f to Color.Black.copy(alpha = 0.30f),
                                 coverFraction to Color.Black.copy(alpha = 0.46f),
@@ -574,17 +613,13 @@ fun PlayerScreenV2(
                     )
             )
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = playerChromeAlpha }
-            ) {
-                Spacer(modifier = Modifier.height(coverHeight))
-
+            // The parts of the controls, the same in every window; only their places change.
+            val title: @Composable () -> Unit = {
                 TrackMetaRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .graphicsLayer {
+                            if (sideways) return@graphicsLayer
                             val p = queueSlide
                             translationX = titleTargetX.toPx() * p
                             translationY = titleTargetY.toPx() * p
@@ -592,95 +627,172 @@ fun PlayerScreenV2(
                             scaleY = 1f + (compactTitleScale - 1f) * p
                             transformOrigin = TransformOrigin(0f, 0f)
                         }
-                        .padding(start = 22.dp, end = 22.dp, top = 18.dp, bottom = 8.dp),
+                        .padding(start = 22.dp, end = 22.dp, top = titleTop, bottom = if (room.tight) 4.dp else 8.dp),
                     track = currentTrack,
                     isFavorite = isFavorite,
                     downloadProgress = downloadProgress,
                     ink = ink,
                     inkSecondary = inkSecondary,
                     accent = accent,
-                    controlsAlpha = (1f - queueSlide * 1.35f).coerceIn(0f, 1f),
+                    controlsAlpha = if (sideways) 1f else (1f - queueSlide * 1.35f).coerceIn(0f, 1f),
                     onArtistClick = onArtistClick,
                     onToggleFavorite = { onToggleFavorite(currentTrack) },
                     onOpenMenu = openTrackMenu
                 )
-
-                Spacer(modifier = Modifier.weight(1f))
-
+            }
+            val lyricLine: @Composable () -> Unit = {
+                CurrentLyricStrip(
+                    lyrics = lyrics,
+                    positionMs = playbackState.positionMs,
+                    isLoading = isLoadingLyrics,
+                    highlightMode = highlightMode,
+                    ink = ink,
+                    inkSecondary = inkSecondary,
+                    accent = accent,
+                    onClick = onToggleLyrics
+                )
+            }
+            val seekBar: @Composable () -> Unit = {
+                SeekSection(
+                    playbackState = playbackState,
+                    mixPoint = mixPoint,
+                    ink = ink,
+                    inkSecondary = inkSecondary,
+                    accent = accent,
+                    onSeekTo = { onSeekTo(it) }
+                )
+            }
+            val transport: @Composable () -> Unit = {
+                TransportRow(
+                    playbackState = playbackState,
+                    ink = ink,
+                    accent = accent,
+                    onPlayPause = onPlayPause,
+                    onPrevious = onPlayPrevious,
+                    onNext = onPlayNext
+                )
+            }
+            val actions: @Composable () -> Unit = {
+                PlayerActionRow(
+                    lyricsOpen = isLyricsOpen,
+                    queueOpen = queueOpen,
+                    shuffleEnabled = playbackState.isShuffle,
+                    repeatMode = playbackState.repeatMode,
+                    autoplayEnabled = autoplayEnabled,
+                    ink = ink,
+                    inkSecondary = inkSecondary,
+                    accent = accent,
+                    onToggleLyrics = onToggleLyrics,
+                    onToggleQueue = { queueOpen = !queueOpen },
+                    onToggleShuffle = onToggleShuffle,
+                    onToggleRepeat = onToggleRepeat,
+                    onToggleAutoplay = onToggleAutoplay,
+                    onOpenOutput = openAudioOutput,
+                    onOpenParty = onOpenParty,
+                    isPartyActive = isPartyActive
+                )
+            }
+            if (room.tight) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .onSizeChanged { deckHeightPx = it.height.toFloat() }
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                1f to gradient.bottom.copy(alpha = 0.20f)
-                            )
+                        .fillMaxSize()
+                        .then(
+                            if (sideways) {
+                                Modifier
+                                    .padding(start = room.coverWidth)
+                                    .windowInsetsPadding(besides(WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom))
+                            } else {
+                                Modifier
+                                    .padding(top = coverHeight)
+                                    .navigationBarsPadding()
+                            }
                         )
-                        .padding(horizontal = 22.dp, vertical = 8.dp)
+                        .graphicsLayer { alpha = playerChromeAlpha }
                 ) {
-                    CurrentLyricStrip(
-                        lyrics = lyrics,
-                        positionMs = playbackState.positionMs,
-                        isLoading = isLoadingLyrics,
-                        highlightMode = highlightMode,
-                        ink = ink,
-                        inkSecondary = inkSecondary,
-                        accent = accent,
-                        onClick = onToggleLyrics
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    SeekSection(
-                        playbackState = playbackState,
-                        mixPoint = mixPoint,
-                        ink = ink,
-                        inkSecondary = inkSecondary,
-                        accent = accent,
-                        onSeekTo = { onSeekTo(it) }
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    TransportRow(
-                        playbackState = playbackState,
-                        ink = ink,
-                        accent = accent,
-                        onPlayPause = onPlayPause,
-                        onPrevious = onPlayPrevious,
-                        onNext = onPlayNext
-                    )
-                    Spacer(modifier = Modifier.height(20.dp))
-                    PlayerActionRow(
-                        lyricsOpen = isLyricsOpen,
-                        queueOpen = queueOpen,
-                        shuffleEnabled = playbackState.isShuffle,
-                        repeatMode = playbackState.repeatMode,
-                        autoplayEnabled = autoplayEnabled,
-                        ink = ink,
-                        inkSecondary = inkSecondary,
-                        accent = accent,
-                        onToggleLyrics = onToggleLyrics,
-                        onToggleQueue = { queueOpen = !queueOpen },
-                        onToggleShuffle = onToggleShuffle,
-                        onToggleRepeat = onToggleRepeat,
-                        onToggleAutoplay = onToggleAutoplay,
-                        onOpenOutput = openAudioOutput,
-                        onOpenParty = onOpenParty,
-                        isPartyActive = isPartyActive
-                    )
-                    // Playing on another device: Spotify's green "Playing on …" under the controls.
-                    val elsewhere = org.sonora.android.ui.components.rememberPlayingElsewhere()
-                    if (elsewhere != null) {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            org.sonora.android.ui.components.PlayingOnBar(
-                                elsewhere = elsewhere,
-                                playing = playbackState.isPlaying,
-                                onClick = openAudioOutput,
-                            )
+                    title()
+                    // What is left goes to the line being sung, when it fits.
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .graphicsLayer { alpha = if (sideways) 1f else (1f - queueSlide * 1.35f).coerceIn(0f, 1f) }
+                            .padding(horizontal = 22.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (maxHeight >= TIGHT_LINE) {
+                            if (elsewhere != null) {
+                                org.sonora.android.ui.components.PlayingOnBar(
+                                    elsewhere = elsewhere,
+                                    playing = playbackState.isPlaying,
+                                    onClick = openAudioOutput,
+                                )
+                            } else {
+                                lyricLine()
+                            }
                         }
-                        Spacer(modifier = Modifier.height(16.dp))
-                    } else {
-                        Spacer(modifier = Modifier.height(44.dp))
+                    }
+                    // The queue opened above the controls comes down over the seek bar: it needs the room more.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { alpha = if (sideways) 1f else (1f - queueSlide * 1.35f).coerceIn(0f, 1f) }
+                            .padding(horizontal = 22.dp)
+                    ) { seekBar() }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { deckHeightPx = it.height.toFloat() }
+                            .padding(horizontal = 22.dp)
+                    ) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        transport()
+                        Spacer(modifier = Modifier.height(6.dp))
+                        actions()
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = playerChromeAlpha }
+                ) {
+                    Spacer(modifier = Modifier.height(coverHeight))
+                    title()
+                    Spacer(modifier = Modifier.weight(1f))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .onSizeChanged { deckHeightPx = it.height.toFloat() }
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to Color.Transparent,
+                                    1f to gradient.bottom.copy(alpha = 0.20f)
+                                )
+                            )
+                            .padding(horizontal = 22.dp, vertical = 8.dp)
+                    ) {
+                        lyricLine()
+                        Spacer(modifier = Modifier.height(12.dp))
+                        seekBar()
+                        Spacer(modifier = Modifier.height(14.dp))
+                        transport()
+                        Spacer(modifier = Modifier.height(20.dp))
+                        actions()
+                        if (elsewhere != null) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                org.sonora.android.ui.components.PlayingOnBar(
+                                    elsewhere = elsewhere,
+                                    playing = playbackState.isPlaying,
+                                    onClick = openAudioOutput,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                        } else {
+                            Spacer(modifier = Modifier.height(44.dp))
+                        }
                     }
                 }
             }
@@ -718,40 +830,68 @@ fun PlayerScreenV2(
             )
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .height(headerHeight)
-                .zIndex(4f)
-                .graphicsLayer {
-                    alpha = ((queueSlide - 0.48f) / 0.52f).coerceIn(0f, 1f)
+        // Beside the cover the title stays where it is, with its own menu: no header is needed.
+        if (!sideways) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .height(headerHeight)
+                    .zIndex(4f)
+                    .graphicsLayer {
+                        alpha = ((queueSlide - 0.48f) / 0.52f).coerceIn(0f, 1f)
+                    }
+            ) {
+                if (room.tight) {
+                    // Shrunk like the tall one, the low cover would be a sliver: the header has its own.
+                    AsyncImage(
+                        model = rememberInstantImage(currentTrack.artworkUrl),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .padding(start = thumbStart, top = thumbTop)
+                            .size(thumbSize)
+                            .clip(RoundedCornerShape(6.dp))
+                    )
                 }
-        ) {
-            QueueHeaderControls(
-                enabled = queueOpen,
-                onClose = { queueOpen = false },
-                onOpenMenu = openTrackMenu
-            )
+                QueueHeaderControls(
+                    enabled = queueOpen,
+                    onClose = { queueOpen = false },
+                    onOpenMenu = openTrackMenu
+                )
+            }
         }
 
         if (queueOpen || queueSlide > 0.001f) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = deckHeight)
+                    .then(
+                        if (sideways) {
+                            Modifier
+                                .width(room.coverWidth)
+                                .fillMaxHeight()
+                                .windowInsetsPadding(besides(WindowInsetsSides.Top + WindowInsetsSides.Start + WindowInsetsSides.Bottom))
+                        } else {
+                            Modifier
+                                .fillMaxSize()
+                                .navigationBarsPadding()
+                                .padding(bottom = deckHeight)
+                        }
+                    )
                     .zIndex(3f)
                     .graphicsLayer {
                         alpha = ((queueSlide - 0.56f) / 0.44f).coerceIn(0f, 1f)
                         translationY = (1f - queueSlide) * 14.dp.toPx()
                     }
             ) {
-                Spacer(
-                    Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .height(headerHeight)
-                )
+                if (!sideways) {
+                    Spacer(
+                        Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .height(headerHeight)
+                    )
+                }
                 BitchordQueueList(
                     playbackState = playbackState,
                     onTrackClick = onQueueTrackClick,
@@ -810,6 +950,29 @@ fun PlayerScreenV2(
     }
 }
 
+/** The edge where the sleeve dissolves into its own blur: the one the controls are on. */
+private enum class CoverFade { BOTTOM, END, NONE }
+
+/** What the full-size controls need, texts apart, and the height of those texts. */
+private val CONTROLS = 270.dp
+private val CONTROLS_TEXT = 68.sp
+
+/** The same for the bar that names the device the music plays on. */
+private val ELSEWHERE = 28.dp
+private val ELSEWHERE_TEXT = 20.sp
+
+/** What the closely set controls need, texts apart, and the height of those texts. */
+private val TIGHT_CONTROLS = 210.dp
+private val TIGHT_CONTROLS_TEXT = 66.sp
+
+/** The least height at which the line being sung is shown between the closely set controls. */
+private val TIGHT_LINE = 30.dp
+
+/** The system's bars and the camera's cutout, on the [sides] a pane reaches. */
+@Composable
+private fun besides(sides: WindowInsetsSides): WindowInsets =
+    WindowInsets.systemBars.union(WindowInsets.displayCutout).only(sides)
+
 @Composable
 private fun HeroCover(
     track: Track,
@@ -819,7 +982,7 @@ private fun HeroCover(
     canGoNext: Boolean,
     gradient: ArtworkGradient,
     modifier: Modifier = Modifier,
-    bottomFade: Boolean = true,
+    fade: CoverFade = CoverFade.BOTTOM,
     onPrevious: () -> Unit,
     onNext: () -> Unit
 ) {
@@ -835,7 +998,13 @@ private fun HeroCover(
 
     Box(
         modifier = modifier
-            .then(if (bottomFade) Modifier.artworkBottomFade() else Modifier)
+            .then(
+                when (fade) {
+                    CoverFade.BOTTOM -> Modifier.artworkBottomFade()
+                    CoverFade.END -> Modifier.artworkEndFade()
+                    CoverFade.NONE -> Modifier
+                }
+            )
             .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
             .pointerInput(canGoPrevious, canGoNext) {
                 detectHorizontalDragGestures(
@@ -1514,7 +1683,7 @@ private fun CurrentLyricStrip(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(30.dp)
+            .heightIn(min = 30.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 2.dp),

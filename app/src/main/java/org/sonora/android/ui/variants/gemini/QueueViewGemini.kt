@@ -115,6 +115,8 @@ internal fun QueueViewGemini(
     sourceActions: TrackSourceActions?,
     onCloseToPlayer: () -> Unit,
     modifier: Modifier = Modifier,
+    /** False in a short window: the song's title gives its room to the songs that follow. */
+    titled: Boolean = true,
 ) {
     val sections = remember(playbackState.queue, playbackState.currentIndex, playbackState.userQueueSize) {
         buildQueuePanelSections(
@@ -166,25 +168,27 @@ internal fun QueueViewGemini(
 
     Column(modifier = modifier.fillMaxSize()) {
         // Same compact artwork + title/artist header as Lyrics
-        GeminiPlayerCompactHeader(
-            track = track,
-            isFavorite = isFavorite,
-            onArtworkTap = onCloseToPlayer,
-            onToggleFavorite = onToggleFavorite,
-            trailingAction = {
-                GeminiTranslucentCircleButton(
-                    contentDescription = stringResource(R.string.player_more_desc),
-                    onClick = onOpenTrackMenu,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.MoreHoriz,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            },
-        )
+        if (titled) {
+            GeminiPlayerCompactHeader(
+                track = track,
+                isFavorite = isFavorite,
+                onArtworkTap = onCloseToPlayer,
+                onToggleFavorite = onToggleFavorite,
+                trailingAction = {
+                    GeminiTranslucentCircleButton(
+                        contentDescription = stringResource(R.string.player_more_desc),
+                        onClick = onOpenTrackMenu,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreHoriz,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                },
+            )
+        }
 
         Spacer(Modifier.height(10.dp))
 

@@ -26,6 +26,8 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
@@ -326,7 +328,7 @@ private fun TrackActionsContent(
 
     if (onToggleFavorite != null) {
         ActionRow(
-            icon = if (isFavorite) Icons.Default.Check else Icons.Default.Headphones,
+            icon = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
             label = stringResource(
                 if (isFavorite) R.string.track_actions_favorite_remove
                 else R.string.track_actions_favorite_add

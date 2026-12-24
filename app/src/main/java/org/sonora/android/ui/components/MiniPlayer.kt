@@ -213,10 +213,12 @@ fun MiniPlayer(
                 )
             }
 
+            // The row has the whole height: with large text two lines need more than the cover does.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .weight(1f)
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(

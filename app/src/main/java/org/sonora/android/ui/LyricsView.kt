@@ -42,17 +42,23 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -121,6 +127,7 @@ import org.sonora.android.api.lyrics.sources.LyricsSource
 import org.sonora.android.api.activeLineIndex
 import org.sonora.android.playback.PlaybackState
 import org.sonora.android.ui.components.LyricsProviderSheet
+import org.sonora.android.ui.player.v2.isSideways
 import org.sonora.android.ui.theme.LocalBackgroundScheme
 import org.sonora.android.ui.theme.LocalMotionPreferences
 import org.sonora.android.ui.theme.SonoraEmerald
@@ -135,6 +142,9 @@ import kotlin.math.abs
 
 private const val LYRICS_ANCHOR_FRACTION = 0.33f
 private const val FOLLOW_RESUME_DELAY_MS = 3_000L
+
+/** Under this height the note in place of the lyrics has no room for its icon. */
+internal val LYRICS_NOTE_ROOM = 200.dp
 
 /** A first line later than this has the intro's dots before it, as a row of their own. */
 internal const val LYRICS_INTRO_MS = 3_000L
@@ -232,13 +242,9 @@ fun LyricsView(
         // Spicy Lyrics' background: the cover turning slowly, saturated and darkened.
         SpicyBackground(track?.artworkUrl, reduceMotion = LocalMotionPreferences.current.reduceMotion)
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-        ) {
-            // ── Header: collapse + "COMING UP NEXT" + next track ────────────────────────────────
+        // The parts of the page, the same in every window; only their places change.
+        // ── Header: collapse + "COMING UP NEXT" + next track ────────────────────────────────
+        val header: @Composable () -> Unit = {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -318,8 +324,10 @@ fun LyricsView(
                     Spacer(modifier = Modifier.size(42.dp))
                 }
             }
+        }
 
-            // Translation status indicator (translating / same language / failed)
+        // Translation status indicator (translating / same language / failed)
+        val status: @Composable () -> Unit = {
             val showTranslationPill = translateLyrics && lyrics != null && !isLoading && (
                 translationStatus == TranslationStatus.TRANSLATING ||
                     translationStatus == TranslationStatus.FAILED ||
@@ -369,10 +377,12 @@ fun LyricsView(
                     }
                 }
             }
+        }
 
-            // ── Body ───────────────────────────────────────────────────────────────────────────
+        // ── Body ───────────────────────────────────────────────────────────────────────────
+        val body: @Composable (Modifier) -> Unit = { place ->
             val lyricsTx = rememberMotionTransitions()
-            Box(modifier = Modifier.weight(1f)) {
+            Box(modifier = place) {
                 // Loading -> lyrics (or the empty note) rise into place instead of cutting; updates
                 // within one state (a translation arriving) do not replay it.
                 val bodyState = when {
@@ -391,21 +401,26 @@ fun LyricsView(
                     LyricsBodyState.LOADING -> LyricsLoadingSkeleton()
 
                     LyricsBodyState.EMPTY -> {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            val roomy = maxHeight >= LYRICS_NOTE_ROOM
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center,
-                                modifier = Modifier.padding(horizontal = 32.dp)
+                                modifier = Modifier
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 32.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.MusicNote,
-                                    contentDescription = null,
-                                    tint = SonoraTextTertiary,
-                                    modifier = Modifier
-                                        .enterOnce(delayMs = MotionTokens.FOLLOW_DELAY_MS, fromScale = MotionTokens.POP_SCALE)
-                                        .size(56.dp)
-                                )
-                                Spacer(modifier = Modifier.height(16.dp))
+                                if (roomy) {
+                                    Icon(
+                                        imageVector = Icons.Default.MusicNote,
+                                        contentDescription = null,
+                                        tint = SonoraTextTertiary,
+                                        modifier = Modifier
+                                            .enterOnce(delayMs = MotionTokens.FOLLOW_DELAY_MS, fromScale = MotionTokens.POP_SCALE)
+                                            .size(56.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                }
                                 Text(
                                     text = stringResource(if (lyrics?.unreachable == true) R.string.lyrics_unreachable else R.string.lyrics_not_found),
                                     color = SonoraTextSecondary,
@@ -506,8 +521,10 @@ fun LyricsView(
                 }
                 }
             }
+        }
 
-            // Live Per-Track Lyrics Sync Offset Bar (adjusts timing live over the playing lyrics)
+        // Live Per-Track Lyrics Sync Offset Bar (adjusts timing live over the playing lyrics)
+        val timing: @Composable () -> Unit = {
             AnimatedVisibility(
                 visible = syncBarOpen && lyrics?.hasSynced == true,
                 enter = expandVertically() + fadeIn(),
@@ -520,8 +537,10 @@ fun LyricsView(
                     onClose = { syncBarOpen = false },
                 )
             }
+        }
 
-            // ── Footer: thin seek bar + time + controls ────────────────────────────────────────
+        // ── Footer: thin seek bar + time + controls ────────────────────────────────────────
+        val footer: @Composable () -> Unit = {
             LyricsFooter(
                 playbackState = playbackState,
                 accentColor = Color.White,
@@ -547,6 +566,40 @@ fun LyricsView(
                 onPlayNext = onPlayNext,
                 onToggleShuffle = onToggleShuffle
             )
+        }
+
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val sideways = isSideways(maxWidth, maxHeight)
+            // The footer's five buttons need this much.
+            val controlsWidth = maxOf(maxWidth * 0.44f, 290.dp)
+            val bars = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+            if (sideways) {
+                // A phone on its side: the words have the whole height, the controls stand beside them.
+                Row(modifier = bars) {
+                    Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        status()
+                        body(Modifier.weight(1f))
+                        timing()
+                    }
+                    Column(
+                        modifier = Modifier.width(controlsWidth).fillMaxHeight(),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        header()
+                        footer()
+                    }
+                }
+            } else {
+                Column(modifier = bars) {
+                    header()
+                    status()
+                    body(Modifier.weight(1f))
+                    timing()
+                    footer()
+                }
+            }
         }
     }
 }
@@ -648,11 +701,17 @@ private fun SyncedLyricsList(
 
     val motion = LocalMotionPreferences.current
     val introMs = lines.firstOrNull()?.timeMs ?: 0L
-    Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().spicyFadeEdges(),
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 180.dp),
+            modifier = Modifier.fillMaxSize().spicyFadeEdges(minOf(64.dp, maxHeight * 0.14f)),
+            // Before the first line the words start where the sung one will stand, also in a short window.
+            contentPadding = PaddingValues(
+                start = 24.dp,
+                end = 24.dp,
+                top = minOf(180.dp, maxHeight * LYRICS_ANCHOR_FRACTION),
+                bottom = minOf(180.dp, maxHeight * (1f - LYRICS_ANCHOR_FRACTION)),
+            ),
             verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
             // The intro: dots until the first line, when it comes after a few seconds.
@@ -1138,28 +1197,37 @@ private fun LyricsSyncOffsetBar(
             .border(0.8.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50))
             .padding(horizontal = 8.dp, vertical = 5.dp)
     ) {
-        SyncStepChip("-0.5s") { onAdjust(-500L) }
-        SyncStepChip("-0.1s") { onAdjust(-100L) }
-        Box(
-            contentAlignment = Alignment.Center,
+        // The steps slide where they do not fit; the button that closes the bar is always there.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(if (offsetMs != 0L) SonoraEmerald.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f))
-                .clickable(onClick = onReset)
-                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .weight(1f)
+                .horizontalScroll(rememberScrollState())
         ) {
-            Text(
-                text = formatLyricsOffset(offsetMs),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = if (offsetMs != 0L) SonoraEmerald else Color.White,
-            )
+            SyncStepChip("-0.5s") { onAdjust(-500L) }
+            SyncStepChip("-0.1s") { onAdjust(-100L) }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (offsetMs != 0L) SonoraEmerald.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f))
+                    .clickable(onClick = onReset)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = formatLyricsOffset(offsetMs),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (offsetMs != 0L) SonoraEmerald else Color.White,
+                )
+            }
+            SyncStepChip("+0.1s") { onAdjust(100L) }
+            SyncStepChip("+0.5s") { onAdjust(500L) }
         }
-        SyncStepChip("+0.1s") { onAdjust(100L) }
-        SyncStepChip("+0.5s") { onAdjust(500L) }
         IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
             Icon(
                 imageVector = Icons.Default.Close,
-                contentDescription = null,
+                contentDescription = stringResource(R.string.queue_close_content_description),
                 tint = Color.White.copy(alpha = 0.7f),
                 modifier = Modifier.size(16.dp)
             )

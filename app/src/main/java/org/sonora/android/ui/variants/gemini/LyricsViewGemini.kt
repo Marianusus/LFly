@@ -1,6 +1,7 @@
 package org.sonora.android.ui.variants.gemini
 
 import org.sonora.android.ui.theme.rememberMotionTransitions
+import org.sonora.android.ui.LYRICS_NOTE_ROOM
 import org.sonora.android.ui.LyricsBodyState
 import androidx.compose.animation.AnimatedContent
 import android.os.Build
@@ -34,6 +35,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,7 +58,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -141,6 +147,8 @@ internal fun LyricsViewGemini(
     onSeekTo: (Long) -> Unit,
     onCloseToPlayer: () -> Unit,
     modifier: Modifier = Modifier,
+    /** False in a short window: the words get the room of the song's title. */
+    titled: Boolean = true,
 ) {
     val livePosition = rememberLivePosition(playbackState.positionMs, playbackState.isPlaying)
     val effectivePosition = remember(livePosition, lyricsOffsetMs) {
@@ -180,6 +188,7 @@ internal fun LyricsViewGemini(
         // Compact header: small artwork thumbnail + title/artist on left, favorite + lyrics menu on right
         GeminiPlayerCompactHeader(
             track = track,
+            titled = titled,
             isFavorite = isFavorite,
             onArtworkTap = onCloseToPlayer,
             onToggleFavorite = onToggleFavorite,
@@ -400,18 +409,23 @@ internal fun LyricsViewGemini(
                 }
 
                 LyricsBodyState.EMPTY -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        val roomy = maxHeight >= LYRICS_NOTE_ROOM
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(horizontal = 36.dp),
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 36.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.MusicNote,
-                                contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.42f),
-                                modifier = Modifier.size(48.dp),
-                            )
-                            Spacer(Modifier.height(14.dp))
+                            if (roomy) {
+                                Icon(
+                                    imageVector = Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.42f),
+                                    modifier = Modifier.size(48.dp),
+                                )
+                                Spacer(Modifier.height(14.dp))
+                            }
                             Text(
                                 text = stringResource(if (lyrics?.unreachable == true) R.string.lyrics_unreachable else R.string.lyrics_not_found),
                                 style = TextStyle(
@@ -551,11 +565,15 @@ private fun GeminiSyncedLyricsList(
         )
     }
 
+    // The faded edges take their share of the height, not more: a short window keeps its lines.
+    var heightPx by remember { mutableIntStateOf(0) }
+    val edge = with(LocalDensity.current) { minOf(52.dp, heightPx.toDp() * 0.14f) }
     LazyColumn(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .spicyFadeEdges(edge = 52.dp),
+            .onSizeChanged { heightPx = it.height }
+            .spicyFadeEdges(edge = edge),
         contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 56.dp, bottom = 160.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
@@ -790,29 +808,38 @@ private fun GeminiSyncOffsetBar(
             .background(Color.White.copy(alpha = 0.14f))
             .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
-        GeminiSyncStepButton("-0.5s") { onAdjust(-500L) }
-        GeminiSyncStepButton("-0.1s") { onAdjust(-100L) }
-        Box(
-            contentAlignment = Alignment.Center,
+        // The steps slide where they do not fit; the button that closes the bar is always there.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(if (offsetMs != 0L) Color.White else Color.White.copy(alpha = 0.14f))
-                .clickable(role = Role.Button, onClick = onReset)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
         ) {
-            Text(
-                text = formatGeminiLyricsOffset(offsetMs),
-                style = TextStyle(
-                    fontFamily = LFlyFont,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    fontFeatureSettings = "tnum",
-                ),
-                color = if (offsetMs != 0L) Color(0xFF141418) else Color.White,
-            )
+            GeminiSyncStepButton("-0.5s") { onAdjust(-500L) }
+            GeminiSyncStepButton("-0.1s") { onAdjust(-100L) }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (offsetMs != 0L) Color.White else Color.White.copy(alpha = 0.14f))
+                    .clickable(role = Role.Button, onClick = onReset)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = formatGeminiLyricsOffset(offsetMs),
+                    style = TextStyle(
+                        fontFamily = LFlyFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = if (offsetMs != 0L) Color(0xFF141418) else Color.White,
+                )
+            }
+            GeminiSyncStepButton("+0.1s") { onAdjust(100L) }
+            GeminiSyncStepButton("+0.5s") { onAdjust(500L) }
         }
-        GeminiSyncStepButton("+0.1s") { onAdjust(100L) }
-        GeminiSyncStepButton("+0.5s") { onAdjust(500L) }
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier

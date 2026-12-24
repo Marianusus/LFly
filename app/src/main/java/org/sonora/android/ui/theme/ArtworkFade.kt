@@ -34,3 +34,21 @@ fun Modifier.artworkBottomFade(startFraction: Float = 0.76f): Modifier {
             )
         }
 }
+
+/** The same dissolve on the right edge, for an artwork with something beside it instead of below. */
+fun Modifier.artworkEndFade(startFraction: Float = 0.76f): Modifier {
+    val start = startFraction.coerceIn(0f, 1f)
+    return this
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    0f to Color.Black,
+                    start to Color.Black,
+                    1f to Color.Transparent,
+                ),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+}

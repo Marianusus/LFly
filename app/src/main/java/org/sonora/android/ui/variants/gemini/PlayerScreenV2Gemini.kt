@@ -1,5 +1,6 @@
 package org.sonora.android.ui.variants.gemini
 
+import org.sonora.android.ui.player.v2.isSideways
 import org.sonora.android.ui.theme.rememberInstantImage
 import org.sonora.android.playback.writeMusicVolume
 import org.sonora.android.playback.readMusicVolume
@@ -51,6 +52,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,7 +63,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -91,6 +97,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -103,6 +110,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -163,6 +171,9 @@ import java.util.Locale
 import kotlin.math.abs
 
 private enum class GeminiPlayerViewMode { NOW_PLAYING, LYRICS, QUEUE }
+
+/** Below this height the cover, the full-size controls and the volume do not fit one above the other. */
+private val GeminiTightHeight = 560.dp
 
 private const val GEMINI_VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
 private const val GEMINI_EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
@@ -324,6 +335,8 @@ fun PlayerScreenV2Gemini(
     ) {
         val screenWidth = maxWidth
         val screenHeight = maxHeight
+        val sideways = isSideways(maxWidth, maxHeight)
+        val tight = sideways || maxHeight < GeminiTightHeight
 
         // Animated 4-colour artwork mesh background (no blurred cover image).
         GeminiMeshBackground(
@@ -332,14 +345,10 @@ fun PlayerScreenV2Gemini(
             reduceMotion = motion.reduceMotion,
         )
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-        ) {
+        val grabber: @Composable () -> Unit = {
             // Top centred grabber handle to dismiss the player
             GeminiPlayerGrabber(
+                height = if (tight) 28.dp else 44.dp,
                 onDismiss = {
                     when {
                         queueOpen -> queueOpen = false
@@ -370,7 +379,9 @@ fun PlayerScreenV2Gemini(
                     }
                 },
             )
+        }
 
+        val views: @Composable (Modifier) -> Unit = { place ->
             // Main content area switching seamlessly between Now Playing, Lyrics, and Queue
             AnimatedContent(
                 targetState = viewMode,
@@ -382,13 +393,20 @@ fun PlayerScreenV2Gemini(
                     )
                 },
                 label = "geminiPlayerMode",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
+                modifier = place,
             ) { mode ->
                 when (mode) {
-                    GeminiPlayerViewMode.NOW_PLAYING -> {
+                    GeminiPlayerViewMode.NOW_PLAYING -> if (sideways) {
+                        GeminiArtworkStage(
+                            track = currentTrack,
+                            playbackState = playbackState,
+                            onPlayPrevious = hapticPrevious,
+                            onPlayNext = hapticNext,
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 14.dp),
+                        )
+                    } else {
                         GeminiNowPlayingBody(
+                            tight = tight,
                             track = currentTrack,
                             playbackState = playbackState,
                             mixPoint = mixPoint,
@@ -432,9 +450,11 @@ fun PlayerScreenV2Gemini(
                                 onOpenTrackMenu = openTrackMenu,
                                 onSeekTo = onSeekTo,
                                 onCloseToPlayer = onToggleLyrics,
+                                titled = !tight,
                                 modifier = Modifier.weight(1f),
                             )
-                            GeminiCompactPlaybackDeck(
+                            if (!sideways) GeminiCompactPlaybackDeck(
+                                seekBar = !tight,
                                 playbackState = playbackState,
                                 mixPoint = mixPoint,
                                 onSeekTo = onSeekTo,
@@ -465,9 +485,11 @@ fun PlayerScreenV2Gemini(
                                 onMoveQueueItem = onQueueMove,
                                 sourceActions = sourceActions,
                                 onCloseToPlayer = { queueOpen = false },
+                                titled = !tight,
                                 modifier = Modifier.weight(1f),
                             )
-                            GeminiCompactPlaybackDeck(
+                            if (!sideways) GeminiCompactPlaybackDeck(
+                                seekBar = !tight,
                                 playbackState = playbackState,
                                 mixPoint = mixPoint,
                                 onSeekTo = onSeekTo,
@@ -479,9 +501,12 @@ fun PlayerScreenV2Gemini(
                     }
                 }
             }
+        }
 
+        val bottomBar: @Composable () -> Unit = {
             // Three simple Apple Music bottom icons: Lyrics (bubble), AirPlay / Audio output, Queue
             GeminiPlayerBottomBar(
+                margin = if (tight) 2.dp else 10.dp,
                 lyricsActive = isLyricsOpen,
                 queueActive = queueOpen,
                 isPartyActive = isPartyActive,
@@ -504,6 +529,60 @@ fun PlayerScreenV2Gemini(
                     }
                 },
             )
+        }
+
+        if (sideways) {
+            // A phone on its side: cover, lyrics or queue on the left, the controls always on the right.
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
+            ) {
+                views(Modifier.weight(0.46f).fillMaxHeight())
+                Column(modifier = Modifier.weight(0.54f).fillMaxHeight()) {
+                    grabber()
+                    GeminiTightControls(
+                        track = currentTrack,
+                        playbackState = playbackState,
+                        mixPoint = mixPoint,
+                        isFavorite = isFavorite,
+                        onPlayPause = hapticPlayPause,
+                        onPlayNext = hapticNext,
+                        onPlayPrevious = hapticPrevious,
+                        onSeekTo = onSeekTo,
+                        onArtistClick = onArtistClick,
+                        onToggleFavorite = hapticFavorite,
+                        onOpenMenu = openTrackMenu,
+                        modifier = Modifier.padding(horizontal = 24.dp),
+                    )
+                    // What is left goes to the volume, or to where the music plays, when it fits.
+                    BoxWithConstraints(
+                        modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val elsewhere = rememberPlayingElsewhere()
+                        if (maxHeight >= GeminiMinTouchTarget) {
+                            if (elsewhere != null) {
+                                PlayingOnBar(elsewhere = elsewhere, playing = playbackState.isPlaying, onClick = openAudioOutput)
+                            } else {
+                                GeminiVolumeBar()
+                            }
+                        }
+                    }
+                    bottomBar()
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
+                grabber()
+                views(Modifier.fillMaxWidth().weight(1f))
+                bottomBar()
+            }
         }
 
         if (menuOpen) {
@@ -546,22 +625,26 @@ fun PlayerScreenV2Gemini(
 
 @Composable
 private fun GeminiPlayerGrabber(
+    height: Dp,
     onDismiss: () -> Unit,
     onDragDelta: (Float) -> Unit,
     onDragEnd: () -> Unit,
 ) {
     val desc = stringResource(R.string.gemini_player_grabber_desc)
+    // The detector outlives the page it was made for: a pull must close what is open now.
+    val latestDelta by rememberUpdatedState(onDragDelta)
+    val latestEnd by rememberUpdatedState(onDragEnd)
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(height)
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
-                    onDragEnd = onDragEnd,
-                    onDragCancel = onDragEnd,
+                    onDragEnd = { latestEnd() },
+                    onDragCancel = { latestEnd() },
                     onVerticalDrag = { change, dragAmount ->
                         change.consume()
-                        onDragDelta(dragAmount)
+                        latestDelta(dragAmount)
                     },
                 )
             },
@@ -569,7 +652,7 @@ private fun GeminiPlayerGrabber(
     ) {
         Box(
             modifier = Modifier
-                .size(width = 120.dp, height = 44.dp)
+                .size(width = 120.dp, height = height)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -592,6 +675,7 @@ private fun GeminiPlayerGrabber(
 
 @Composable
 private fun GeminiNowPlayingBody(
+    tight: Boolean,
     track: Track,
     playbackState: PlaybackState,
     mixPoint: MixPoint?,
@@ -607,7 +691,6 @@ private fun GeminiNowPlayingBody(
     onOpenMenu: () -> Unit,
     onOpenOutput: () -> Unit,
 ) {
-    val motion = LocalMotionPreferences.current
     val elsewhere = rememberPlayingElsewhere()
 
     // Full width minus 32dp each side, safely capped on short screens so controls always fit cleanly.
@@ -615,16 +698,32 @@ private fun GeminiNowPlayingBody(
         .coerceAtMost((availableHeight - 390.dp).coerceAtLeast(180.dp))
         .coerceAtLeast(180.dp)
 
-    val coverScale by animateFloatAsState(
-        targetValue = if (playbackState.isPlaying) 1f else 0.85f,
-        animationSpec = if (motion.reduceMotion) snap() else spring(dampingRatio = 0.72f, stiffness = 320f),
-        label = "geminiPausedCoverScale",
-    )
-    val coverElevation by animateDpAsState(
-        targetValue = if (playbackState.isPlaying) 28.dp else 12.dp,
-        animationSpec = if (motion.reduceMotion) snap() else spring(dampingRatio = 0.80f, stiffness = 320f),
-        label = "geminiCoverShadow",
-    )
+    if (tight) {
+        // A window split in two: a smaller cover and the controls close together, all of them in view.
+        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp)) {
+            GeminiArtworkStage(
+                track = track,
+                playbackState = playbackState,
+                onPlayPrevious = onPlayPrevious,
+                onPlayNext = onPlayNext,
+                modifier = Modifier.fillMaxWidth().weight(1f).padding(vertical = 4.dp),
+            )
+            GeminiTightControls(
+                track = track,
+                playbackState = playbackState,
+                mixPoint = mixPoint,
+                isFavorite = isFavorite,
+                onPlayPause = onPlayPause,
+                onPlayNext = onPlayNext,
+                onPlayPrevious = onPlayPrevious,
+                onSeekTo = onSeekTo,
+                onArtistClick = onArtistClick,
+                onToggleFavorite = onToggleFavorite,
+                onOpenMenu = onOpenMenu,
+            )
+        }
+        return
+    }
 
     Column(
         modifier = Modifier
@@ -633,25 +732,16 @@ private fun GeminiNowPlayingBody(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // Centred square artwork stage
-        Box(
+        GeminiArtworkStage(
+            track = track,
+            playbackState = playbackState,
+            onPlayPrevious = onPlayPrevious,
+            onPlayNext = onPlayNext,
+            largest = coverSide,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            contentAlignment = Alignment.Center,
-        ) {
-            GeminiSwipeableArtwork(
-                track = track,
-                previousTrack = playbackState.queue.getOrNull(playbackState.currentIndex - 1),
-                nextTrack = playbackState.queue.getOrNull(playbackState.currentIndex + 1),
-                canGoPrevious = playbackState.hasPrevious,
-                canGoNext = playbackState.hasNext,
-                coverSide = coverSide,
-                scale = coverScale,
-                shadowElevation = coverElevation,
-                onPrevious = onPlayPrevious,
-                onNext = onPlayNext,
-            )
-        }
+        )
 
         Spacer(Modifier.height(14.dp))
 
@@ -701,6 +791,87 @@ private fun GeminiNowPlayingBody(
         }
 
         Spacer(Modifier.height(10.dp))
+    }
+}
+
+/** The cover, square and centred in the room it is given; it settles back while the song is paused. */
+@Composable
+private fun GeminiArtworkStage(
+    track: Track,
+    playbackState: PlaybackState,
+    onPlayPrevious: () -> Unit,
+    onPlayNext: () -> Unit,
+    modifier: Modifier = Modifier,
+    largest: Dp = Dp.Infinity,
+) {
+    val motion = LocalMotionPreferences.current
+    val coverScale by animateFloatAsState(
+        targetValue = if (playbackState.isPlaying) 1f else 0.85f,
+        animationSpec = if (motion.reduceMotion) snap() else spring(dampingRatio = 0.72f, stiffness = 320f),
+        label = "geminiPausedCoverScale",
+    )
+    val coverElevation by animateDpAsState(
+        targetValue = if (playbackState.isPlaying) 28.dp else 12.dp,
+        animationSpec = if (motion.reduceMotion) snap() else spring(dampingRatio = 0.80f, stiffness = 320f),
+        label = "geminiCoverShadow",
+    )
+
+    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
+        GeminiSwipeableArtwork(
+            track = track,
+            previousTrack = playbackState.queue.getOrNull(playbackState.currentIndex - 1),
+            nextTrack = playbackState.queue.getOrNull(playbackState.currentIndex + 1),
+            canGoPrevious = playbackState.hasPrevious,
+            canGoNext = playbackState.hasNext,
+            coverSide = minOf(largest, maxWidth, maxHeight),
+            scale = coverScale,
+            shadowElevation = coverElevation,
+            onPrevious = onPlayPrevious,
+            onNext = onPlayNext,
+        )
+    }
+}
+
+/** Title, progress and transport set close together, for a window too short for the full-size ones. */
+@Composable
+private fun GeminiTightControls(
+    track: Track,
+    playbackState: PlaybackState,
+    mixPoint: MixPoint?,
+    isFavorite: Boolean,
+    onPlayPause: () -> Unit,
+    onPlayNext: () -> Unit,
+    onPlayPrevious: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onArtistClick: (ArtistCredit) -> Unit,
+    onToggleFavorite: () -> Unit,
+    onOpenMenu: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        GeminiTrackMetaRow(
+            track = track,
+            isFavorite = isFavorite,
+            onArtistClick = onArtistClick,
+            onToggleFavorite = onToggleFavorite,
+            onOpenMenu = onOpenMenu,
+        )
+        Spacer(Modifier.height(6.dp))
+        GeminiSeekBarSection(
+            playbackState = playbackState,
+            mixPoint = mixPoint,
+            onSeekTo = onSeekTo,
+        )
+        Spacer(Modifier.height(2.dp))
+        GeminiTransportControls(
+            isPlaying = playbackState.isPlaying,
+            isLoading = playbackState.isLoading,
+            playIconSize = 54.dp,
+            skipIconSize = 44.dp,
+            onPlayPause = onPlayPause,
+            onPrevious = onPlayPrevious,
+            onNext = onPlayNext,
+        )
     }
 }
 
@@ -937,7 +1108,23 @@ internal fun GeminiPlayerCompactHeader(
     onArtworkTap: () -> Unit,
     onToggleFavorite: () -> Unit,
     trailingAction: @Composable () -> Unit,
+    titled: Boolean = true,
 ) {
+    if (!titled) {
+        // A short window: only the button is left, over the faded top edge of what is below it.
+        Box(
+            modifier = Modifier
+                .zIndex(1f)
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, 0) { placeable.place(0, 0) }
+                }
+                .fillMaxWidth()
+                .padding(end = 16.dp),
+            contentAlignment = Alignment.TopEnd,
+        ) { trailingAction() }
+        return
+    }
     val heartPulse = rememberHeartPulse(isFavorite)
     Row(
         modifier = Modifier
@@ -1558,9 +1745,10 @@ private fun GeminiVolumeBar() {
     }
 }
 
-/** Compact transport deck shown under Lyrics and Queue so playback stays effortless. */
+/** Compact transport deck shown under Lyrics and Queue so playback stays effortless; a short window does without its [seekBar]. */
 @Composable
 private fun GeminiCompactPlaybackDeck(
+    seekBar: Boolean,
     playbackState: PlaybackState,
     mixPoint: MixPoint?,
     onSeekTo: (Long) -> Unit,
@@ -1573,13 +1761,15 @@ private fun GeminiCompactPlaybackDeck(
             .fillMaxWidth()
             .padding(horizontal = 24.dp, vertical = 4.dp),
     ) {
-        GeminiSeekBarSection(
-            playbackState = playbackState,
-            mixPoint = mixPoint,
-            onSeekTo = onSeekTo,
-            showProvider = false,
-        )
-        Spacer(Modifier.height(6.dp))
+        if (seekBar) {
+            GeminiSeekBarSection(
+                playbackState = playbackState,
+                mixPoint = mixPoint,
+                onSeekTo = onSeekTo,
+                showProvider = false,
+            )
+            Spacer(Modifier.height(6.dp))
+        }
         GeminiTransportControls(
             isPlaying = playbackState.isPlaying,
             isLoading = playbackState.isLoading,
@@ -1598,6 +1788,7 @@ private fun GeminiCompactPlaybackDeck(
  */
 @Composable
 private fun GeminiPlayerBottomBar(
+    margin: Dp,
     lyricsActive: Boolean,
     queueActive: Boolean,
     isPartyActive: Boolean,
@@ -1616,7 +1807,7 @@ private fun GeminiPlayerBottomBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 32.dp, vertical = 10.dp),
+            .padding(horizontal = 32.dp, vertical = margin),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
