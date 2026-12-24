@@ -13,6 +13,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JsResult
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -140,6 +141,16 @@ private fun WebLoginDialog(
     }
 }
 
+/**
+ * Android took a page's process back to free memory: [close] its dialog, since the view is of no more
+ * use. Without this answer the system would close the whole app, and the music with it.
+ */
+internal fun pageGone(close: () -> Unit): Boolean {
+    Log.w(TAG, "The sign-in page's process is gone")
+    close()
+    return true
+}
+
 /** The device's own Chrome, minus the WebView markers some sign-in pages refuse to serve. */
 internal fun browserUserAgent(platform: String?): String {
     val stripped = platform?.replace("; wv", "")?.replace(Regex("""Version/\d+(\.\d+)*\s*"""), "")?.replace("  ", " ")?.trim()
@@ -191,6 +202,8 @@ fun SpotifyLoginDialog(busy: Boolean, onConnected: (String) -> Unit, onDismiss: 
                     view.visibility = View.GONE
                     connected(token)
                 }
+
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean = pageGone(onDismiss)
             }
             loadUrl("https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")
         }
@@ -252,6 +265,8 @@ fun DiscordLoginDialog(busy: Boolean, onToken: (String) -> Unit, onDismiss: () -
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (isDiscordSignedIn(url)) read()
                 }
+
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean = pageGone(onDismiss)
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onJsAlert(view: WebView, url: String?, message: String?, result: JsResult): Boolean {

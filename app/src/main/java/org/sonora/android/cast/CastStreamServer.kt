@@ -1,7 +1,5 @@
 package org.sonora.android.cast
 
-import android.content.Context
-import android.net.ConnectivityManager
 import android.net.Uri
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -69,10 +67,13 @@ internal object CastStreamServer {
         scope.coroutineContext.cancelChildren()
     }
 
-    /** The link the Chromecast fetches [track] from; [seq] keeps it from reusing an older copy. */
-    fun urlFor(context: Context, track: Track, seq: Int): String? {
+    /**
+     * The link the Chromecast at [device] fetches [track] from; [seq] keeps it from reusing an older
+     * copy. Null when the phone has no address on a local network.
+     */
+    fun urlFor(device: InetAddress?, track: Track, seq: Int): String? {
         val port = server?.localPort ?: return null
-        val host = lanAddress(context)?.hostAddress ?: return null
+        val host = lanAddress(device)?.hostAddress ?: return null
         return "http://$host:$port/$secret/$seq/${Uri.encode(track.id)}"
     }
 
@@ -202,21 +203,46 @@ internal object CastStreamServer {
         }
     }
 
-    /** This phone's IPv4 address on the network the Chromecast is on (Wi-Fi, or its own hotspot). */
-    private fun lanAddress(context: Context): InetAddress? {
-        val connectivity = context.getSystemService(ConnectivityManager::class.java)
-        connectivity?.activeNetwork?.let { network ->
-            connectivity.getLinkProperties(network)?.linkAddresses
-                ?.map { it.address }
-                ?.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }
-                ?.let { return it }
+    /** One of this phone's addresses, with the interface and the size of the network it is on. */
+    internal class OwnAddress(val interfaceName: String, val address: InetAddress, val prefixLength: Int)
+
+    private fun lanAddress(device: InetAddress?): InetAddress? = runCatching {
+        NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { own -> own.interfaceAddresses.map { OwnAddress(own.name, it.address, it.networkPrefixLength.toInt()) } }
+            .let { addressTowards(device, it) }
+    }.getOrNull()
+
+    /**
+     * Which of the phone's [own] addresses the Chromecast at [device] can reach: the one on its same
+     * network, else the likeliest. Not simply that of the network in use: with a VPN on (ad blockers
+     * are often one), or with the phone's own hotspot, that is another network.
+     */
+    internal fun addressTowards(device: InetAddress?, own: List<OwnAddress>): InetAddress? {
+        val candidates = own.filter { it.address is Inet4Address }.sortedBy { likelihood(it.interfaceName) }
+        return (candidates.firstOrNull { device != null && sameNetwork(it, device) }
+            ?: candidates.firstOrNull { it.address.isSiteLocalAddress })?.address
+    }
+
+    private fun likelihood(interfaceName: String): Int = when {
+        LAN_INTERFACES.any { interfaceName.startsWith(it) } -> 0
+        FAR_INTERFACES.any { interfaceName.startsWith(it) } -> 2
+        else -> 1
+    }
+
+    /** Wi-Fi and Ethernet, and the names a phone's own hotspot goes by. */
+    private val LAN_INTERFACES = listOf("wlan", "eth", "swlan", "ap", "softap")
+
+    /** VPNs and mobile data. */
+    private val FAR_INTERFACES = listOf("tun", "tap", "ppp", "ipsec", "wg", "rmnet", "r_rmnet", "ccmni", "pdp", "v4-", "clat")
+
+    private fun sameNetwork(own: OwnAddress, device: InetAddress): Boolean {
+        val a = own.address.address
+        val b = device.address
+        if (a.size != b.size || own.prefixLength !in 1..a.size * 8) return false
+        return (0 until own.prefixLength).all { bit ->
+            val mask = 0x80 shr (bit % 8)
+            (a[bit / 8].toInt() and mask) == (b[bit / 8].toInt() and mask)
         }
-        return runCatching {
-            NetworkInterface.getNetworkInterfaces().toList()
-                .filter { it.isUp && !it.isLoopback }
-                .sortedBy { if (it.name.startsWith("wlan")) 0 else 1 }
-                .flatMap { it.inetAddresses.toList() }
-                .firstOrNull { it is Inet4Address && it.isSiteLocalAddress }
-        }.getOrNull()
     }
 }

@@ -274,19 +274,19 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
             val items = ArrayList<MediaQueueItem>(3)
             var startIndex = 0
             if (prevSlot != null) {
-                buildQueueItem(app, prevSlot.track, mine, prevSlot.slotId, guessMime(prevSlot.track))?.let {
+                buildQueueItem(prevSlot.track, mine, prevSlot.slotId, guessMime(prevSlot.track))?.let {
                     items.add(it)
                     startIndex = 1
                 }
             }
-            val currentItem = buildQueueItem(app, track, mine, curSlot.slotId, mime) ?: run {
+            val currentItem = buildQueueItem(track, mine, curSlot.slotId, mime) ?: run {
                 Log.w(TAG, "This phone has no address on the local network")
                 finish(resume = true, play = play)
                 return@launch
             }
             items.add(currentItem)
             if (nextSlot != null) {
-                buildQueueItem(app, nextSlot.track, mine, nextSlot.slotId, guessMime(nextSlot.track))?.let {
+                buildQueueItem(nextSlot.track, mine, nextSlot.slotId, guessMime(nextSlot.track))?.let {
                     items.add(it)
                 }
             }
@@ -339,8 +339,8 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
         }
     }
 
-    private fun buildQueueItem(app: Context, track: Track, seqNum: Int, slotId: Long, mime: String): MediaQueueItem? {
-        val url = CastStreamServer.urlFor(app, track, seqNum) ?: return null
+    private fun buildQueueItem(track: Track, seqNum: Int, slotId: Long, mime: String): MediaQueueItem? {
+        val url = CastStreamServer.urlFor(session?.castDevice?.inetAddress, track, seqNum) ?: return null
         val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MUSIC_TRACK).apply {
             putString(MediaMetadata.KEY_TITLE, track.title)
             putString(MediaMetadata.KEY_ARTIST, track.artist)
@@ -372,7 +372,6 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
      * interrupting the currently playing item, so repeated voice skips work in either direction.
      */
     private fun syncLiveQueueWindow(remote: RemoteMediaClient, s: MediaStatus) {
-        val app = context ?: return
         val items = s.queueItems
         if (items.isEmpty()) return
         val curIdx = items.indexOfFirst { it.itemId == s.currentItemId }
@@ -409,7 +408,7 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
                 pendingNextTrackId = wantNext.id
                 val slot = allocSlot(wantNext, Role.NEXT)
                 refreshAllowedTracks()
-                buildQueueItem(app, wantNext, seq, slot.slotId, guessMime(wantNext))?.let { item ->
+                buildQueueItem(wantNext, seq, slot.slotId, guessMime(wantNext))?.let { item ->
                     remote.queueAppendItem(item, null)
                 }
             }
@@ -437,7 +436,7 @@ object CastSpeaker : PlaybackManager.ExternalSpeaker {
                 pendingPrevTrackId = wantPrev.id
                 val slot = allocSlot(wantPrev, Role.PREV)
                 refreshAllowedTracks()
-                buildQueueItem(app, wantPrev, seq, slot.slotId, guessMime(wantPrev))?.let { item ->
+                buildQueueItem(wantPrev, seq, slot.slotId, guessMime(wantPrev))?.let { item ->
                     remote.queueInsertItems(arrayOf(item), s.currentItemId, null)
                 }
             }

@@ -1,11 +1,22 @@
 package org.sonora.android.api
 
+import com.google.gson.JsonArray
+import com.google.gson.JsonNull
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 
 class TranslationManagerTest {
 
@@ -82,5 +93,65 @@ class TranslationManagerTest {
         )
         val batches = TranslationManager.buildBatches(lines, maxChars = 15)
         assertEquals(listOf(listOf(0), listOf(2), listOf(3)), batches)
+    }
+
+    /** Google Translate that never leaves this computer: every line comes back between brackets. */
+    private fun translator(before: () -> Unit = {}): Pair<OkHttpClient, AtomicInteger> {
+        val asked = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            asked.incrementAndGet()
+            before()
+            val text = chain.request().url.queryParameter("q").orEmpty()
+            val answer = JsonArray().apply {
+                add(JsonArray().apply { add(JsonArray().apply { add(text.lines().joinToString("\n") { "[$it]" }); add(text) }) })
+                add(JsonNull.INSTANCE)
+                add("en")
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(answer.toString().toResponseBody()).build()
+        }.build()
+        return client to asked
+    }
+
+    @Test
+    fun savedTranslation_keepsTheTimesOfTheWords() = runBlocking {
+        val dir = Files.createTempDirectory("lfly-translations-words").toFile()
+        val (client, asked) = translator()
+        val manager = TranslationManager(dir, online = { true }, http = client)
+        val plain = listOf(LyricLine(0L, "Hello there"), LyricLine(1500L, "World"))
+        assertEquals(listOf("[Hello there]", "[World]"), manager.translateLines("a", plain, "it").map { it.translation })
+        assertEquals(1, asked.get())
+
+        // The same lyrics again, this time from a source that times every word.
+        val timed = plain.map { it.copy(wordTimings = listOf(WordTiming(it.text, it.timeMs, it.timeMs + 400))) }
+        val again = manager.translateLines("a", timed, "it")
+        assertEquals(timed.map { it.wordTimings }, again.map { it.wordTimings })
+        assertEquals(listOf("[Hello there]", "[World]"), again.map { it.translation })
+        assertEquals(1, asked.get())
+        dir.deleteRecursively()
+        Unit
+    }
+
+    @Test
+    fun withoutAConnection_itSaysSoAtOnce() = runBlocking {
+        val (client, asked) = translator()
+        val lines = listOf(LyricLine(0L, "Hello there"))
+        val outcome = TranslationManager(online = { false }, http = client).translateLinesWithStatus("a", lines, "it")
+        assertEquals(TranslationOutcome(lines, TranslationStatus.FAILED), outcome)
+        assertEquals(0, asked.get())
+    }
+
+    @Test
+    fun whenTheSongChanges_theRestIsNotAsked() = runBlocking {
+        val lines = List(60) { LyricLine(it * 1000L, "A line of a very long song, number $it, that goes on and on for a while") }
+        val batches = TranslationManager.buildBatches(lines).size
+        assertTrue(batches > 2)
+        var song: Job? = null
+        val (client, asked) = translator(before = { song?.cancel() })
+        song = launch(start = CoroutineStart.LAZY) {
+            TranslationManager(online = { true }, http = client).translateLines("a", lines, "it")
+        }
+        song.join()
+        assertEquals(1, asked.get())
     }
 }

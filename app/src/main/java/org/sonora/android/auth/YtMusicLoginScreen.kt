@@ -9,6 +9,7 @@ import android.graphics.drawable.ColorDrawable
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -167,6 +168,7 @@ fun YtMusicLoginDialog(
                 initialCookie = initialCookie,
                 onReady = { pageReady = it },
                 onCreated = { webView = it },
+                onGone = onDismiss,
                 modifier = Modifier.weight(1f).fillMaxWidth()
             )
         }
@@ -180,9 +182,11 @@ private fun LoginWebView(
     initialCookie: String?,
     onReady: (Boolean) -> Unit,
     onCreated: (WebView) -> Unit,
+    onGone: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ready by rememberUpdatedState(onReady)
+    val gone by rememberUpdatedState(onGone)
     var created by remember { mutableStateOf<WebView?>(null) }
     DisposableEffect(Unit) { onDispose { created?.destroy() } }
     AndroidView(
@@ -210,6 +214,8 @@ private fun LoginWebView(
                         // YouTube Music moves within the page without a new load: it still counts.
                         if (url?.startsWith(GoogleSession.MUSIC_ORIGIN) == true) ready(true)
                     }
+
+                    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean = pageGone(gone)
                 }
                 loadUrl(if (mode == WebSessionMode.SIGN_IN) LOGIN_URL else "${GoogleSession.MUSIC_ORIGIN}/")
                 created = this

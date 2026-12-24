@@ -14,10 +14,12 @@ import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.sonora.android.data.NetworkMonitor
 import java.io.File
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -93,7 +95,11 @@ class TranslationCache(private val cacheDir: File?) {
  * or when online translation is unavailable).
  * Never throws: on failure returns the original lines unchanged with [TranslationStatus.FAILED].
  */
-class TranslationManager(cacheDir: File? = null) {
+class TranslationManager(
+    cacheDir: File? = null,
+    private val online: () -> Boolean = { NetworkMonitor.isOnline.value },
+    http: OkHttpClient? = null
+) {
 
     companion object {
         private const val TAG = "TranslationManager"
@@ -166,7 +172,7 @@ class TranslationManager(cacheDir: File? = null) {
     private val readyModels = ConcurrentHashMap.newKeySet<String>()
     private val modelManager by lazy { RemoteModelManager.getInstance() }
     private val httpClient by lazy {
-        OkHttpClient.Builder()
+        http ?: OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .build()
@@ -207,7 +213,9 @@ class TranslationManager(cacheDir: File? = null) {
         val key = "$lyricsId|${contentFingerprint(lines)}|$normalizedTarget"
         cache.read(key)?.takeIf { it.size == lines.size }?.let { cached ->
             Log.d(TAG, "Cache hit for $lyricsId -> $normalizedTarget")
-            return TranslationOutcome(cached, TranslationStatus.TRANSLATED)
+            // Only the translations: these lines may be timed word by word, and the saved ones not.
+            val translated = lines.zip(cached) { line, saved -> line.copy(translation = saved.translation) }
+            return TranslationOutcome(translated, TranslationStatus.TRANSLATED)
         }
 
         val sample = lines.asSequence()
@@ -241,6 +249,9 @@ class TranslationManager(cacheDir: File? = null) {
                 }
             }
         }
+
+        // What follows needs a connection: a model asked for without one is waited for as long as it takes.
+        if (!online()) return TranslationOutcome(lines, TranslationStatus.FAILED)
 
         // 2. Fast online translation (no 40 MB model wait, handles slang & mobile data smoothly).
         val onlineOutcome = translateOnline(lines, normalizedTarget)
@@ -276,6 +287,8 @@ class TranslationManager(cacheDir: File? = null) {
         var translatedCount = 0
 
         for (batch in batches) {
+            // The song may have changed meanwhile.
+            ensureActive()
             val joined = batch.joinToString("\n") { lines[it].text.trim().replace("\n", " ") }
             val parsed = requestGtx(joined, targetLang) ?: return@withContext null
             val (translatedBlock, detected) = parsed
@@ -297,6 +310,7 @@ class TranslationManager(cacheDir: File? = null) {
             } else {
                 // Rare case where the translator merged/split newlines: fall back per-line in this batch.
                 for (idx in batch) {
+                    ensureActive()
                     val single = requestGtx(lines[idx].text.trim(), targetLang) ?: continue
                     val tr = single.first.trim()
                     if (tr.isNotEmpty() && !tr.equals(lines[idx].text.trim(), ignoreCase = true)) {

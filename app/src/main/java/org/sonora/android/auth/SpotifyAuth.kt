@@ -9,6 +9,7 @@ import android.util.Base64
 import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -173,6 +174,12 @@ object SpotifyAuth {
 
                     override fun onPageFinished(view: WebView, url: String?) {
                         view.evaluateJavascript(HOOK, null)
+                    }
+
+                    /** Android took the page's process back; without this answer it would close the whole app. */
+                    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                        result.complete(null)
+                        return true
                     }
                 }
                 loadUrl("https://open.spotify.com/")

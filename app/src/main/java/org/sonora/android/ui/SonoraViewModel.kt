@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -710,6 +711,11 @@ class SonoraViewModel @JvmOverloads constructor(
                 missed.untilWorthAsking(NetworkMonitor.network, playbackState.map { it.isPlaying })
                 val track = playbackState.value.currentTrack ?: return@collectLatest
                 if (track.id == missed.trackId) fetchLyrics(track, attempt = missed.attempt + 1)
+            }
+        }
+        viewModelScope.launch {
+            NetworkMonitor.network.filterNotNull().collect {
+                if (_lyricsTranslationStatus.value == TranslationStatus.FAILED) translateActiveLyrics()
             }
         }
 

@@ -127,6 +127,7 @@ class SonoraApp : Application(), coil.ImageLoaderFactory {
         appScope.launch {
             NetworkMonitor.network.filterNotNull().collect {
                 streamResolver.onNetworkChanged()
+                org.sonora.android.api.potoken.PoTokenProvider.onNetworkChanged()
                 LyricsRepository.forgetFailures()
             }
         }

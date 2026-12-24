@@ -30,7 +30,8 @@ import kotlin.random.Random
 internal class DiscordGateway(
     private val token: String,
     /** Discord refused the token (signed out, or changed password): stop and say so. */
-    private val onAuthFailed: () -> Unit
+    private val onAuthFailed: () -> Unit,
+    private val gateway: String = GATEWAY
 ) {
     private companion object {
         const val TAG = "DiscordGateway"
@@ -83,7 +84,7 @@ internal class DiscordGateway(
     }
 
     private fun open() {
-        val url = resumeUrl?.takeIf { sessionId != null }?.let { it.trimEnd('/') + QUERY } ?: GATEWAY
+        val url = resumeUrl?.takeIf { sessionId != null }?.let { it.trimEnd('/') + QUERY } ?: gateway
         socket = HttpClientProvider.okHttpClient.newWebSocket(Request.Builder().url(url).build(), Listener())
     }
 
@@ -117,6 +118,11 @@ internal class DiscordGateway(
                     OP_INVALID_SESSION -> restart(resume = payload.optBoolean("d", false))
                 }
             }
+        }
+
+        /** Discord closes, and says why: [onClosed] comes only once this side closes too. */
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(1000, null)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = dropped(webSocket, code)

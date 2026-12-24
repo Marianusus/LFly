@@ -1103,7 +1103,7 @@ open class YouTubeMusicClient(
             if (playabilityStatus(root) == "LOGIN_REQUIRED") {
                 // The visitor session is spent: a new one (and a new token) is minted once.
                 Log.d(TAG, "VISIONOS+PO LOGIN_REQUIRED for $videoId, renewing the visitor")
-                PoTokenProvider.invalidate()
+                PoTokenProvider.invalidate(tokens.visitorData)
                 val renewed = PoTokenProvider.tokensFor(videoId) ?: return@withContext null
                 root = requestVisionOsPlayer(videoId, renewed.visitorData, renewed.playerToken)
                     ?: return@withContext null

@@ -8,14 +8,17 @@ import android.os.SystemClock
 import android.util.Log
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import com.google.gson.JsonArray
 import com.google.gson.JsonPrimitive
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
@@ -41,7 +44,7 @@ import kotlin.coroutines.resumeWithException
  * [isExpired] (or broken). One integrity token can mint many tokens, and its lifetime is announced
  * by Google itself.
  */
-internal class PoTokenWebView private constructor(private val context: Context) {
+internal class PoTokenWebView private constructor(private val context: Context) : PoTokenGenerator {
 
     companion object {
         private const val TAG = "PoTokenWebView"
@@ -87,36 +90,39 @@ internal class PoTokenWebView private constructor(private val context: Context) 
 
     @Volatile private var expiresAtElapsed = 0L
     @Volatile private var broken = false
+    private var rendererGone = false
 
-    /** Whether this generator can no longer mint trustworthy tokens. */
-    fun isExpired(): Boolean =
+    override fun isExpired(): Boolean =
         broken || (expiresAtElapsed > 0 && SystemClock.elapsedRealtime() > expiresAtElapsed)
 
     /**
      * Mints a PO token for [identifier] (a visitor id for streaming urls, a video id for player
      * requests) and returns it base64url encoded.
      */
-    suspend fun mint(identifier: String): String = withContext(Dispatchers.Main.immediate) {
+    override suspend fun mint(identifier: String): String = withContext(Dispatchers.Main.immediate) {
         check(!broken) { "PoToken generator is broken" }
         check(expiresAtElapsed > 0) { "PoToken generator is not initialized" }
         withTimeout(MINT_TIMEOUT_MS) {
             suspendCancellableCoroutine { continuation ->
                 mintContinuations[identifier] = continuation
-                continuation.invokeOnCancellation { mintContinuations.remove(identifier) }
+                // Called on any thread; the map belongs to the main one.
+                continuation.invokeOnCancellation { main.post { mintContinuations.remove(identifier, continuation) } }
                 val script = "mintToken(${quote(identifier)}, ${bytesToUint8Array(identifier.toByteArray())})"
                 webView.evaluateJavascript(script, null)
             }
         }
     }
 
-    /** Releases the WebView. Must be called once the generator is discarded. */
-    suspend fun close() = withContext(Dispatchers.Main.immediate) {
+    /** Releases the WebView, whatever became of who asked for it. */
+    override suspend fun close() = withContext(NonCancellable + Dispatchers.Main.immediate) {
         runCatching {
-            webView.removeJavascriptInterface(INTERFACE)
-            webView.loadUrl("about:blank")
-            webView.stopLoading()
-            // The page itself never browses: drop whatever the renderer cached for it.
-            webView.clearCache(true)
+            if (!rendererGone) {
+                webView.removeJavascriptInterface(INTERFACE)
+                webView.loadUrl("about:blank")
+                webView.stopLoading()
+                // The page itself never browses: drop whatever the renderer cached for it.
+                webView.clearCache(true)
+            }
             webView.destroy()
         }
         scope.cancel()
@@ -137,6 +143,14 @@ internal class PoTokenWebView private constructor(private val context: Context) 
         runCatching { settings.safeBrowsingEnabled = false }
 
         webView.addJavascriptInterface(Bridge(), INTERFACE)
+        webView.webViewClient = object : WebViewClient() {
+            /** Android took the page's process back to free memory; without this answer it would close the whole app. */
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                rendererGone = true
+                failInitialization(IllegalStateException("The page's process is gone"))
+                return true
+            }
+        }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
                 if (message.message().contains("Uncaught")) {
@@ -213,7 +227,7 @@ internal class PoTokenWebView private constructor(private val context: Context) 
         initContinuation = null
         val pending = mintContinuations.values.toList()
         mintContinuations.clear()
-        pending.forEach { it.cancel() }
+        pending.forEach { it.resumeWithException(throwable) }
     }
 
     private fun completeMint(identifier: String, rawBytes: String) {
