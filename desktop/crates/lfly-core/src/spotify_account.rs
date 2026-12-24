@@ -522,14 +522,36 @@ fn id_of(v: &Value) -> Option<&str> {
     v.get("id").and_then(Value::as_str)
 }
 
-/// The songs each playlist had on Spotify the last time it was read whole: with them an import can
-/// tell a song added to the playlist in LFly from one taken out on Spotify.
-const LAST_IMPORT: &str = "spotify_import.json";
+/// Every song that each playlist has had on Spotify, as far as the imports have seen. So a song
+/// taken out there is told from one added in LFly, also when an older copy of the playlist comes
+/// back from a backup or another device.
+const SEEN: &str = "spotify_import.json";
 
-type LastImport = std::collections::BTreeMap<String, Vec<String>>;
+type Seen = std::collections::BTreeMap<String, std::collections::BTreeSet<String>>;
 
-fn last_import(dir: &std::path::Path) -> LastImport {
-    std::fs::read(dir.join(LAST_IMPORT)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+fn seen(dir: &std::path::Path) -> Seen {
+    std::fs::read(dir.join(SEEN)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn keep_seen(dir: &std::path::Path, seen: &Seen) {
+    if let Err(e) = serde_json::to_vec(seen).map_err(std::io::Error::other).and_then(|b| crate::store::put(&dir.join(SEEN), &b)) {
+        log::warn!("{SEEN}: {e}");
+    }
+}
+
+/// The listener added `songs` to `playlist` in LFly: they stay, even if Spotify had them once and no
+/// longer. Called while the library is being changed ([crate::library::edit]).
+pub fn added_here(dir: &std::path::Path, playlist: &str, songs: &[String]) {
+    if !playlist.starts_with(PLAYLIST_PREFIX) {
+        return;
+    }
+    let mut all = seen(dir);
+    let Some(known) = all.get_mut(playlist) else { return };
+    let before = known.len();
+    known.retain(|s| !songs.contains(s));
+    if known.len() != before {
+        keep_seen(dir, &all);
+    }
 }
 
 fn ids(songs: &[Value]) -> Vec<String> {
@@ -537,21 +559,26 @@ fn ids(songs: &[Value]) -> Vec<String> {
 }
 
 /// Puts in `playlist` the `songs` Spotify has for it now. What was added to it in LFly stays, after
-/// them, and so does everything when they are not the `whole` list. `before` is what Spotify had in
-/// it at the last import. With the same songs the date stays: the latest one wins between two
-/// devices, and an import that brings nothing would undo what was changed on the other.
-fn bring_in(playlist: &mut Value, songs: Vec<Value>, whole: bool, before: Option<&Vec<String>>, now: i64) {
+/// them, and so does everything when they are not the `whole` list. `seen` are the songs Spotify has
+/// ever had in it, none yet at the first import. With the same songs the date stays: the latest one
+/// wins between two devices, and an import that brings nothing would undo what was changed on the
+/// other.
+fn bring_in(playlist: &mut Value, songs: Vec<Value>, whole: bool, seen: &mut Option<std::collections::BTreeSet<String>>, now: i64) {
     let here = playlist.get("tracks").and_then(Value::as_array).cloned().unwrap_or_default();
     let had = ids(&here);
-    // A song that is only here was added here, if Spotify did not have it the last time either.
-    let before: Option<std::collections::HashSet<&str>> = before.map(|b| b.iter().map(String::as_str).collect());
-    let added_here = |id: &str| before.as_ref().map_or(!id.starts_with(TRACK_PREFIX), |b| !b.contains(id));
-    let mut seen = std::collections::HashSet::new();
+    let there = ids(&songs);
+    let added_here = |id: &str| seen.as_ref().map_or(!id.starts_with(TRACK_PREFIX), |s| !s.contains(id));
+    let mut once = std::collections::HashSet::new();
     let all: Vec<Value> = songs
         .into_iter()
         .chain(here.into_iter().filter(|t| !whole || id_of(t).is_some_and(added_here)))
-        .filter(|t| id_of(t).is_some_and(|i| seen.insert(i.to_string())))
+        .filter(|t| id_of(t).is_some_and(|i| once.insert(i.to_string())))
         .collect();
+    if whole {
+        // With them those that went now: Spotify had them.
+        let gone = had.iter().filter(|i| !once.contains(*i)).cloned();
+        seen.get_or_insert_default().extend(there.into_iter().chain(gone));
+    }
     if ids(&all) != had {
         playlist["updatedAt"] = Value::from(now);
     }
@@ -604,22 +631,19 @@ async fn sync_inner(http: &reqwest::Client, dir: &std::path::Path, progress: imp
     progress(total, total);
 
     let now = now_ms();
-    let mut last = last_import(dir);
     crate::library::edit(dir, crate::library::PLAYLISTS, |lists| {
+        let mut all_seen = seen(dir);
         for (r, t, whole) in fetched {
             let id = format!("{PLAYLIST_PREFIX}{}", r.id);
-            let before = last.get(&id).cloned();
-            if whole {
-                last.insert(id.clone(), ids(&t));
-            }
+            let mut seen = all_seen.remove(&id);
             summary.songs += t.len();
             summary.playlists += 1;
             match lists.iter_mut().find(|p| id_of(p) == Some(id.as_str())) {
                 // Kept: the name, description and cover the listener may have changed in LFly.
-                Some(p) => bring_in(p, t, whole, before.as_ref(), now),
+                Some(p) => bring_in(p, t, whole, &mut seen, now),
                 None => {
-                    let mut p = json!({ "id": id, "name": r.name, "tracks": [], "schemaVersion": 2, "createdAt": now, "updatedAt": now });
-                    bring_in(&mut p, t, whole, None, now);
+                    let mut p = json!({ "id": id.as_str(), "name": r.name, "tracks": [], "schemaVersion": 2, "createdAt": now, "updatedAt": now });
+                    bring_in(&mut p, t, whole, &mut seen, now);
                     if let Some(o) = r.owner {
                         p["description"] = Value::from(o);
                     }
@@ -629,11 +653,12 @@ async fn sync_inner(http: &reqwest::Client, dir: &std::path::Path, progress: imp
                     lists.push(p);
                 }
             }
+            if let Some(seen) = seen {
+                all_seen.insert(id, seen);
+            }
         }
+        keep_seen(dir, &all_seen);
     })?;
-    if let Err(e) = serde_json::to_vec(&last).map_err(std::io::Error::other).and_then(|b| crate::store::put(&dir.join(LAST_IMPORT), &b)) {
-        log::warn!("{LAST_IMPORT}: {e}");
-    }
 
     // Liked Songs are LFly's favourites. They only grow: a song liked only in LFly stays.
     summary.liked = liked_tracks.len();
@@ -666,17 +691,17 @@ async fn sync_inner(http: &reqwest::Client, dir: &std::path::Path, progress: imp
 
 #[cfg(test)]
 mod import_tests {
-    use super::bring_in;
+    use super::{added_here, bring_in, keep_seen, seen, Seen};
     use serde_json::{json, Value};
 
     fn songs(ids: &[&str]) -> Vec<Value> {
         ids.iter().map(|i| json!({ "id": i })).collect()
     }
 
-    fn after(here: &[&str], spotify: &[&str], whole: bool, before: Option<&[&str]>) -> (Vec<String>, i64) {
+    fn after(here: &[&str], spotify: &[&str], whole: bool, seen: Option<&[&str]>) -> (Vec<String>, i64) {
         let mut p = json!({ "id": "spl_1", "tracks": songs(here), "updatedAt": 1 });
-        let before = before.map(|b| b.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        bring_in(&mut p, songs(spotify), whole, before.as_ref(), 20);
+        let mut seen = seen.map(|b| b.iter().map(|s| s.to_string()).collect());
+        bring_in(&mut p, songs(spotify), whole, &mut seen, 20);
         (super::ids(p["tracks"].as_array().unwrap()), p["updatedAt"].as_i64().unwrap())
     }
 
@@ -692,6 +717,28 @@ mod import_tests {
             after(&["spotify_a", "spotify_b", "spotify_c"], &["spotify_c"], true, Some(&["spotify_b", "spotify_c"])).0,
             ["spotify_c", "spotify_a"]
         );
+    }
+
+    #[test]
+    fn a_song_taken_out_on_spotify_is_known_for_good_until_added_again() {
+        let dir = std::env::temp_dir().join(format!("lfly-seen-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p = json!({ "id": "spl_1", "tracks": songs(&["spotify_a", "spotify_b"]) });
+        let mut known = None;
+        // The first import no longer finds a.
+        bring_in(&mut p, songs(&["spotify_b"]), true, &mut known, 20);
+        assert_eq!(super::ids(p["tracks"].as_array().unwrap()), ["spotify_b"]);
+        keep_seen(&dir, &Seen::from([("spl_1".to_string(), known.unwrap())]));
+        // An older copy of the playlist, back from a backup or the phone, still has it.
+        let again = |here: &[&str]| {
+            let mut p = json!({ "id": "spl_1", "tracks": songs(here) });
+            bring_in(&mut p, songs(&["spotify_b"]), true, &mut seen(&dir).remove("spl_1"), 30);
+            super::ids(p["tracks"].as_array().unwrap())
+        };
+        assert_eq!(again(&["spotify_a", "spotify_b"]), ["spotify_b"]);
+        added_here(&dir, "spl_1", &["spotify_a".to_string()]);
+        assert_eq!(again(&["spotify_b", "spotify_a"]), ["spotify_b", "spotify_a"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

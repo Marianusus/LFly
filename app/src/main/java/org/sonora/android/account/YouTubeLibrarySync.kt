@@ -78,7 +78,7 @@ class YouTubeLibrarySync private constructor(context: Context) {
             tracks: List<Track>,
             now: Long,
             whole: Boolean = true,
-            before: Set<String>? = null
+            seen: Set<String>? = null
         ): Playlist = importedPlaylist(
             existing = existing,
             id = PLAYLIST_PREFIX + remoteId,
@@ -88,7 +88,7 @@ class YouTubeLibrarySync private constructor(context: Context) {
             cover = cover,
             songs = tracks,
             whole = whole,
-            before = before,
+            seen = seen,
             trackPrefix = VIDEO_PREFIX,
             now = now
         )
@@ -98,7 +98,7 @@ class YouTubeLibrarySync private constructor(context: Context) {
     private val client = YouTubeMusicClient()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val lastImport = LastImport(File(context.filesDir, "imported_youtube.json"))
+    private val songsSeen = SongsSeen(File(context.filesDir, "imported_youtube.json"))
     private var job: Job? = null
 
     private val _state = MutableStateFlow(
@@ -141,22 +141,22 @@ class YouTubeLibrarySync private constructor(context: Context) {
                     if (detail.incomplete) incomplete = true
                     // A page without songs that does not say it has none was not understood.
                     val whole = !detail.incomplete && (detail.tracks.isNotEmpty() || detail.playlist.trackCount == 0)
-                    val before = lastImport[localId]
+                    val seen = songsSeen[localId]
                     val existing = repository.playlists.value.firstOrNull { it.id == localId }
                     val playlist = merged(
                         existing, id, remote.title, remote.author, remote.thumbnailUrl ?: detail.playlist.thumbnailUrl,
-                        detail.tracks, System.currentTimeMillis(), whole, before
+                        detail.tracks, System.currentTimeMillis(), whole, seen
                     )
                     if (playlist != existing) repository.savePlaylist(playlist)
                     imported++
                     if (!whole) return@forEachIndexed
+                    val here = playlist.tracks.mapTo(HashSet()) { it.id }
                     val there = detail.tracks.mapTo(HashSet()) { it.id }
-                    // Added here while YouTube Music could not be told: it is now, once.
-                    if (before != null) playlist.tracks.filter { it.id !in there && it.id !in before }.forEach { added ->
-                        val videoId = videoId(added.id) ?: return@forEach
-                        if (client.addToPlaylist(account, id, videoId)) there += added.id
+                    songsSeen.add(localId, there + existing?.tracks.orEmpty().map { it.id }.filter { it !in here })
+                    // What was added here while YouTube Music could not be told.
+                    for (song in here - there) {
+                        if (client.addToPlaylist(account, id, videoId(song) ?: continue)) songsSeen.add(localId, listOf(song))
                     }
-                    lastImport[localId] = there
                 }
                 // Episodes for Later was imported as a playlist by the first version; it holds podcasts.
                 repository.playlists.value.firstOrNull { it.id == PLAYLIST_PREFIX + "SE" }?.let { repository.deletePlaylist(it.id) }
@@ -169,7 +169,7 @@ class YouTubeLibrarySync private constructor(context: Context) {
                 Log.w(TAG, "Library import failed: ${e.message}")
                 _state.value = _state.value.copy(running = false, failed = true)
             } finally {
-                lastImport.save()
+                songsSeen.save()
             }
         }
     }
@@ -190,15 +190,16 @@ class YouTubeLibrarySync private constructor(context: Context) {
      * be done now (no network, signed out, someone else's playlist) the next import tries again.
      */
     fun onAddedToPlaylist(playlistId: String, track: Track) {
-        val account = YouTubeAuth.active ?: return
         val remote = youTubePlaylistId(playlistId) ?: return
         val videoId = videoId(track.id) ?: return
         scope.launch {
-            if (client.addToPlaylist(account, remote, videoId)) {
-                lastImport[playlistId]?.let { lastImport[playlistId] = it + track.id }
-                lastImport.save()
-            } else {
+            songsSeen.forget(playlistId, track.id)
+            val account = YouTubeAuth.active ?: return@launch
+            if (!client.addToPlaylist(account, remote, videoId)) {
                 Log.w(TAG, "Could not add '${track.title}' to the YouTube Music playlist")
+            } else if (songsSeen[playlistId] != null) {
+                songsSeen.add(playlistId, listOf(track.id))
+                songsSeen.save()
             }
         }
     }

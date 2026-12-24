@@ -234,7 +234,7 @@ class SpotifyLibrarySync private constructor(private val context: Context) {
     private val repository = MusicRepository.getInstance(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val lastImport = LastImport(File(context.filesDir, "imported_spotify.json"))
+    private val songsSeen = SongsSeen(File(context.filesDir, "imported_spotify.json"))
     private var job: Job? = null
 
     private val _state = MutableStateFlow(
@@ -300,12 +300,15 @@ class SpotifyLibrarySync private constructor(private val context: Context) {
                         cover = remote.imageUrl,
                         songs = tracks,
                         whole = !list.incomplete,
-                        before = lastImport[id],
+                        seen = songsSeen[id],
                         trackPrefix = SpotifyWebApi.TRACK_PREFIX,
                         now = System.currentTimeMillis()
                     )
                     if (playlist != existing) repository.savePlaylist(playlist)
-                    if (!list.incomplete) lastImport[id] = tracks.mapTo(HashSet()) { it.id }
+                    if (!list.incomplete) {
+                        val here = playlist.tracks.mapTo(HashSet()) { it.id }
+                        songsSeen.add(id, tracks.map { it.id } + existing?.tracks.orEmpty().map { it.id }.filter { it !in here })
+                    }
                     imported++
                     songs += tracks.size
                 }
@@ -330,9 +333,14 @@ class SpotifyLibrarySync private constructor(private val context: Context) {
                 Log.w(TAG, "Spotify import failed: ${e.message}")
                 _state.value = _state.value.copy(running = false, failed = true)
             } finally {
-                lastImport.save()
+                songsSeen.save()
             }
         }
+    }
+
+    /** A song added in LFly to a playlist of Spotify stays there, whatever Spotify had in it before. */
+    fun onAddedToPlaylist(playlistId: String, track: Track) {
+        if (playlistId.startsWith(PLAYLIST_PREFIX)) scope.launch { songsSeen.forget(playlistId, track.id) }
     }
 
     /** Forgets the last import's summary, when the account is disconnected. Imported playlists stay. */

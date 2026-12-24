@@ -222,6 +222,9 @@ impl LibraryModel {
                 let ids: std::collections::HashSet<String> = have.iter().filter_map(|t| str_field(t, "id")).collect();
                 let fresh: Vec<Value> = tracks.into_iter().filter(|t| str_field(t, "id").is_some_and(|i| !ids.contains(&i))).collect();
                 let n = fresh.len();
+                if let Ok(dir) = library::dir() {
+                    lfly_core::spotify_account::added_here(&dir, &id, &fresh.iter().filter_map(|t| str_field(t, "id")).collect::<Vec<_>>());
+                }
                 have.extend(fresh);
                 p["tracks"] = Value::Array(have);
                 p["updatedAt"] = Value::from(now);

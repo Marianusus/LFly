@@ -25,14 +25,13 @@ internal fun importedPlaylist(
     songs: List<Track>,
     /** False when [songs] are only a part of the account's list: then nothing is taken out. */
     whole: Boolean,
-    /** The songs the account had in it at the last import, when that is known. */
-    before: Set<String>?,
+    /** Every song the account has had in it, as far as [SongsSeen] knows; null at the first import. */
+    seen: Set<String>?,
     /** How the ids of the account's songs begin. */
     trackPrefix: String,
     now: Long,
 ): Playlist {
-    // A song that is only here was added here, if the account did not have it the last time either.
-    fun addedHere(track: Track) = if (before != null) track.id !in before else !track.id.startsWith(trackPrefix)
+    fun addedHere(track: Track) = if (seen != null) track.id !in seen else !track.id.startsWith(trackPrefix)
     val all = (songs + existing?.tracks.orEmpty().filter { !whole || addedHere(it) }).distinctBy { it.id }
     val sameSongs = existing != null && existing.tracks.map { it.id } == all.map { it.id }
     return Playlist(
@@ -46,26 +45,40 @@ internal fun importedPlaylist(
     )
 }
 
-/** The songs each playlist had on its account the last time it was read whole, kept in [file]. */
-internal class LastImport(private val file: File) {
+/**
+ * Every song that each playlist has had on its account, as far as the imports have seen, kept in
+ * [file]. So a song taken out there is told from one added in LFly, also when an older copy of the
+ * playlist comes back from a backup or another device.
+ */
+internal class SongsSeen(private val file: File) {
 
     private val gson = Gson()
-    private val lists: HashMap<String, Set<String>> by lazy {
+    private val playlists: HashMap<String, Set<String>> by lazy {
         val type = object : TypeToken<Map<String, Set<String>>>() {}.type
         HashMap(DurableJsonFile.read(file) { gson.fromJson<Map<String, Set<String>>>(it, type) }.orEmpty())
     }
 
     @Synchronized
-    operator fun get(playlistId: String): Set<String>? = lists[playlistId]
+    operator fun get(playlistId: String): Set<String>? = playlists[playlistId]
 
+    /** An import read [playlistId] whole: these songs are on the account, or were. */
     @Synchronized
-    operator fun set(playlistId: String, songs: Set<String>) {
-        lists[playlistId] = songs
+    fun add(playlistId: String, songs: Collection<String>) {
+        playlists[playlistId] = playlists[playlistId].orEmpty() + songs
+    }
+
+    /** The listener added [song] in LFly: it stays, even if the account had it once and no longer. */
+    @Synchronized
+    fun forget(playlistId: String, song: String) {
+        val songs = playlists[playlistId] ?: return
+        if (song !in songs) return
+        playlists[playlistId] = songs - song
+        save()
     }
 
     @Synchronized
     fun save() {
-        runCatching { DurableJsonFile.write(file, gson.toJson(lists)) }
-            .onFailure { Log.w("LastImport", "${file.name} not saved: ${it.message}") }
+        runCatching { DurableJsonFile.write(file, gson.toJson(playlists)) }
+            .onFailure { Log.w("SongsSeen", "${file.name} not saved: ${it.message}") }
     }
 }

@@ -2446,6 +2446,7 @@ class SonoraViewModel @JvmOverloads constructor(
     fun addTrackToPlaylist(playlistId: String, track: Track) {
         musicRepository.addTrackToPlaylist(playlistId, track)
         org.sonora.android.account.YouTubeLibrarySync.getInstance(getApplication()).onAddedToPlaylist(playlistId, track)
+        org.sonora.android.account.SpotifyLibrarySync.getInstance(getApplication()).onAddedToPlaylist(playlistId, track)
     }
 
     fun removeTrackFromPlaylist(playlistId: String, trackId: String) {

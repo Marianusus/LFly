@@ -36,8 +36,8 @@ class YouTubeLibrarySyncTest {
 
     private fun imported(vararg ids: String) = Playlist(id = "ytm_PL123", name = "Gym", tracks = ids.map { Track(id = it, title = it, artist = "A", album = null, durationMs = 1L, coverUrl = null) }, createdAt = 1L, updatedAt = 1L)
 
-    private fun again(existing: Playlist, vararg ids: String, whole: Boolean = true, before: Set<String>? = null) =
-        YouTubeLibrarySync.merged(existing, "PL123", "Gym", "Marian", null, ids.map(::track), now = 20L, whole = whole, before = before).tracks.map { it.id }
+    private fun again(existing: Playlist, vararg ids: String, whole: Boolean = true, seen: Set<String>? = null) =
+        YouTubeLibrarySync.merged(existing, "PL123", "Gym", "Marian", null, ids.map(::track), now = 20L, whole = whole, seen = seen).tracks.map { it.id }
 
     @Test
     fun `songs added in LFly that YouTube Music cannot have stay in the playlist`() {
@@ -49,17 +49,25 @@ class YouTubeLibrarySyncTest {
 
     @Test
     fun `a song added in LFly stays, one taken out on YouTube Music goes`() {
-        // At the last import YouTube Music had b and c: a was added here since, b was removed there.
-        assertEquals(listOf("yt_c", "yt_a"), again(imported("yt_a", "yt_b", "yt_c"), "c", before = setOf("yt_b", "yt_c")))
+        // YouTube Music has had b and c: a was added here since, b was removed there.
+        assertEquals(listOf("yt_c", "yt_a"), again(imported("yt_a", "yt_b", "yt_c"), "c", seen = setOf("yt_b", "yt_c")))
     }
 
     @Test
-    fun `what the last import found is still known after a restart`() {
+    fun `a song taken out on YouTube Music is known for good, until the listener adds it again`() {
         val file = File.createTempFile("imported", ".json").apply { delete() }
         try {
-            LastImport(file).apply { this["ytm_PL123"] = setOf("yt_a", "yt_b") }.save()
-            assertEquals(setOf("yt_a", "yt_b"), LastImport(file)["ytm_PL123"])
-            assertNull(LastImport(file)["ytm_other"])
+            SongsSeen(file).apply {
+                add("ytm_PL123", setOf("yt_a", "yt_b"))
+                // The next import no longer finds a.
+                add("ytm_PL123", setOf("yt_b"))
+            }.save()
+            val restarted = SongsSeen(file)
+            assertNull(restarted["ytm_other"])
+            // An older copy of the playlist, back from a backup or the computer, still has it.
+            assertEquals(listOf("yt_b"), again(imported("yt_a", "yt_b"), "b", seen = restarted["ytm_PL123"]))
+            restarted.forget("ytm_PL123", "yt_a")
+            assertEquals(listOf("yt_b", "yt_a"), again(imported("yt_a", "yt_b"), "b", seen = SongsSeen(file)["ytm_PL123"]))
         } finally {
             file.delete()
         }
