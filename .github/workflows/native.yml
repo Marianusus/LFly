@@ -32,6 +32,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # On a release put the bare lfly too, as LFly-VERSION-linux-x64: 0.3.0 and 0.3.1 taken from
+          # the .tar.gz look for that name, and cannot update themselves without it.
           - os: ubuntu-24.04
             bin: |
               desktop/native/target/release/lfly
