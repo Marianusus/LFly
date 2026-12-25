@@ -19,7 +19,7 @@ It blends songs on the beat like a DJ, lights up lyrics word by word, and lets f
 > **Download**
 >
 > - **Phone** (Android 8.0+): open the [**latest release**](https://github.com/Marianusus/LFly/releases/latest) and install **`LFly-v…-arm64.apk`** (the plain `LFly-v….apk` is universal, for older phones). Allow installs from your browser or file manager when Android asks. LFly offers its own in-app updates.
-> - **Computer**: [**LFly per computer 0.3.1**](https://github.com/Marianusus/LFly/releases/tag/desktop-v0.3.1) — Windows **`…-windows-x64-setup.exe`**, Linux **`….AppImage`** (or `.tar.gz`), Mac (Apple Silicon) **`….dmg`**. Includes in-app updates.
+> - **Computer**: [**LFly per computer 0.3.2**](https://github.com/Marianusus/LFly/releases/tag/desktop-v0.3.2) — Windows **`…-windows-x64-setup.exe`**, Linux **`….AppImage`** (or `.tar.gz`), Mac (Apple Silicon) **`….dmg`**. Includes in-app updates.
 >
 > Release-signed (package `org.sonora.android`). Website: [lfly-c6a50.web.app](https://lfly-c6a50.web.app) · [Releases](https://github.com/Marianusus/LFly/releases) · [Changelog](CHANGELOG.md) · [Privacy](PRIVACY.md) · [Terms](TERMS.md).
 

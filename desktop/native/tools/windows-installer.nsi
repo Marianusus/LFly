@@ -1,6 +1,6 @@
 ; LFly's Windows installer: LFly-VERSION-windows-x64-setup.exe. Built on the Windows runner after
 ; `cargo build --release` and `cargo build --release -p lfly-web`, from desktop/native:
-;   makensis /DVERSION=0.3.1 tools\windows-installer.nsi
+;   makensis /DVERSION=0.3.2 tools\windows-installer.nsi
 ; It installs for the current user only (no administrator prompt) into %LOCALAPPDATA%\Programs\LFly,
 ; with lfly-web.exe next to lfly.exe where the app looks for it, the Visual C++ runtime DLLs (the
 ; workflow copies them to target\release\windows\crt first), a Start menu and a desktop shortcut,
