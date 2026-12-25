@@ -1,8 +1,11 @@
 package org.sonora.android.connect
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.java_websocket.WebSocket
+import org.java_websocket.WebSocketImpl
 import org.java_websocket.client.WebSocketClient
 import org.java_websocket.handshake.ClientHandshake
 import org.java_websocket.handshake.ServerHandshake
@@ -24,6 +27,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
+import java.nio.channels.SelectionKey
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -66,7 +70,11 @@ private class OtherDevice(val id: String, private val owner: Owner = Owner.SAME)
         durationMs = 200_000L, index = index, queue = songs.map(::ref)
     )
 
-    fun say(message: C.Message) = links.forEach { (conn, link) -> link.sealer?.let { conn.send(it.seal(message)) } }
+    fun say(message: C.Message) = links.forEach { (conn, link) -> link.sealer?.let { say(conn, it.seal(message)) } }
+
+    private fun say(conn: WebSocket, message: C.Message) = say(conn, C.encode(message))
+
+    private fun say(conn: WebSocket, text: String) = deliver(conn, text, CoroutineScope(Dispatchers.IO))
 
     /** Its owner accepts whoever waits. */
     fun accept() = links.forEach { (conn, link) -> if (link.base != null && link.sealer == null) admit(conn, link) }
@@ -74,8 +82,8 @@ private class OtherDevice(val id: String, private val owner: Owner = Owner.SAME)
     private fun admit(conn: WebSocket, link: Link) {
         val (sealer, opener) = C.channel(link.base!!, iAmHost = true)
         link.opener = opener
-        conn.send(C.encode(C.Welcome(true)))
-        conn.send(sealer.seal(state))
+        say(conn, C.Welcome(true))
+        say(conn, sealer.seal(state))
         link.sealer = sealer
     }
 
@@ -92,12 +100,12 @@ private class OtherDevice(val id: String, private val owner: Owner = Owner.SAME)
                 val base = link.mine.agree(message.epk, id, message.device.id, true)!!
                 link.base = base
                 val proof = C.auth(C.accountKey(SECRET), C.ROLE_HOST, base).takeIf { owner == Owner.SAME }
-                conn.send(C.encode(C.Challenge(C.Device(id, id, C.KIND_DESKTOP), C.newNonce(), link.mine.public, proof)))
+                say(conn, C.Challenge(C.Device(id, id, C.KIND_DESKTOP), C.newNonce(), link.mine.public, proof))
             }
             is C.Proof -> when (owner) {
                 Owner.SAME -> admit(conn, link)
-                Owner.REFUSES -> conn.send(C.encode(C.Welcome(false)))
-                Owner.SAYS_YES_LATER -> conn.send(C.encode(C.PairPending(C.pairingCode(link.base!!))))
+                Owner.REFUSES -> say(conn, C.Welcome(false))
+                Owner.SAYS_YES_LATER -> say(conn, C.PairPending(C.pairingCode(link.base!!)))
             }
             null -> Unit
             else -> {
@@ -150,6 +158,21 @@ private class OtherRemote(private val id: String, port: Int) : WebSocketClient(U
     }
 }
 
+/** A server's link on which the library forgets to write the next message, as it can when two come together. */
+private class ForgetfulKey(private val key: SelectionKey) : SelectionKey() {
+    private var forgets = true
+    override fun interestOps(ops: Int): SelectionKey {
+        if (forgets && ops and OP_WRITE != 0) forgets = false else key.interestOps(ops)
+        return this
+    }
+    override fun interestOps() = key.interestOps()
+    override fun readyOps() = key.readyOps()
+    override fun channel() = key.channel()
+    override fun selector() = key.selector()
+    override fun isValid() = key.isValid
+    override fun cancel() = key.cancel()
+}
+
 /** This phone among other devices: the real [ConnectManager] and player, and stand-ins on this machine's own network. */
 class ConnectManagerTest {
 
@@ -185,6 +208,7 @@ class ConnectManagerTest {
         }
         (field("server") as WebSocketServer?)?.stop(100)
         setField(ConnectManager, ConnectManager::class.java, "server", null)
+        setField(ConnectManager, ConnectManager::class.java, "port", 0)
         others.forEach { it.stop(100) }
         // A link closing after the test would look for a main thread that is gone.
         waitUntil("the links end") { Thread.getAllStackTraces().keys.none { it.isAlive && it.name.startsWith("WebSocket") } }
@@ -206,6 +230,7 @@ class ConnectManagerTest {
     /** Another device of the account takes control of this phone. */
     private fun remote(id: String): OtherRemote {
         call("startServer")
+        waitUntil("this phone listens") { field("port") != 0 }
         return OtherRemote(id, field("port") as Int)
     }
 
@@ -446,6 +471,18 @@ class ConnectManagerTest {
         follow(pc)
 
         waitUntil("the tablet sees it stop") { shown()?.playing == false }
+    }
+
+    @Test
+    fun `a message the library leaves behind still arrives`() {
+        val tablet = remote("tablet")
+        waitUntil("the tablet hears how things are") { tablet.got.size == 1 }
+        val link = (field("server") as WebSocketServer).connections.single() as WebSocketImpl
+        link.selectionKey = ForgetfulKey(link.selectionKey)
+
+        tablet.say(C.Command(C.CMD_VOLUME, 30))
+
+        waitUntil("the tablet hears of the volume") { tablet.got.size == 2 }
     }
 
     @Test

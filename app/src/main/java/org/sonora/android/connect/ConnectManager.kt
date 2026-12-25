@@ -43,7 +43,6 @@ import org.sonora.android.playback.RemoteEdit
 import org.sonora.android.playback.RepeatMode
 import org.sonora.connect.ConnectProtocol as C
 import java.net.InetSocketAddress
-import java.net.ServerSocket
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -75,6 +74,24 @@ class ConnectRequest(
     /** The link asking; the request goes away when it closes. */
     internal val link: Any? = null,
 )
+
+/** When [deliver] looks again for what it sent, in milliseconds: at once, and later on a phone that is busy. */
+private val LOOK_AGAIN_MS = longArrayOf(50, 500, 2_000)
+
+/**
+ * Sends [text] to [conn], for good. The library can leave a message lying in its queue when it comes
+ * just as the one before it goes out: it would leave with the next one, whenever that is.
+ */
+internal fun WebSocketServer.deliver(conn: WebSocket, text: String, scope: CoroutineScope) {
+    conn.send(text)
+    scope.launch {
+        for (wait in LOOK_AGAIN_MS) {
+            delay(wait)
+            if (!conn.hasBufferedData()) return@launch
+            onWriteDemand(conn)
+        }
+    }
+}
 
 /**
  * LFly Connect on Android: this phone as a player others can see and control, and as a remote for
@@ -117,7 +134,8 @@ object ConnectManager {
 
     @Volatile private lateinit var self: C.Device
     @Volatile private var server: HostServer? = null
-    private var port = 0
+    /** Where this phone listens; 0 until it does. */
+    @Volatile private var port = 0
     private var nsd: NsdManager? = null
     private var registration: NsdManager.RegistrationListener? = null
     private var discovery: NsdManager.DiscoveryListener? = null
@@ -211,14 +229,10 @@ object ConnectManager {
     }
 
     private fun startServer() {
-        val free = ServerSocket(0).use { it.localPort }
-        val host = HostServer(free)
+        val host = HostServer()
         host.isReuseAddr = true
-        host.start()
         server = host
-        port = free
-        announce()
-        Log.i(TAG, "Serving as '${self.name}' on port $free")
+        host.start()
     }
 
     /** Signed in, out or as someone else: the other devices hear it now, not at the next start of the app. */
@@ -760,7 +774,7 @@ object ConnectManager {
      * One controller's link. [sameAccount]: proved the account (not only paired with a code); only
      * then the library is shared. Once [sealer] is set, everything goes encrypted, in order.
      */
-    private class Session(val mine: C.Ephemeral = C.Ephemeral()) {
+    private class Session(private val host: HostServer, val mine: C.Ephemeral = C.Ephemeral()) {
         @Volatile var device: C.Device? = null
         @Volatile var base: ByteArray? = null
         @Volatile var sealer: C.Sealer? = null
@@ -771,15 +785,22 @@ object ConnectManager {
         /** Sealing and sending under one lock keeps the counter and the wire in the same order. */
         fun send(conn: WebSocket, message: C.Message) = synchronized(this) {
             val s = sealer ?: return@synchronized
-            if (conn.isOpen) runCatching { conn.send(s.seal(message)) }
+            if (conn.isOpen) runCatching { host.deliver(conn, s.seal(message), scope) }
         }
     }
 
-    private class HostServer(port: Int) : WebSocketServer(InetSocketAddress(port)) {
+    /** Listens on a port the system picks; announced only then, so whoever finds this phone can reach it. */
+    private class HostServer : WebSocketServer(InetSocketAddress(0)) {
         private val sessions = ConcurrentHashMap<WebSocket, Session>()
 
+        override fun onStart() {
+            ConnectManager.port = getPort()
+            Log.i(TAG, "Serving as '${self.name}' on port ${ConnectManager.port}")
+            runCatching { announce() }.onFailure { Log.w(TAG, "Not announced: ${it.message}") }
+        }
+
         override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
-            sessions[conn] = Session()
+            sessions[conn] = Session(this)
         }
 
         override fun onClose(conn: WebSocket, code: Int, reason: String?, remote: Boolean) {
@@ -791,7 +812,7 @@ object ConnectManager {
             Log.w(TAG, "Host: ${ex.message}")
         }
 
-        override fun onStart() = Unit
+        private fun say(conn: WebSocket, message: C.Message) = deliver(conn, C.encode(message), scope)
 
         override fun onMessage(conn: WebSocket, text: String) {
             val session = sessions[conn] ?: return
@@ -812,7 +833,7 @@ object ConnectManager {
                     if (base == null || message.protocol < C.VERSION) {
                         // An older LFly, or a bad key: it cannot link safely.
                         Log.i(TAG, "'${message.device.name}' uses an older LFly Connect: refused")
-                        conn.send(C.encode(C.Welcome(false)))
+                        say(conn, C.Welcome(false))
                         conn.close()
                         return
                     }
@@ -820,7 +841,7 @@ object ConnectManager {
                     session.base = base
                     val acct = accountSecret()?.let { C.auth(C.accountKey(it), C.ROLE_HOST, base) }
                     val pair = trustedSecret(message.device.id)?.let { C.auth(it, C.ROLE_HOST, base) }
-                    conn.send(C.encode(C.Challenge(self, C.newNonce(), session.mine.public, acct, pair)))
+                    say(conn, C.Challenge(self, C.newNonce(), session.mine.public, acct, pair))
                 }
                 is C.Proof -> {
                     val device = session.device ?: return
@@ -835,7 +856,7 @@ object ConnectManager {
                     } else {
                         session.asked = true
                         val code = C.pairingCode(base)
-                        conn.send(C.encode(C.PairPending(code)))
+                        say(conn, C.PairPending(code))
                         _request.value = ConnectRequest(
                             deviceName = device.name,
                             code = code,
@@ -848,7 +869,7 @@ object ConnectManager {
                             },
                             refuse = {
                                 _request.value = null
-                                runCatching { conn.send(C.encode(C.Welcome(false))) }
+                                runCatching { say(conn, C.Welcome(false)) }
                                 conn.close()
                             },
                             link = conn,
@@ -901,7 +922,7 @@ object ConnectManager {
                 // Ready to read before the controller can answer the Welcome.
                 session.opener = opener
                 session.sealer = sealer
-                if (runCatching { conn.send(C.encode(C.Welcome(true))) }.isFailure) return
+                if (runCatching { say(conn, C.Welcome(true)) }.isFailure) return
             }
             Log.i(TAG, "'${session.device?.name}' connected")
             session.send(conn, stateOf(playback.playbackState.value))
